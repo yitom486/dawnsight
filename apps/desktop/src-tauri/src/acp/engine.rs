@@ -13,11 +13,12 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+use dawnsight_media::process::command;
 use serde_json::Value;
 
 use super::error::AcpError;
@@ -222,7 +223,7 @@ impl SidecarEngine {
         };
         #[cfg(not(test))]
         let (path, args) = (resolve_engine_path()?, Vec::<String>::new());
-        let mut child = Command::new(&path)
+        let mut child = command(&path)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
