@@ -137,6 +137,7 @@ struct Shared {
     update_sink: Mutex<Option<mpsc::Sender<Value>>>,
     alive: AtomicBool,
     upstream_disconnected: AtomicBool,
+    steering_runtimes: Mutex<(u64, Vec<String>)>,
     /// Incremented on every fresh spawn. Lets the service tell a live
     /// engine from a respawned one holding no client or sessions.
     gen: AtomicU64,
@@ -161,6 +162,7 @@ impl SidecarEngine {
                 update_sink: Mutex::new(None),
                 alive: AtomicBool::new(false),
                 upstream_disconnected: AtomicBool::new(false),
+                steering_runtimes: Mutex::default(),
                 gen: AtomicU64::new(0),
             }),
         }
@@ -187,6 +189,16 @@ impl SidecarEngine {
     /// Current engine generation (0 = never spawned).
     pub fn generation(&self) -> u64 {
         self.shared.gen.load(Ordering::SeqCst)
+    }
+
+    pub fn supports_steering(&self, runtime: &str, generation: u64) -> bool {
+        self.shared
+            .steering_runtimes
+            .lock()
+            .ok()
+            .is_some_and(|capabilities| {
+                capabilities.0 == generation && capabilities.1.iter().any(|id| id == runtime)
+            })
     }
 
     /// Install the notification sink for the current call (prompt / load).
@@ -326,7 +338,28 @@ impl SidecarEngine {
                             "ready" => {
                                 tracing::info!("acp-engine ready");
                             }
-                            "session/update" | "permission/request" => {
+                            "dawnsight/runtime_capabilities" => {
+                                if let Some(runtimes) =
+                                    value.pointer("/params/steering").and_then(Value::as_array)
+                                {
+                                    if let Ok(mut capabilities) = shared.steering_runtimes.lock() {
+                                        if generation >= capabilities.0 {
+                                            *capabilities = (
+                                                generation,
+                                                runtimes
+                                                    .iter()
+                                                    .filter_map(Value::as_str)
+                                                    .map(str::to_owned)
+                                                    .collect(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            "session/update"
+                            | "permission/request"
+                            | "elicitation/request"
+                            | "elicitation/cancelled" => {
                                 let params = value.get("params").cloned().unwrap_or(Value::Null);
                                 // Tag notifications so the service can route them.
                                 let tagged = serde_json::json!({
@@ -397,12 +430,15 @@ impl SidecarEngine {
         self.shared.alive.store(false, Ordering::SeqCst);
     }
 
-    fn send_line(&self, line: &str) -> Result<(), AcpError> {
+    fn send_line(&self, line: &str, expected_generation: Option<u64>) -> Result<(), AcpError> {
         let mut guard = self
             .shared
             .running
             .lock()
             .map_err(|_| AcpError::internal(Some("engine state mutex poisoned")))?;
+        if expected_generation.is_some_and(|generation| generation != self.generation()) {
+            return Err(AcpError::protocol(Some("acp-engine generation changed")));
+        }
         let running = guard
             .as_mut()
             .ok_or_else(|| AcpError::protocol(Some("acp-engine is not running")))?;
@@ -423,6 +459,27 @@ impl SidecarEngine {
         timeout: Duration,
     ) -> Result<Value, AcpError> {
         self.ensure_running()?;
+        self.request_inner(method, params, timeout, None)
+    }
+
+    /// Use the existing peer only; a new process doesn't own its active turn.
+    pub fn request_on_generation(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        generation: u64,
+    ) -> Result<Value, AcpError> {
+        self.request_inner(method, params, timeout, Some(generation))
+    }
+
+    fn request_inner(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        expected_generation: Option<u64>,
+    ) -> Result<Value, AcpError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         if let Ok(mut guard) = self.shared.slots.lock() {
@@ -435,7 +492,7 @@ impl SidecarEngine {
             "params": params,
         })
         .to_string();
-        if let Err(error) = self.send_line(&line) {
+        if let Err(error) = self.send_line(&line, expected_generation) {
             if let Ok(mut guard) = self.shared.slots.lock() {
                 guard.remove(&id);
             }
@@ -484,7 +541,7 @@ impl SidecarEngine {
             "params": params,
         })
         .to_string();
-        if let Err(error) = self.send_line(&line) {
+        if let Err(error) = self.send_line(&line, None) {
             if let Ok(mut guard) = self.shared.slots.lock() {
                 guard.remove(&id);
             }

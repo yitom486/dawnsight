@@ -12,7 +12,7 @@
 //   ACP_CLIENT_DIR  explicit local acp-client checkout (optional)
 //   ACP_ENGINE_OUT  output directory (default: apps/desktop/src-tauri/bin)
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,9 +54,10 @@ function resolveSidecarEntry() {
   }
 }
 
-const outDir =
+const outDir = resolve(
   process.env.ACP_ENGINE_OUT ??
-  join(root, "apps", "desktop", "src-tauri", "bin");
+  join(root, "apps", "desktop", "src-tauri", "bin"),
+);
 const triple = argValue("--target") ?? process.env.ACP_TARGET ?? defaultTriple();
 const exe = process.platform === "win32" ? ".exe" : "";
 const entry = resolveSidecarEntry();
@@ -71,10 +72,31 @@ mkdirSync(outDir, { recursive: true });
 
 console.log(`[acp-engine] building ${entry}`);
 console.log(`[acp-engine]   -> ${out}`);
-execFileSync(
-  "bun",
-  ["build", entry, "--compile", "--outfile", out],
-  { cwd: root, stdio: "inherit" },
-);
+// The upstream 0.4.4 sidecar exposes session/steer, but its connection and
+// registry replies omit the resolved steering capability. Attach the exact
+// SDK build's plugin declarations as a Dawnsight-local startup notification.
+// The live upstream handle still validates this capability for every request.
+const registryEntry = process.env.ACP_CLIENT_DIR
+  ? resolve(process.env.ACP_CLIENT_DIR, "src", "plugin.ts")
+  : require.resolve("@yitom/acp-client/plugin");
+const steering = JSON.parse(execFileSync("bun", ["-e", `
+  const { getDefaultRuntimeRegistry } = require(process.argv[1]);
+  process.stdout.write(JSON.stringify(getDefaultRuntimeRegistry().list()
+    .filter((plugin) => plugin.capabilities?.steering === "inject")
+    .map((plugin) => plugin.manifest.id)));
+`, registryEntry], { cwd: root, encoding: "utf8" }));
+const localHello = JSON.stringify({
+  jsonrpc: "2.0", method: "dawnsight/runtime_capabilities", params: { steering },
+});
+const temp = mkdtempSync(join(outDir, ".acp-engine-build-"));
+try {
+  const wrappedEntry = join(temp, "entry.cjs");
+  writeFileSync(wrappedEntry,
+    `process.stdout.write(${JSON.stringify(`${localHello}\n`)});\nrequire(${JSON.stringify(entry)});\n`);
+  execFileSync("bun", ["build", wrappedEntry, "--compile", "--outfile", out],
+    { cwd: root, stdio: "inherit" });
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}
 console.log("[acp-engine] done");
 

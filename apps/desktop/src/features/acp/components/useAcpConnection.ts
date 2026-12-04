@@ -64,6 +64,7 @@ export type UseAcpConnectionInput = {
   clearPromptQueue: () => void;
   clearProposals: () => void;
   setPendingPermission: (value: PendingPermission | null) => void;
+  onInteraction?: (event: AcpEvent) => void;
   seedHandledProposals: (turns: ChatTurn[]) => void;
   initialRestore: ChatRestoreSnapshot | null;
   /** F2：scope 替换（resume 错位清 turns）前停滚动跟随。 */
@@ -93,6 +94,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     clearPromptQueue,
     clearProposals,
     setPendingPermission,
+    onInteraction,
     seedHandledProposals,
     initialRestore,
     stopScroll,
@@ -312,6 +314,9 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
           if (event.type === "sessionSaved") {
             handleSessionSaved(event);
           }
+          if (event.type === "elicitationRequest" || event.type === "elicitationCancelled" || event.type === "providerNotice") {
+            onInteraction?.(event);
+          }
         },
         {
           profileId: profileState.activeProfileId,
@@ -379,6 +384,9 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
           }
           if (event.type === "sessionSaved") {
             handleSessionSaved(event);
+          }
+          if (event.type === "elicitationRequest" || event.type === "elicitationCancelled" || event.type === "providerNotice") {
+            onInteraction?.(event);
           }
         },
         {
@@ -539,6 +547,9 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
           }
           if (event.type === "sessionSaved") {
             handleSessionSaved(event);
+          }
+          if (event.type === "elicitationRequest" || event.type === "elicitationCancelled" || event.type === "providerNotice") {
+            onInteraction?.(event);
           }
         }, connectArgs);
         if (cancelled) return;

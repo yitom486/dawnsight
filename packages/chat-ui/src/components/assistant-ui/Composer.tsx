@@ -38,6 +38,8 @@ export type AssistantComposerProps = {
   onRemoveAttachment?: (id: string) => void;
   onSend: () => void;
   onBargeIn?: () => void;
+  onSteer?: () => void;
+  steeringPending?: boolean;
   onCancel?: () => void;
   /** App-owned model/permission controls row slot. */
   controls?: ReactNode;
@@ -86,6 +88,8 @@ export const AssistantComposer = forwardRef<
     onRemoveAttachment,
     onSend,
     onBargeIn,
+    onSteer,
+    steeringPending,
     onCancel,
     controls,
   },
@@ -267,6 +271,18 @@ export const AssistantComposer = forwardRef<
                 >
                   <Zap className="size-3.5" />
                   插队
+                </Button>
+              ) : null}
+              {busy && onSteer ? (
+                <Button variant="ghost" size="sm"
+                  type="button"
+                  className="h-8 shrink-0 rounded-md border border-border px-2 text-[length:var(--text-chat-meta)] disabled:opacity-50"
+                  disabled={disabled || !hasText || hasImages || steeringPending}
+                  aria-label="纠偏当前回合"
+                  title="把这段文字发送给当前回合，不打断也不新开回合"
+                  onClick={onSteer}
+                >
+                  {steeringPending ? "发送中" : "纠偏"}
                 </Button>
               ) : null}
               <Button variant="default" size="icon"

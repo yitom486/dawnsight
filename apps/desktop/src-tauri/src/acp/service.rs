@@ -22,6 +22,7 @@ use super::model::{
     SavedSessionHint, SessionConfigKind, SessionConfigOption, SessionConfigValue, SessionKind,
 };
 use super::settings::{AcpClientSettings, PermissionMode};
+use super::steering::{confirms_live_turn, SteeringGate};
 use super::updates::{content_blocks_text, project_permission_request, project_session_update};
 use super::workspace::resolve_agent_workspace;
 
@@ -75,6 +76,7 @@ pub struct AcpService {
     cancel: std::sync::Arc<AtomicBool>,
     session: Mutex<Option<LiveSession>>,
     connected_runtime: Mutex<Option<AgentConnection>>,
+    steering: SteeringGate,
     permission_mode: Mutex<PermissionMode>,
     /// Serializes connect/open sequences (connect, new/switch chat, prompt
     /// setup, transcript load). The engine holds a single client: two
@@ -100,6 +102,7 @@ impl AcpService {
             cancel: std::sync::Arc::new(AtomicBool::new(false)),
             session: Mutex::new(None),
             connected_runtime: Mutex::new(None),
+            steering: SteeringGate::default(),
             permission_mode: Mutex::new(PermissionMode::Auto),
             exclusive: Mutex::new(()),
         }
@@ -369,7 +372,9 @@ impl AcpService {
         let mut params = serde_json::json!({
             "runtime": runtime_param,
             "workspaceRoot": workspace.to_string_lossy(),
-            "clientInfo": { "name": "dawnsight-desktop", "version": "0.4.0" },
+            "clientInfo": { "name": "dawnsight-desktop", "version": env!("CARGO_PKG_VERSION") },
+            "hostCapabilities": { "elicitation": { "form": true, "url": true } },
+            "elicitationTimeoutMs": 90000,
         });
         if let Some(cmd) = custom_command {
             params["customCommand"] = json!(cmd);
@@ -378,14 +383,7 @@ impl AcpService {
         if !profile.env.is_empty() {
             params["env"] = json!(profile.env);
         }
-        // Install a sink so connect-time updates surface instead of dropping.
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
-        let result = self.engine.call("client/connect", params);
-        while let Ok(note) = rx.try_recv() {
-            self.route_notification(&note, on_event);
-        }
-        self.engine.clear_update_sink();
+        let result = self.call_with_updates("client/connect", params, on_event);
         let result = result.map_err(|error| {
             tracing::warn!(
                 code = ?error.code,
@@ -402,6 +400,33 @@ impl AcpService {
         Ok(())
     }
 
+    /// Open/connect can also ask the user a question. Forward notifications
+    /// while the RPC is pending instead of waiting for the question to time out.
+    fn call_with_updates(
+        &self,
+        method: &str,
+        params: Value,
+        on_event: &mut dyn FnMut(AcpEvent),
+    ) -> Result<Value, AcpError> {
+        let (tx, rx) = mpsc::channel();
+        self.engine.set_update_sink(tx);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| self.engine.call(method, params));
+            while !worker.is_finished() {
+                if let Ok(note) = rx.recv_timeout(Duration::from_millis(50)) {
+                    self.route_notification(&note, on_event);
+                }
+            }
+            while let Ok(note) = rx.try_recv() {
+                self.route_notification(&note, on_event);
+            }
+            self.engine.clear_update_sink();
+            worker
+                .join()
+                .map_err(|_| AcpError::internal(Some("ACP worker panicked")))?
+        })
+    }
+
     fn open_session(
         &self,
         workspace: &std::path::Path,
@@ -411,19 +436,14 @@ impl AcpService {
         model_selection: Option<super::model::AcpSessionModelSelection>,
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<LiveSession, AcpError> {
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
-        let result = self.engine.call(
+        let result = self.call_with_updates(
             "session/open",
             json!({
                 "resumeSessionId": resume_session_id,
                 "mcpServers": mcp_servers,
             }),
+            on_event,
         );
-        while let Ok(note) = rx.try_recv() {
-            self.route_notification(&note, on_event);
-        }
-        self.engine.clear_update_sink();
         let result = result.inspect_err(|error| {
             tracing::warn!(
                 code = ?error.code,
@@ -496,11 +516,7 @@ impl AcpService {
                 }
             }
         }
-        let resume = match restore_method {
-            "resume" | "load" => Some(ResumeOutcome::Resumed),
-            "new" if resume_session_id.is_some() => Some(ResumeOutcome::Unavailable),
-            _ => None,
-        };
+        let resume = session_restore_outcome(&result, resume_session_id);
         let session = LiveSession {
             session_id: session_id.clone(),
             profile_id: profile.id.clone(),
@@ -789,6 +805,7 @@ impl AcpService {
         saved_session: Option<SavedSessionHint>,
         client_settings: AcpClientSettings,
         profiles: AgentProfilesHint,
+        allow_steering: bool,
         mut on_event: F,
     ) -> Result<String, AcpError>
     where
@@ -866,11 +883,29 @@ impl AcpService {
             })
             .map_err(|_| AcpError::internal(Some("spawn prompt worker failed")))?;
 
+        let can_steer = allow_steering
+            && matches!(&runtime, EngineRuntime::Builtin(id)
+                if self.engine.supports_steering(id, session.engine_gen));
+        let mut steering_lease = None;
         let mut full_text = String::new();
         let mut finished = false;
         while !finished {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(note) => {
+                    if can_steer
+                        && steering_lease.is_none()
+                        && !worker.is_finished()
+                        && confirms_live_turn(&note, &session.session_id)
+                    {
+                        steering_lease = self
+                            .steering
+                            .begin(session.session_id.clone(), session.engine_gen);
+                        if let Some(lease) = steering_lease.as_ref() {
+                            on_event(AcpEvent::SteeringReady {
+                                turn_token: lease.token.clone(),
+                            });
+                        }
+                    }
                     self.route_notification_text(&note, &mut on_event, &mut full_text);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -886,6 +921,7 @@ impl AcpService {
                 }
             }
         }
+        drop(steering_lease);
         self.engine.clear_update_sink();
         let response = worker
             .join()
@@ -942,6 +978,9 @@ impl AcpService {
         match note.get("notification").and_then(Value::as_str) {
             Some("session/update") => {
                 project_session_update(note.get("params").unwrap_or(&Value::Null))
+            }
+            Some("elicitation/request" | "elicitation/cancelled") => {
+                elicitation_event(note).into_iter().collect()
             }
             Some("permission/request") => {
                 match project_permission_request(note.get("params").unwrap_or(&Value::Null)) {
@@ -1116,6 +1155,93 @@ impl AcpService {
             )
             .map(|_| ())
             .map_err(|_| AcpError::bad_request("该权限请求已失效或不存在"))
+    }
+
+    pub fn steer_active_turn(&self, turn_token: &str, text: &str) -> Result<(), AcpError> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 16_000 {
+            return Err(AcpError::bad_request("纠偏内容须为 1 到 16000 字"));
+        }
+        // Hold the lease while dispatching, so a late IPC call cannot move
+        // from the acknowledged turn to the next turn of the same session.
+        let active = self.steering.active_for(turn_token);
+        let turn = active
+            .as_ref()
+            .and_then(|turn| turn.as_ref())
+            .filter(|_| !self.cancel.load(Ordering::SeqCst) && self.engine.agent_is_available())
+            .ok_or_else(|| AcpError::bad_request("当前回合已结束或不能纠偏"))?;
+        let result = self.engine.request_on_generation(
+            "session/steer",
+            json!({ "sessionId": turn.session_id, "promptText": text }),
+            Duration::from_secs(5),
+            turn.engine_gen,
+        );
+        result.map(|_| ()).map_err(|error| {
+            tracing::debug!(details = ?error.details, "native ACP steering failed");
+            AcpError::bad_request("未确认纠偏送达，输入已保留")
+        })
+    }
+
+    /// Only sample the active chat session. Reading quota must not connect
+    /// an Agent, disturb an in-flight turn, or leak state after a switch.
+    pub fn session_quota(
+        &self,
+        profile_id: &str,
+        session_id: &str,
+    ) -> Result<Option<super::quota::SessionQuota>, AcpError> {
+        let generation = self.engine.generation();
+        let matches_session = || {
+            self.engine.agent_is_available()
+                && self.engine.generation() == generation
+                && self.session.lock().ok().is_some_and(|session| {
+                    session.as_ref().is_some_and(|session| {
+                        session.profile_id == profile_id
+                            && session.session_id == session_id
+                            && session.engine_gen == generation
+                    })
+                })
+        };
+        // The session lock is only held during the check, never during the
+        // optional provider network call.
+        if self.is_busy() || !matches_session() {
+            return Ok(None);
+        }
+        let response = self.engine.request_on_generation(
+            "session/quota",
+            json!({ "sessionId": session_id }),
+            Duration::from_secs(24),
+            generation,
+        );
+        if !matches_session() {
+            return Ok(None);
+        }
+        response.map(|response| super::quota::project_session_quota(&response))
+    }
+
+    pub fn respond_elicitation(&self, request_id: &str, response: Value) -> Result<(), AcpError> {
+        let generation = self.engine.generation();
+        let valid = match response.get("action").and_then(Value::as_str) {
+            Some("accept") => response.get("content").is_none_or(Value::is_object),
+            Some("cancel" | "decline") => response.get("content").is_none(),
+            _ => false,
+        };
+        if !valid
+            || !request_id.starts_with("elicit_")
+            || request_id.len() > 128
+            || response.to_string().len() > 16 * 1024
+            || !self.engine.agent_is_available()
+        {
+            return Err(AcpError::bad_request("该提问已失效或回答格式无效"));
+        }
+        self.engine
+            .request_on_generation(
+                "elicitation/respond",
+                json!({"requestId": request_id, "response": response}),
+                Duration::from_secs(5),
+                generation,
+            )
+            .map(|_| ())
+            .map_err(|_| AcpError::bad_request("未能提交回答，请确认提问仍有效"))
     }
 
     // ---- sessions ------------------------------------------------------
@@ -1440,6 +1566,81 @@ impl AcpService {
     }
 }
 
+fn session_restore_outcome(opened: &Value, requested: Option<&str>) -> Option<ResumeOutcome> {
+    let requested = requested?;
+    let same_session = opened.get("sessionId").and_then(Value::as_str) == Some(requested);
+    let restored = opened
+        .get("openReport")
+        .and_then(|report| report.get("sessionRestored"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            matches!(
+                opened.get("restoreMethod").and_then(Value::as_str),
+                Some("resume" | "load")
+            )
+        });
+    if same_session && restored {
+        return Some(ResumeOutcome::Resumed);
+    }
+    let occupied = opened
+        .pointer("/openReport/restoreAttempts")
+        .and_then(Value::as_array)
+        .is_some_and(|attempts| {
+            attempts.iter().any(|attempt| {
+                attempt
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|error| {
+                        let error = error.to_ascii_lowercase();
+                        error.contains("session is already active")
+                            || error.contains("session is already in use")
+                    })
+            })
+        });
+    Some(if occupied {
+        ResumeOutcome::Occupied
+    } else {
+        ResumeOutcome::NotRestored
+    })
+}
+
+fn elicitation_event(note: &Value) -> Option<AcpEvent> {
+    let params = note.get("params")?;
+    let request_id = params.get("requestId")?.as_str()?;
+    if !request_id.starts_with("elicit_") || request_id.len() > 128 {
+        return None;
+    }
+    if note.get("notification")?.as_str()? == "elicitation/cancelled" {
+        return Some(AcpEvent::ElicitationCancelled {
+            request_id: request_id.to_owned(),
+        });
+    }
+    let mode = params.get("mode")?.as_str()?;
+    if !matches!(mode, "form" | "url") {
+        return None;
+    }
+    Some(AcpEvent::ElicitationRequest {
+        request_id: request_id.to_owned(),
+        message: params
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .take(2000)
+            .collect(),
+        mode: mode.to_owned(),
+        schema: params
+            .pointer("/params/requestedSchema")
+            .filter(|schema| schema.is_object() && schema.to_string().len() <= 16 * 1024)
+            .cloned(),
+        url: params
+            .pointer("/params/url")
+            .and_then(Value::as_str)
+            .filter(|url| url.len() <= 2048)
+            .map(str::to_owned),
+    })
+}
+
 struct BusyGuard<'a> {
     busy: &'a AtomicBool,
 }
@@ -1470,6 +1671,46 @@ mod tests {
             // session from a dead engine is stale by construction.
             engine_gen: u64::MAX,
         }
+    }
+
+    #[test]
+    fn restore_report_does_not_claim_new_session_or_unknown_failure_is_resumed_or_deleted() {
+        assert_eq!(
+            session_restore_outcome(
+                &json!({"sessionId":"a","restoreMethod":"resume"}),
+                Some("a")
+            ),
+            Some(ResumeOutcome::Resumed)
+        );
+        assert_eq!(
+            session_restore_outcome(
+                &json!({"sessionId":"b","restoreMethod":"resume"}),
+                Some("a")
+            ),
+            Some(ResumeOutcome::NotRestored)
+        );
+        assert_eq!(
+            session_restore_outcome(
+                &json!({"sessionId":"b","restoreMethod":"new","openReport":{"restoreAttempts":[{"error":"Session is already in use"}]}}),
+                Some("a")
+            ),
+            Some(ResumeOutcome::Occupied)
+        );
+        assert_eq!(
+            session_restore_outcome(&json!({"sessionId":"b","restoreMethod":"new"}), None),
+            None
+        );
+    }
+
+    #[test]
+    fn projects_agent_questions_and_cancellation_with_correlated_id() {
+        let note = json!({"notification":"elicitation/request","params":{"requestId":"elicit_test","mode":"form","message":"Which chapter?","params":{"requestedSchema":{"type":"object"}}}});
+        assert!(
+            matches!(elicitation_event(&note), Some(AcpEvent::ElicitationRequest { request_id, schema: Some(_), .. }) if request_id == "elicit_test")
+        );
+        assert!(
+            matches!(elicitation_event(&json!({"notification":"elicitation/cancelled","params":{"requestId":"elicit_test"}})), Some(AcpEvent::ElicitationCancelled { request_id }) if request_id == "elicit_test")
+        );
     }
 
     #[test]
@@ -1617,6 +1858,7 @@ mod tests {
                 None,
                 AcpClientSettings::default(),
                 hint,
+                false,
                 |event| {
                     if let AcpEvent::Failed { code, message } = &event {
                         panic!("prompt failed event: {code} {message}");

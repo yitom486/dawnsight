@@ -110,6 +110,15 @@ pub fn project_session_update(value: &Value) -> Vec<AcpEvent> {
         return Vec::new();
     };
     match kind {
+        "provider_notice" if value.get("isReplay").and_then(Value::as_bool) != Some(true) => {
+            use super::model::ProviderNoticeKind;
+            let kind = match update.get("kind").and_then(Value::as_str) {
+                Some("quota") => ProviderNoticeKind::Quota,
+                Some("retry") => ProviderNoticeKind::Retry,
+                _ => return Vec::new(),
+            };
+            vec![AcpEvent::ProviderNotice { kind }]
+        }
         "agent_message_chunk" => {
             let text = content_blocks_text(update.get("content"));
             if text.is_empty() {
@@ -293,6 +302,31 @@ mod tests {
             "update": { "sessionUpdate": "available_commands_update" },
         });
         assert!(project_session_update(&value).is_empty());
+    }
+
+    #[test]
+    fn projects_only_live_quota_and_retry_notices_without_provider_message() {
+        let update = |kind: &str| {
+            json!({
+                "update": {
+                    "sessionUpdate": "provider_notice",
+                    "kind": kind,
+                    "message": "provider diagnostic not suitable for the UI"
+                }
+            })
+        };
+        assert_eq!(
+            serde_json::to_value(project_session_update(&update("quota"))).unwrap(),
+            json!([{"type": "providerNotice", "kind": "quota"}]),
+        );
+        assert_eq!(
+            serde_json::to_value(project_session_update(&update("retry"))).unwrap(),
+            json!([{"type": "providerNotice", "kind": "retry"}]),
+        );
+        assert!(project_session_update(&update("info")).is_empty());
+        let mut replay = update("quota");
+        replay["isReplay"] = json!(true);
+        assert!(project_session_update(&replay).is_empty());
     }
 
     #[test]

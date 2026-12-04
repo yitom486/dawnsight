@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 const [log] = process.argv.slice(2);
 let model = "fixture-model";
 let effort = "high";
+let pendingQuestion = null;
 function configOptions() {
   const levels = model === "fixture-model-3" ? [] : model === "fixture-model-2" ? ["medium", "max"] : ["low", "high"];
   return [
@@ -13,8 +14,28 @@ function configOptions() {
       options: levels.map((value) => ({ value, name: value })) }] : []),
   ];
 }
+function send(message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+}
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result: answer } = JSON.parse(line);
+  if (id === "fixture-question" && !method && pendingQuestion) {
+    const { promptId, sessionId } = pendingQuestion;
+    pendingQuestion = null;
+    send({ method: "session/update", params: { sessionId, update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ANSWER:" + (answer?.content?.topic ?? answer?.action) },
+    } } });
+    send({ id: promptId, result: { stopReason: "end_turn" } });
+    continue;
+  }
+  if (method === "session/prompt" && params.prompt?.some((block) => block.text === "fixture question")) {
+    pendingQuestion = { promptId: id, sessionId: params.sessionId };
+    send({ id: "fixture-question", method: "elicitation/create", params: {
+      sessionId: params.sessionId, mode: "form", message: "Which subtitle track?",
+      requestedSchema: { type: "object", properties: { topic: { type: "string", title: "Track" } }, required: ["topic"] },
+    } });
+    continue;
+  }
   appendFileSync(log, JSON.stringify({ method, params }) + "\n");
   if (id === undefined) continue;
   let result = {};

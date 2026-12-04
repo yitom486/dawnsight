@@ -162,6 +162,8 @@ export function resumeOutcomeNotice(input: {
       return "已恢复该对话的 AI 记忆";
     case "occupied":
       return "该对话的 AI 记忆正被其它程序使用，已作为新对话继续；关闭其它 AI 客户端后可重新恢复";
+    case "notRestored":
+      return "未能恢复原会话，已新开对话；原历史未被删除";
     case "unavailable":
       return "该对话的 AI 记忆已不存在，已作为新对话继续";
     default:

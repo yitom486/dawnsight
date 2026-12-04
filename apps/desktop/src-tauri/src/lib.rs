@@ -48,6 +48,7 @@ use std::time::Duration;
 
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
+use commands::acp::acp_session_quota;
 use commands::acp::{
     acp_cancel, acp_close, acp_connect, acp_delete_session, acp_list_agent_sessions,
     acp_load_session, acp_models_discover, acp_new_chat, acp_prompt, acp_respond_permission,
@@ -210,9 +211,12 @@ pub fn run() {
             library_models_discover,
             library_agent_models_discover,
             acp_status,
+            acp_session_quota,
             acp_models_discover,
             acp_task_contracts,
             acp_watch_feed,
+            commands::acp::acp_respond_elicitation,
+            commands::acp::acp_steer,
             acp_respond_permission,
             acp_connect,
             acp_list_agent_sessions,

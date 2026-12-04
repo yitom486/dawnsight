@@ -196,6 +196,12 @@ describe("agentSessionListTrust", () => {
 });
 
 describe("resumeOutcomeNotice", () => {
+  it("does not claim deletion when restoration failed for an unknown reason", () => {
+    const message = resumeOutcomeNotice({ outcome: "notRestored", sessionMatchedRequest: false });
+    expect(message).toContain("未能恢复原会话");
+    expect(message).not.toContain("已不存在");
+  });
+
   it("keeps occupied and unavailable apart", () => {
     expect(
       resumeOutcomeNotice({ outcome: "occupied", sessionMatchedRequest: true }),

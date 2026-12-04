@@ -150,6 +150,10 @@ export async function acpPrompt(
   });
 }
 
+export function acpSteer(turnToken: string, text: string): Promise<void> {
+  return invoke("acp_steer", { turnToken, text });
+}
+
 export function acpCancel(): Promise<void> {
   return invoke("acp_cancel");
 }

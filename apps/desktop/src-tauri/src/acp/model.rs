@@ -114,6 +114,7 @@ pub enum ResumeOutcome {
     Resumed,
     Occupied,
     Unavailable,
+    NotRestored,
 }
 
 /// Per-profile availability snapshot for the frontend. Pure DTO:
@@ -365,10 +366,21 @@ pub struct PermissionOption {
     pub kind: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderNoticeKind {
+    Quota,
+    Retry,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AcpEvent {
     Started,
+    #[serde(rename_all = "camelCase")]
+    SteeringReady {
+        turn_token: String,
+    },
     #[serde(rename_all = "camelCase")]
     Progress {
         message: String,
@@ -380,6 +392,10 @@ pub enum AcpEvent {
     #[serde(rename_all = "camelCase")]
     AgentThought {
         text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProviderNotice {
+        kind: ProviderNoticeKind,
     },
     #[serde(rename_all = "camelCase")]
     ToolCall {
@@ -416,6 +432,20 @@ pub enum AcpEvent {
         tool_call_id: Option<String>,
         title: Option<String>,
         options: Vec<PermissionOption>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ElicitationRequest {
+        request_id: String,
+        message: String,
+        mode: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        schema: Option<serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ElicitationCancelled {
+        request_id: String,
     },
     #[serde(rename_all = "camelCase")]
     PermissionResolved {
