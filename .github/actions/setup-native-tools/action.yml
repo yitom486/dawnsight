@@ -100,6 +100,8 @@ runs:
         esac
 
         platform='${{ inputs.platform }}'
+        build_id=$(sed -n "s/^unix_build_${platform}_${arch}=//p" "$version_file")
+        test -n "$build_id"
         tmp_dir="${RUNNER_TEMP:-/tmp}/dawnsight-ffmpeg-${platform}-${arch}"
         rm -rf "$tmp_dir"
         mkdir -p "$tmp_dir" "$ffmpeg_dir"
@@ -107,6 +109,7 @@ runs:
         for tool in ffmpeg ffprobe; do
           url="${url_template//\{platform\}/$platform}"
           url="${url//\{arch\}/$arch}"
+          url="${url//\{build\}/$build_id}"
           url="${url//\{tool\}/$tool}"
           archive="$tmp_dir/$tool.zip"
           extract_dir="$tmp_dir/$tool"
