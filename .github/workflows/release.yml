@@ -60,6 +60,9 @@ jobs:
       - name: Build ACP engine sidecar
         run: node scripts/build-acp-engine.mjs
 
+      - name: Exercise compiled ACP sidecar
+        run: node scripts/test-acp-sidecar.mjs
+
       - name: Run deterministic E2E suite
         run: bun run test:e2e:deterministic
 

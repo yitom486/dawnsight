@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Build the ACP sidecar engine binary from @yitom/acp-client.
 //
-// The engine (src/sidecar/main.ts in the acp-client repo) speaks newline
+// The engine (src/adapters/driving/sidecar/main.ts in the acp-client repo) speaks newline
 // JSON-RPC over stdio; the Tauri backend spawns it as an externalBin
 // sidecar (`bin/acp-engine`) and translates its protocol into the
 // long-standing `acp_*` Tauri commands the frontend already uses.
@@ -9,7 +9,7 @@
 // Usage:
 //   node scripts/build-acp-engine.mjs [--target <triple>]
 // Env:
-//   ACP_CLIENT_DIR  acp-client checkout (default: D:/project/js/acp-client)
+//   ACP_CLIENT_DIR  explicit local acp-client checkout (optional)
 //   ACP_ENGINE_OUT  output directory (default: apps/desktop/src-tauri/bin)
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -41,19 +41,17 @@ function defaultTriple() {
 
 function resolveSidecarEntry() {
   if (process.env.ACP_CLIENT_DIR) {
-    const candidate = join(process.env.ACP_CLIENT_DIR, "src", "sidecar", "main.ts");
-    if (existsSync(candidate)) return candidate;
+    const candidate = resolve(process.env.ACP_CLIENT_DIR, "src", "adapters", "driving", "sidecar", "main.ts");
+    if (!existsSync(candidate)) {
+      throw new Error(`ACP_CLIENT_DIR does not contain the current sidecar entry: ${candidate}`);
+    }
+    return candidate;
   }
   try {
-    const pkgEntry = require.resolve("@yitom/acp-client/sidecar");
-    if (existsSync(pkgEntry)) return pkgEntry;
+    return require.resolve("@yitom/acp-client/sidecar");
   } catch {
-    // ignore
+    return null;
   }
-  const localRepo = "D:/project/js/acp-client";
-  const localEntry = join(localRepo, "src", "sidecar", "main.ts");
-  if (existsSync(localEntry)) return localEntry;
-  return null;
 }
 
 const outDir =
@@ -65,8 +63,8 @@ const entry = resolveSidecarEntry();
 const out = join(outDir, `acp-engine-${triple}${exe}`);
 
 if (!entry) {
-  console.error(`[acp-engine] sidecar entry could not be resolved from @yitom/acp-client or local paths.`);
-  console.error(`[acp-engine] please run: bun add -d @yitom/acp-client`);
+  console.error(`[acp-engine] sidecar entry could not be resolved from @yitom/acp-client or an explicit ACP_CLIENT_DIR.`);
+  console.error(`[acp-engine] please run: bun install --frozen-lockfile`);
   process.exit(1);
 }
 mkdirSync(outDir, { recursive: true });

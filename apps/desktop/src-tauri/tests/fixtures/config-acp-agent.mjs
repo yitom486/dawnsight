@@ -18,7 +18,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   appendFileSync(log, JSON.stringify({ method, params }) + "\n");
   if (id === undefined) continue;
   let result = {};
-  if (method === "initialize") result = { protocolVersion: 1, agentInfo: { name: "fixture", version: "1" }, agentCapabilities: { loadSession: false }, authMethods: [] };
+  if (method === "initialize") result = { protocolVersion: 1, agentInfo: { name: "fixture", version: "1" }, agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } }, authMethods: [] };
+  if (method === "session/prompt") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
+      sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ENGINE_OK" } },
+    } }) + "\n");
+    result = { stopReason: "end_turn" };
+  }
+  if (method === "session/resume") result = { configOptions: configOptions() };
   if (method === "session/new") result = { sessionId: "raw-acp-config-fixture", configOptions: configOptions() };
   if (method === "session/set_config_option") {
     const option = configOptions().find((option) => option.id === params.configId);

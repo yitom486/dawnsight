@@ -154,19 +154,26 @@ export function useVideoSurface() {
     observer.observe(el);
     window.addEventListener("resize", reportBounds);
 
+    let disposed = false;
+    let cancelResizeRefresh: (() => void) | undefined;
     let unlistenResize: (() => void) | undefined;
     void getCurrentWindow()
       .onResized(() => {
-        scheduleBoundsRefresh(reportBounds);
+        if (disposed) return;
+        cancelResizeRefresh?.();
+        cancelResizeRefresh = scheduleBoundsRefresh(reportBounds);
       })
       .then((unlisten) => {
-        unlistenResize = unlisten;
+        if (disposed) unlisten();
+        else unlistenResize = unlisten;
       })
       .catch((error) => {
-        console.error("window onResized subscribe failed", error);
+        if (!disposed) console.error("window onResized subscribe failed", error);
       });
 
     return () => {
+      disposed = true;
+      cancelResizeRefresh?.();
       observer.disconnect();
       window.removeEventListener("resize", reportBounds);
       unlistenResize?.();

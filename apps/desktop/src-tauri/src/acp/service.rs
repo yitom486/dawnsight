@@ -5,7 +5,8 @@
 //! Profile-to-runtime mapping, snapshot sync and MCP wiring mirror the
 //! previous backend; the ACP wire itself lives in the engine.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -60,12 +61,20 @@ pub struct LiveSession {
     pub engine_gen: u64,
 }
 
+#[derive(Clone)]
+struct AgentConnection {
+    runtime: EngineRuntime,
+    workspace: PathBuf,
+    env: HashMap<String, String>,
+    generation: u64,
+}
+
 pub struct AcpService {
     engine: SidecarEngine,
     busy: AtomicBool,
     cancel: std::sync::Arc<AtomicBool>,
     session: Mutex<Option<LiveSession>>,
-    connected_runtime: Mutex<Option<(String, u64)>>,
+    connected_runtime: Mutex<Option<AgentConnection>>,
     permission_mode: Mutex<PermissionMode>,
     /// Serializes connect/open sequences (connect, new/switch chat, prompt
     /// setup, transcript load). The engine holds a single client: two
@@ -139,16 +148,22 @@ impl AcpService {
     ) -> Result<EngineRuntime, AcpError> {
         use super::model::AgentKind;
         match profile.kind {
-            AgentKind::Codex => Ok(EngineRuntime::Builtin("codex-acp")),
-            AgentKind::Claude => Ok(EngineRuntime::Builtin("claude")),
-            AgentKind::Cursor => Ok(EngineRuntime::Builtin("cursor-cli")),
-            AgentKind::Gemini => Ok(EngineRuntime::Builtin("gemini")),
-            AgentKind::Copilot => Ok(EngineRuntime::Builtin("copilot")),
-            AgentKind::OpenCode => Ok(EngineRuntime::Builtin("opencode")),
-            AgentKind::DeepSeek => Ok(EngineRuntime::Builtin("deepseek")),
+            AgentKind::Codex => Ok(EngineRuntime::Builtin("codex-acp".to_string())),
+            AgentKind::Claude => Ok(EngineRuntime::Builtin("claude".to_string())),
+            AgentKind::Cursor => Ok(EngineRuntime::Builtin("cursor-cli".to_string())),
+            AgentKind::Gemini => Ok(EngineRuntime::Builtin("gemini".to_string())),
+            AgentKind::Copilot => Ok(EngineRuntime::Builtin("copilot".to_string())),
+            AgentKind::OpenCode => Ok(EngineRuntime::Builtin("opencode".to_string())),
+            AgentKind::DeepSeek => Ok(EngineRuntime::Builtin("deepseek".to_string())),
             AgentKind::Custom => {
                 let program = profile.command.trim().to_string();
                 if program.is_empty() {
+                    // runtimes/list returns registry ids, not launch commands.
+                    // The sidecar validates the id and owns the launch spec.
+                    let id = profile.id.trim();
+                    if !id.is_empty() && id != "custom" {
+                        return Ok(EngineRuntime::Builtin(id.to_string()));
+                    }
                     return Err(AcpError::not_configured(Some(
                         "custom agent profile has empty command",
                     )));
@@ -269,14 +284,16 @@ impl AcpService {
         }
         if let Ok(guard) = self.session.lock() {
             if let Some(session) = guard.as_ref() {
-                if session.engine_gen == self.engine.generation() && self.engine.is_alive() {
+                if session.engine_gen == self.engine.generation()
+                    && self.engine.agent_is_available()
+                {
                     // The live session's owner is reported regardless of the
                     // requested profile; options stay gated on an exact match.
                     status.live_profile_id = Some(session.profile_id.clone());
                 }
                 if session.profile_id == active_profile_id
                     && session.engine_gen == self.engine.generation()
-                    && self.engine.is_alive()
+                    && self.has_connection(&runtime, &workspace, profile)
                 {
                     status.session_active = true;
                     status.session_model_options = session.model_options.clone();
@@ -515,30 +532,48 @@ impl AcpService {
         Ok(session)
     }
 
+    fn has_connection(
+        &self,
+        runtime: &EngineRuntime,
+        workspace: &Path,
+        profile: &super::model::AgentProfileInput,
+    ) -> bool {
+        self.engine.agent_is_available()
+            && self
+                .connected_runtime
+                .lock()
+                .ok()
+                .is_some_and(|connection| {
+                    connection.as_ref().is_some_and(|key| {
+                        key.generation == self.engine.generation()
+                            && &key.runtime == runtime
+                            && key.workspace.as_path() == workspace
+                            && key.env == profile.env
+                    })
+                })
+    }
+
     fn ensure_runtime_connected(
         &self,
         runtime: &EngineRuntime,
-        workspace: &std::path::Path,
+        workspace: &Path,
         profile: &super::model::AgentProfileInput,
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<(), AcpError> {
-        let runtime_id = runtime.id().to_string();
-        let engine_gen = self.engine.generation();
-        let connected = self
-            .connected_runtime
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        if connected
-            .as_ref()
-            .is_some_and(|(id, gen)| id == &runtime_id && *gen == engine_gen)
-            && self.engine.is_alive()
-        {
+        if self.has_connection(runtime, workspace, profile) {
             return Ok(());
+        }
+        if let Ok(mut guard) = self.connected_runtime.lock() {
+            *guard = None;
         }
         self.engine_connect(runtime, workspace, profile, on_event)?;
         if let Ok(mut guard) = self.connected_runtime.lock() {
-            *guard = Some((runtime_id, self.engine.generation()));
+            *guard = Some(AgentConnection {
+                runtime: runtime.clone(),
+                workspace: workspace.to_path_buf(),
+                env: profile.env.clone(),
+                generation: self.engine.generation(),
+            });
         }
         Ok(())
     }
@@ -581,7 +616,7 @@ impl AcpService {
                 if session.profile_id == profile.id
                     && session.cwd == workspace
                     && session.engine_gen == self.engine.generation()
-                    && self.engine.is_alive()
+                    && self.has_connection(&runtime, &workspace, profile)
                 {
                     drop(guard);
                     let mcp_servers =
@@ -775,6 +810,7 @@ impl AcpService {
         }
         let workspace = resolve_agent_workspace(cwd.as_deref())?;
         let profile = Self::resolve_profile(&profiles, profile_id.as_deref())?.clone();
+        let runtime = Self::runtime_for(&profile)?;
         // Reuse the live session only when it belongs to this
         // profile+workspace on the current engine generation.
         let engine_gen = self.engine.generation();
@@ -787,17 +823,13 @@ impl AcpService {
                 session.profile_id == profile.id
                     && session.cwd == workspace
                     && session.engine_gen == engine_gen
+                    && self.has_connection(&runtime, &workspace, &profile)
             });
         let session = match live {
             Some(session) => session,
             None => {
                 self.drop_live_session();
-                self.ensure_runtime_connected(
-                    &Self::runtime_for(&profile)?,
-                    &workspace,
-                    &profile,
-                    &mut on_event,
-                )?;
+                self.ensure_runtime_connected(&runtime, &workspace, &profile, &mut on_event)?;
                 let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
                 let resume_id =
                     Self::resume_id_for(saved_session.as_ref(), &profile.id, &workspace);
@@ -850,11 +882,6 @@ impl AcpService {
                             self.route_notification_text(&note, &mut on_event, &mut full_text);
                         }
                         finished = true;
-                    } else if self.cancel.load(Ordering::SeqCst) {
-                        // Nudge the engine; the worker observes the flag too.
-                        let _ = self
-                            .engine
-                            .call("session/cancel", json!({ "sessionId": session.session_id }));
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -947,6 +974,13 @@ impl AcpService {
             return false;
         }
         let params = note.get("params").unwrap_or(&Value::Null);
+        if params.get("nonAutoApprovable").and_then(Value::as_bool) == Some(true)
+            || params
+                .get("securityWarning")
+                .is_some_and(|warning| !warning.is_null())
+        {
+            return false;
+        }
         let request_id = params
             .get("requestId")
             .and_then(Value::as_str)
@@ -1037,9 +1071,11 @@ impl AcpService {
         self.cancel.store(true, Ordering::SeqCst);
         if let Ok(guard) = self.session.lock() {
             if let Some(session) = guard.as_ref() {
-                let _ = self
-                    .engine
-                    .call("session/cancel", json!({ "sessionId": session.session_id }));
+                let _ = self.engine.request(
+                    "session/cancel",
+                    json!({ "sessionId": session.session_id }),
+                    Duration::from_secs(3),
+                );
             }
         }
     }
@@ -1104,13 +1140,13 @@ impl AcpService {
         let engine_gen = self.engine.generation();
         let generation_ok = connected
             .as_ref()
-            .is_some_and(|(_, gen)| *gen == engine_gen)
+            .is_some_and(|key| key.generation == engine_gen)
             && live
                 .as_ref()
                 .is_none_or(|session| session.engine_gen == engine_gen);
         let usable = match (&connected, &live, profile_id) {
             (Some(_), Some(session), Some(requested)) if session.profile_id != requested => false,
-            (Some(_), _, _) => generation_ok && self.engine.is_alive(),
+            (Some(_), _, _) => generation_ok && self.engine.agent_is_available(),
             _ => false,
         };
         if !usable {
@@ -1419,17 +1455,8 @@ impl Drop for BusyGuard<'_> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EngineRuntime {
-    Builtin(&'static str),
+    Builtin(String),
     Custom(String, Vec<String>),
-}
-
-impl EngineRuntime {
-    pub(crate) fn id(&self) -> &str {
-        match self {
-            Self::Builtin(id) => id,
-            Self::Custom(..) => "custom",
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1519,6 +1546,18 @@ mod tests {
         assert!(!service
             .auto_approve_permission(&permission_note(), &mut |event| { events.push(event) }));
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn auto_mode_does_not_approve_protected_requests() {
+        let service = AcpService::new();
+        for flag in ["nonAutoApprovable", "securityWarning"] {
+            let mut note = permission_note();
+            note["params"][flag] = json!(true);
+            assert!(!service.auto_approve_permission(&note, &mut |_| {
+                panic!("protected permission was answered automatically");
+            }));
+        }
     }
 
     #[test]
@@ -1706,6 +1745,23 @@ mod tests {
         assert!(!status.adapter_found);
         assert!(status.profiles.is_empty());
         service.close_session_for_shutdown();
+    }
+
+    #[test]
+    fn commandless_engine_registry_profile_uses_its_runtime_id() {
+        let mut profile: super::super::model::AgentProfileInput = serde_json::from_value(json!({
+            "id": "codex-native", "name": "Codex native", "kind": "Custom", "command": ""
+        }))
+        .unwrap();
+        assert_eq!(
+            AcpService::runtime_for(&profile).unwrap(),
+            EngineRuntime::Builtin("codex-native".to_string())
+        );
+        profile.command = "/custom/codex".to_string();
+        assert_eq!(
+            AcpService::runtime_for(&profile).unwrap(),
+            EngineRuntime::Custom("/custom/codex".to_string(), vec![])
+        );
     }
 
     #[test]

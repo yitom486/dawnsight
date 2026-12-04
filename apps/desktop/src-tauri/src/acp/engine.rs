@@ -136,6 +136,7 @@ struct Shared {
     running: Mutex<Option<Running>>,
     update_sink: Mutex<Option<mpsc::Sender<Value>>>,
     alive: AtomicBool,
+    upstream_disconnected: AtomicBool,
     /// Incremented on every fresh spawn. Lets the service tell a live
     /// engine from a respawned one holding no client or sessions.
     gen: AtomicU64,
@@ -159,6 +160,7 @@ impl SidecarEngine {
                 running: Mutex::new(None),
                 update_sink: Mutex::new(None),
                 alive: AtomicBool::new(false),
+                upstream_disconnected: AtomicBool::new(false),
                 gen: AtomicU64::new(0),
             }),
         }
@@ -166,6 +168,12 @@ impl SidecarEngine {
 
     pub fn is_alive(&self) -> bool {
         self.shared.alive.load(Ordering::SeqCst)
+    }
+
+    /// The sidecar can survive its Agent subprocess. A disconnected Agent
+    /// invalidates cached sessions even if the sidecar PID is still alive.
+    pub fn agent_is_available(&self) -> bool {
+        self.is_alive() && !self.shared.upstream_disconnected.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -202,19 +210,15 @@ impl SidecarEngine {
             .lock()
             .map_err(|_| AcpError::internal(Some("engine state mutex poisoned")))?;
         if let Some(running) = guard.as_mut() {
-            match running.child.try_wait() {
-                Ok(None) => return Ok(()),
-                Ok(Some(_)) | Err(_) => {
-                    drop(guard);
-                    self.fail_all_pending("acp-engine process exited");
-                    guard = self
-                        .shared
-                        .running
-                        .lock()
-                        .map_err(|_| AcpError::internal(Some("engine state mutex poisoned")))?;
-                    *guard = None;
-                }
+            if matches!(running.child.try_wait(), Ok(None)) && self.is_alive() {
+                return Ok(());
             }
+            // Serialize reaping and replacement. A second caller must not
+            // discard a sidecar that was just spawned by the first.
+            self.fail_all_pending("acp-engine process exited");
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+            *guard = None;
         }
         #[cfg(test)]
         let (path, args) = match &self.test_command {
@@ -241,7 +245,12 @@ impl SidecarEngine {
             .take()
             .ok_or_else(|| AcpError::spawn_failed(Some("acp-engine stdout unavailable")))?;
         let stderr = child.stderr.take();
-        self.spawn_reader(stdout);
+        let generation = self.shared.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared
+            .upstream_disconnected
+            .store(false, Ordering::SeqCst);
+        self.shared.alive.store(true, Ordering::SeqCst);
+        self.spawn_reader(stdout, generation);
         if let Some(stderr) = stderr {
             // Engine diagnostics must never vanish into a null pipe again:
             // a silent connect failure once cost a full blind debug round.
@@ -259,19 +268,20 @@ impl SidecarEngine {
                 .ok();
         }
         *guard = Some(Running { child, stdin });
-        self.shared.alive.store(true, Ordering::SeqCst);
-        self.shared.gen.fetch_add(1, Ordering::SeqCst);
         tracing::info!(engine = %path.display(), "acp-engine sidecar started");
         Ok(())
     }
 
-    fn spawn_reader(&self, stdout: std::process::ChildStdout) {
+    fn spawn_reader(&self, stdout: std::process::ChildStdout, generation: u64) {
         let shared = Arc::clone(&self.shared);
         std::thread::Builder::new()
             .name("acp-engine-reader".into())
             .spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines() {
+                    if shared.gen.load(Ordering::SeqCst) != generation {
+                        break;
+                    }
                     let line = match line {
                         Ok(line) => line,
                         Err(error) => {
@@ -330,6 +340,22 @@ impl SidecarEngine {
                                 }
                             }
                             "status/change" => {
+                                if let Ok(_lifecycle) = shared.running.lock() {
+                                    if shared.gen.load(Ordering::SeqCst) == generation {
+                                        match value
+                                            .pointer("/params/status")
+                                            .and_then(Value::as_str)
+                                        {
+                                            Some("disconnected" | "error") => shared
+                                                .upstream_disconnected
+                                                .store(true, Ordering::SeqCst),
+                                            Some("connected") => shared
+                                                .upstream_disconnected
+                                                .store(false, Ordering::SeqCst),
+                                            _ => {}
+                                        }
+                                    }
+                                }
                                 tracing::debug!(params = ?value.get("params"), "engine status");
                             }
                             "stderr/line" => {
@@ -347,10 +373,14 @@ impl SidecarEngine {
                         }
                     }
                 }
-                shared.alive.store(false, Ordering::SeqCst);
-                if let Ok(mut guard) = shared.slots.lock() {
-                    for (_, tx) in guard.drain() {
-                        let _ = tx.send(Err("acp-engine process exited".to_string()));
+                if let Ok(_lifecycle) = shared.running.lock() {
+                    if shared.gen.load(Ordering::SeqCst) == generation {
+                        shared.alive.store(false, Ordering::SeqCst);
+                        if let Ok(mut guard) = shared.slots.lock() {
+                            for (_, tx) in guard.drain() {
+                                let _ = tx.send(Err("acp-engine process exited".to_string()));
+                            }
+                        }
                     }
                 }
                 tracing::warn!("acp-engine reader stopped");
@@ -485,13 +515,10 @@ impl SidecarEngine {
 
     /// Terminate the engine (app shutdown). Best effort, never blocks.
     pub fn shutdown(&self) {
-        self.fail_all_pending("engine shutting down");
-        let child = self
-            .shared
-            .running
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
+        let child = self.shared.running.lock().ok().and_then(|mut guard| {
+            self.fail_all_pending("engine shutting down");
+            guard.take()
+        });
         if let Some(mut running) = child {
             let _ = running.child.kill();
             let _ = running.child.wait();
@@ -582,6 +609,55 @@ mod tests {
             std::fs::canonicalize(found).expect("canonical"),
             std::fs::canonicalize(share.join("acp-engine")).expect("canonical")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agent_disconnect_does_not_mean_sidecar_exit_and_replacement_stays_alive() {
+        let root = scratch_dir("reconnect");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config-engine.mjs");
+        let engine = SidecarEngine::for_test(
+            PathBuf::from("node"),
+            vec![
+                fixture.to_string_lossy().into_owned(),
+                root.join("calls.ndjson").to_string_lossy().into_owned(),
+            ],
+        );
+        let timeout = Duration::from_secs(5);
+        let status = |name| {
+            engine
+                .request(
+                    "fixture/agent-status",
+                    serde_json::json!({"status": name}),
+                    timeout,
+                )
+                .unwrap();
+        };
+        status("connected");
+        let old_generation = engine.generation();
+        assert!(engine.agent_is_available());
+        status("disconnected");
+        assert!(engine.is_alive());
+        assert!(!engine.agent_is_available());
+        assert_eq!(engine.generation(), old_generation);
+        status("connected");
+        assert!(engine.agent_is_available());
+        assert!(engine
+            .request("fixture/exit", Value::Null, timeout)
+            .is_err());
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let engine = engine.clone();
+                std::thread::spawn(move || engine.request("ping", Value::Null, timeout))
+            })
+            .collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap().unwrap()["message"], "pong");
+        }
+        assert!(engine.is_alive());
+        assert_eq!(engine.generation(), old_generation + 1);
+        engine.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }
 
