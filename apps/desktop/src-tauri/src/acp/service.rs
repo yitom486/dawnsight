@@ -290,13 +290,10 @@ impl AcpService {
                     // The live session's owner is reported regardless of the
                     // requested profile; options stay gated on an exact match.
                     status.live_profile_id = Some(session.profile_id.clone());
-                }
-                if session.profile_id == active_profile_id
-                    && session.engine_gen == self.engine.generation()
-                    && self.has_connection(&runtime, &workspace, profile)
-                {
-                    status.session_active = true;
-                    status.session_model_options = session.model_options.clone();
+                    if session.profile_id == active_profile_id {
+                        status.session_active = true;
+                        status.session_model_options = session.model_options.clone();
+                    }
                 }
             }
         }
