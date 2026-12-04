@@ -25,7 +25,7 @@ runs:
         if (-not (Test-Path "$mpvDir/libmpv-2.dll") -or -not (Test-Path "$mpvDir/mpv.lib")) {
           $archive = Join-Path $env:RUNNER_TEMP $metadata['archive']
           $extractDir = Join-Path $env:RUNNER_TEMP 'dawnsight-mpv-dev'
-          curl.exe -L --fail --retry 3 -o $archive $metadata['url']
+          curl.exe -L --fail --retry 4 --retry-all-errors --retry-max-time 300 --connect-timeout 20 --max-time 180 -o $archive $metadata['url']
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $metadata['sha256']) {

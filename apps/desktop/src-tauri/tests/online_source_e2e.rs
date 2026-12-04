@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[path = "common/mpv_runtime.rs"]
+mod mpv_runtime;
+
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,6 +13,9 @@ const DEFAULT_PUBLIC_MP4: &str =
 
 #[test]
 fn public_online_source_resolves_and_reaches_mpv_demux() {
+    #[cfg(windows)]
+    let _runtime = mpv_runtime::preload_libmpv();
+    eprintln!("public source: resolve through yt-dlp");
     let page_url = std::env::var("DAWNSIGHT_ONLINE_E2E_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -38,6 +45,7 @@ fn public_online_source_resolves_and_reaches_mpv_demux() {
         "playback target should contain an HTTPS stream URL"
     );
 
+    eprintln!("public source: initialize headless libmpv");
     let player = LibMpvPlayer::initialize().expect("headless libmpv should initialize");
     player
         .open(&target.stream_url)

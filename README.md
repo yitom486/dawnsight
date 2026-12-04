@@ -97,6 +97,8 @@ bun run test
 bun run check:rust
 ```
 
+Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它依次验证已暂存的 libmpv、合成本地 MP4 的播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
+
 更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[project.md](project.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
 
 ## 隐私与本地数据

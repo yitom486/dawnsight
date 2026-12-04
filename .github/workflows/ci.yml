@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       e2e_url:
-        description: "Optional public direct MP4 URL for online playback E2E (defaults to the fixture video)"
+        description: "Optional public direct MP4 URL for online playback E2E (defaults to the public sample video)"
         required: false
         default: ""
 
@@ -82,6 +82,10 @@ jobs:
           cargo test --lib
           cargo clippy --all-targets -- -D warnings
 
+      - name: Verify Windows native loader and deterministic playback
+        if: matrix.platform == 'windows'
+        run: node scripts/test-playback-fixture.mjs
+
   bundle-windows:
     name: Windows x64 debug bundle
     needs: validate
@@ -135,8 +139,9 @@ jobs:
           retention-days: 14
 
   online-e2e:
-    name: Online playback E2E (network)
+    name: Online playback E2E (public-source diagnostic)
     runs-on: windows-latest
+    continue-on-error: true
 
     steps:
       - uses: actions/checkout@v4
