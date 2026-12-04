@@ -111,7 +111,6 @@ jobs:
         run: |
           bun run lint:all
           bun run test
-          bun run build
 
       - name: Validate Rust
         working-directory: apps/desktop/src-tauri

@@ -13,6 +13,14 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Restore verified libmpv archive cache
+      id: mpv-cache
+      if: inputs.platform == 'windows'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/dawnsight-mpv-archives
+        key: dawnsight-mpv-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/mpv/VERSION') }}
+
     - name: Install libmpv (Windows)
       if: inputs.platform == 'windows'
       shell: pwsh
@@ -23,14 +31,11 @@ runs:
           if ($_ -match '^([^=]+)=(.*)$') { $metadata[$matches[1]] = $matches[2] }
         }
         if (-not (Test-Path "$mpvDir/libmpv-2.dll") -or -not (Test-Path "$mpvDir/mpv.lib")) {
-          $archive = Join-Path $env:RUNNER_TEMP $metadata['archive']
+          $archive = Join-Path (Join-Path $env:RUNNER_TEMP 'dawnsight-mpv-archives') $metadata['archive']
+          $partial = Join-Path $env:RUNNER_TEMP ($metadata['sha256'] + '.mpv.part')
           $extractDir = Join-Path $env:RUNNER_TEMP 'dawnsight-mpv-dev'
-          curl.exe -L --fail --retry 4 --retry-all-errors --retry-max-time 300 --connect-timeout 20 --max-time 180 -o $archive $metadata['url']
+          node scripts/fetch-pinned-archive.mjs $metadata['url'] $metadata['sha256'] $archive $partial
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $metadata['sha256']) {
-            throw "libmpv archive sha256 mismatch: expected $($metadata['sha256']), got $actual"
-          }
           New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
           tar.exe -xf $archive -C $extractDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -54,6 +59,13 @@ runs:
         $runtimeDir = "$mpvDir/runtime"
         New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
         Copy-Item "$mpvDir/libmpv-2.dll" "$runtimeDir/libmpv-2.dll" -Force
+
+    - name: Save verified libmpv archive for later jobs
+      if: inputs.platform == 'windows' && steps.mpv-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/dawnsight-mpv-archives
+        key: dawnsight-mpv-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/mpv/VERSION') }}
 
     - name: Install ffmpeg (Windows)
       if: inputs.platform == 'windows'
