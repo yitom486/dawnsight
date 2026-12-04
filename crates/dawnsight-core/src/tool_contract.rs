@@ -16,6 +16,8 @@ pub const TOOL_PLAYBACK_CONTEXT: &str = "dawnsight_get_playback_context";
 pub const TOOL_LIBRARY_CONTEXT: &str = "dawnsight_get_library_context";
 pub const TOOL_EPISODE_INDEX: &str = "dawnsight_get_episode_index";
 pub const TOOL_TRANSCRIPT_WINDOW: &str = "dawnsight_get_transcript_window";
+pub const TOOL_SEARCH_TRANSCRIPT: &str = "dawnsight_search_transcript";
+pub const TOOL_COLLECT_CHAPTER_EVIDENCE: &str = "dawnsight_collect_chapter_evidence";
 pub const TOOL_EPISODE_TRANSCRIPT: &str = "dawnsight_get_episode_transcript";
 pub const TOOL_AUDIO_MARKS: &str = "dawnsight_get_audio_marks";
 pub const TOOL_SUBTITLE_CUES: &str = "dawnsight_get_subtitle_cues";
@@ -35,6 +37,8 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_LIBRARY_CONTEXT,
     TOOL_EPISODE_INDEX,
     TOOL_TRANSCRIPT_WINDOW,
+    TOOL_SEARCH_TRANSCRIPT,
+    TOOL_COLLECT_CHAPTER_EVIDENCE,
     TOOL_EPISODE_TRANSCRIPT,
     TOOL_AUDIO_MARKS,
     TOOL_SUBTITLE_CUES,
@@ -50,7 +54,7 @@ pub const ALL_TOOLS: &[&str] = &[
 ];
 
 /// Number of known tools (locked: adding a tool is a contract change).
-pub const TOOL_COUNT: usize = 16;
+pub const TOOL_COUNT: usize = 18;
 
 /// True for the canonical names, false for anything else (including the
 /// historical `Unknown tool` path, which MCP preserves verbatim).
@@ -61,6 +65,8 @@ pub fn is_known_tool(name: &str) -> bool {
             | TOOL_LIBRARY_CONTEXT
             | TOOL_EPISODE_INDEX
             | TOOL_TRANSCRIPT_WINDOW
+            | TOOL_SEARCH_TRANSCRIPT
+            | TOOL_COLLECT_CHAPTER_EVIDENCE
             | TOOL_EPISODE_TRANSCRIPT
             | TOOL_AUDIO_MARKS
             | TOOL_SUBTITLE_CUES

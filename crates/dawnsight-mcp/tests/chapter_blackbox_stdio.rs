@@ -258,7 +258,12 @@ fn fixture(scenario: &str) -> Fixture {
             duration_ms: Some(12_000),
             webpage_url: None,
             extractor: None,
-            chapters: Vec::new(),
+            chapters: vec![dawnsight_media::MediaChapter {
+                id: 1,
+                start_ms: 0,
+                end_ms: Some(4_000),
+                title: Some("开场".to_owned()),
+            }],
             subtitles: vec![SubtitleChoice {
                 id: choice_id.clone(),
                 source: SubtitleSource::Sidecar,
@@ -997,6 +1002,8 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
     for expected in [
         "dawnsight_get_playback_context",
         "dawnsight_get_transcript_window",
+        "dawnsight_search_transcript",
+        "dawnsight_collect_chapter_evidence",
         "dawnsight_capture_frames",
         "dawnsight_propose_video_annotation",
         "dawnsight_seek_playback",
@@ -1039,6 +1046,43 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         .is_some_and(|lines| lines
             .iter()
             .any(|line| { line["text"] == "固定字幕：两人决定继续调查。" })));
+
+    let search = chat.call(
+        "dawnsight_search_transcript",
+        json!({ "query": "固定字幕", "limit": 1 }),
+        "transcript_search",
+        &mut chat_log,
+    );
+    let search = text_payload(&search);
+    assert_eq!(search["totalMatches"], 2);
+    assert_eq!(search["matches"][0]["hit"]["startMs"], 500);
+    assert_eq!(search["matches"][0]["after"][0]["ref"], "[00:02]");
+    assert_eq!(search["nextOffset"], 1);
+
+    let evidence = chat.call(
+        "dawnsight_collect_chapter_evidence",
+        json!({ "throughMs": 2_500 }),
+        "collect_chapter_evidence",
+        &mut chat_log,
+    );
+    let evidence = text_payload(&evidence);
+    assert_eq!(evidence["chapter"]["title"], "开场");
+    assert_eq!(evidence["subtitleStatus"], "available");
+    assert_eq!(evidence["totalCues"], 1);
+    assert_eq!(evidence["evidence"][0]["text"], "固定字幕：门在雨夜打开。");
+    assert!(evidence["frameCandidateMs"].is_null());
+    assert!(!evidence.to_string().contains("继续调查")); // cue straddles the cutoff
+    assert!(!evidence.to_string().contains("fixture.srt")); // no path metadata
+    let paged = chat.call(
+        "dawnsight_collect_chapter_evidence",
+        json!({ "chapterId": 1, "offset": 1, "limit": 1 }),
+        "collect_chapter_evidence_next_page",
+        &mut chat_log,
+    );
+    let paged = text_payload(&paged);
+    assert_eq!(paged["totalCues"], 2);
+    assert_eq!(paged["evidence"][0]["startMs"], 2_000);
+    assert!(paged["nextOffset"].is_null());
 
     let frames = chat.call(
         "dawnsight_capture_frames",
