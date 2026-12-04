@@ -105,6 +105,28 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
     expect(screen.queryByRole("button", { name: "纠偏当前回合" })).toBeNull();
   });
 
+  it("turns a completed evidence payload into a shared card bound to the video at send time", async () => {
+    const source = "/videos/evidence.mp4";
+    usePlayerStore.setState({ currentFile: source, status: "Paused", durationMs: 60_000 });
+    renderPanel();
+    await screen.findByText("已连接");
+    const composer = screen.getByPlaceholderText(/输入问题/);
+    fireEvent.change(composer, { target: { value: "给我一张章节证据卡" } });
+    fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
+    await waitFor(() => expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "acp_prompt")).toBe(true));
+    const channel = channels[channels.length - 1];
+    await act(async () => {
+      channel?.onmessage?.({ type: "finished", text: JSON.stringify({
+        version: "chapter_recap.v1", summary: "试图达成共识",
+        evidence: [{ text: "可核对的台词摘录", ref: "[00:12]" }],
+      }) });
+    });
+    expect(await screen.findByTestId("gen-ui-card", {}, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "跳转到 [00:12]" })).toBeInTheDocument();
+    await act(async () => { usePlayerStore.setState({ currentFile: "/videos/other.mp4" }); });
+    expect(screen.queryByRole("button", { name: "跳转到 [00:12]" })).not.toBeInTheDocument();
+  });
+
   it("ignores a progress event arriving after its run finished", async () => {
     renderPanel();
     await waitFor(() => {
