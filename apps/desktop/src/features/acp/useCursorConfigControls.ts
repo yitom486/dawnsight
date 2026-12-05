@@ -7,6 +7,8 @@ import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import {
   classifyCursorDimensions,
   isListedConfigValue,
+  resolveCursorSuffixControls,
+  resolveListedSuffixVariant,
   withCurrentOption,
   type CursorConfigDimensions,
 } from "@dawnsight/chat-ui/modelConfig";
@@ -57,16 +59,29 @@ export function useCursorConfigControls({
   const activeProfileId = useAcpProfilesStore((s) => s.activeProfileId);
   const isCursor = activeProfileId === "cursor";
 
-  const dims: CursorConfigDimensions = useMemo(() => {
-    if (!isCursor) return { others: [] };
-    // 状态 scope 必须和当前画像一致：切画像瞬间旧 status 滞后一拍，
-    // 拿错家的列表渲染下拉就是串台。
-    const extra =
-      status?.activeProfileId === activeProfileId
+  const extra = useMemo(
+    () =>
+      isCursor && status?.activeProfileId === activeProfileId
         ? (status?.sessionModelOptions?.extraOptions ?? [])
-        : [];
-    return classifyCursorDimensions(extra);
-  }, [isCursor, status, activeProfileId]);
+        : [],
+    [isCursor, status, activeProfileId],
+  );
+
+  const dims: CursorConfigDimensions = useMemo(
+    () => (isCursor ? classifyCursorDimensions(extra) : { others: [] }),
+    [isCursor, extra],
+  );
+
+  const suffixControls = useMemo(
+    () =>
+      isCursor
+        ? resolveCursorSuffixControls(extra)
+        : { suffixThinking: null, suffixFast: null },
+    [isCursor, extra],
+  );
+
+  const suffixThinking = !dims.effort ? suffixControls.suffixThinking : null;
+  const suffixFast = !dims.fastToggle ? suffixControls.suffixFast : null;
 
   // 有模型维度才算“参数化模式”：老 cursor（爆炸 variant 串）无维度，
   // 回落经典模型/思考下拉（下发什么展示什么）。
@@ -119,12 +134,25 @@ export function useCursorConfigControls({
     }
   };
 
+  const applySuffixPatch = (key: string, value: string) => {
+    if (!dims.model) return;
+    const target = resolveListedSuffixVariant(dims.model, { key, value });
+    if (!target) {
+      setControlError("该选项值不在 Agent 下发列表中，未发送");
+      return;
+    }
+    applyConfigOption(dims.model.id, target);
+  };
+
   return {
     dims,
+    suffixThinking,
+    suffixFast,
     hasCursorDims,
     controlsDisabled,
     controlError,
     applying,
     applyConfigOption,
+    applySuffixPatch,
   };
 }

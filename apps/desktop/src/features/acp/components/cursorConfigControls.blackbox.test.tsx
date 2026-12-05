@@ -279,4 +279,72 @@ describe("cursor composer controls blackbox", () => {
     expect(result.current.applying).toBe(false);
     expect(result.current.controlError).toBeNull();
   });
+
+  it("renders bracket-variant suffix thinking and Fast controls and sends only exact listed variant IDs", async () => {
+    const status = cursorStatus();
+    status.sessionModelOptions = {
+      models: [],
+      reasoningEfforts: [],
+      currentModelId: null,
+      currentReasoningEffort: null,
+      extraOptions: [
+        {
+          id: "model",
+          name: "模型",
+          description: null,
+          category: "model",
+          kind: {
+            kind: "select",
+            current: "grok-4.7[reasoning_effort=high,fast=false]",
+            options: [
+              {
+                value: "grok-4.7[reasoning_effort=high,fast=false]",
+                name: "grok-4.7[reasoning_effort=high,fast=false]",
+                description: null,
+              },
+              {
+                value: "grok-4.7[reasoning_effort=medium,fast=false]",
+                name: "grok-4.7[reasoning_effort=medium,fast=false]",
+                description: null,
+              },
+              {
+                value: "grok-4.7[reasoning_effort=high,fast=true]",
+                name: "grok-4.7[reasoning_effort=high,fast=true]",
+                description: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    renderBar(status);
+
+    const thinkingSelect = screen.getByRole("combobox", { name: "思考" });
+    expect(thinkingSelect).toHaveValue("high");
+    const fastCheckbox = screen.getByRole("checkbox", { name: /Fast/ });
+    expect(fastCheckbox).not.toBeChecked();
+
+    fireEvent.click(fastCheckbox);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "acp_set_session_config",
+        expect.objectContaining({
+          configId: "model",
+          value: "grok-4.7[reasoning_effort=high,fast=true]",
+        }),
+      );
+    });
+
+    fireEvent.change(thinkingSelect, { target: { value: "medium" } });
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "acp_set_session_config",
+        expect.objectContaining({
+          configId: "model",
+          value: "grok-4.7[reasoning_effort=medium,fast=false]",
+        }),
+      );
+    });
+  });
 });

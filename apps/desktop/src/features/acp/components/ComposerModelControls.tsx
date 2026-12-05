@@ -141,6 +141,27 @@ export function ComposerModelControls({ status, busy, sessionConnected }: Props)
                 void cursor.applyConfigOption(cursor.dims.effort?.id ?? "", value)
               }
             />
+          ) : cursor.suffixThinking ? (
+            <NativeSelect
+              size="sm"
+              className={compactSelectClassName}
+              value={cursor.suffixThinking.current}
+              disabled={cursor.controlsDisabled}
+              aria-label="思考"
+              onChange={(e) => {
+                if (!e.target.value || !cursor.suffixThinking) return;
+                cursor.applySuffixPatch(
+                  cursor.suffixThinking.key,
+                  e.target.value,
+                );
+              }}
+            >
+              {cursor.suffixThinking.candidates.map((candidate) => (
+                <NativeSelectOption key={candidate} value={candidate}>
+                  {candidate}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
           ) : null}
           {cursor.dims.context ? (
             <CursorDimSelect
@@ -166,6 +187,24 @@ export function ComposerModelControls({ status, busy, sessionConnected }: Props)
                   const id = cursor.dims.fastToggle?.id ?? "";
                   void cursor.applyConfigOption(
                     id,
+                    checked === true ? "true" : "false",
+                  );
+                }}
+              />
+              Fast
+            </Label>
+          ) : cursor.suffixFast ? (
+            <Label
+              className="flex shrink-0 cursor-pointer items-center gap-1 px-1 text-[length:var(--text-ui-label)] text-muted-foreground hover:text-foreground"
+              title="Fast 模式"
+            >
+              <Checkbox
+                checked={cursor.suffixFast.checked}
+                disabled={cursor.controlsDisabled}
+                aria-label="Fast"
+                onCheckedChange={(checked) => {
+                  cursor.applySuffixPatch(
+                    "fast",
                     checked === true ? "true" : "false",
                   );
                 }}

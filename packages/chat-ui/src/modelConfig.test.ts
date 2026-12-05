@@ -10,6 +10,8 @@ import {
   isModelSelectionEmpty,
   mergeModelDefaults,
   normalizeModelSelection,
+  resolveCursorSuffixControls,
+  resolveListedSuffixVariant,
   resolveModelSelection,
   selectedOptionLabel,
   withCurrentOption,
@@ -279,5 +281,61 @@ describe("withCurrentOption", () => {
 
     const toggled = withCurrentOption(before, "fast", "false");
     expect(toggled.extraOptions?.[1]?.kind).toMatchObject({ current: false });
+  });
+});
+
+describe("resolveCursorSuffixControls / resolveListedSuffixVariant", () => {
+  it("extracts bracket-variant thinking/fast controls and resolves only listed variants", () => {
+    const model = selectOption({
+      id: "model",
+      values: [
+        "grok-4.7[reasoning_effort=high,fast=false]",
+        "grok-4.7[reasoning_effort=medium,fast=false]",
+        "grok-4.7[reasoning_effort=high,fast=true]",
+      ],
+      current: "grok-4.7[reasoning_effort=high,fast=false]",
+    });
+
+    const controls = resolveCursorSuffixControls([model]);
+    expect(controls.suffixThinking).toMatchObject({
+      configId: "model",
+      key: "reasoning_effort",
+      current: "high",
+      candidates: ["high", "medium"],
+    });
+    expect(controls.suffixFast).toMatchObject({
+      configId: "model",
+      checked: false,
+    });
+
+    expect(
+      resolveListedSuffixVariant(model, { key: "reasoning_effort", value: "medium" }),
+    ).toBe("grok-4.7[reasoning_effort=medium,fast=false]");
+    expect(resolveListedSuffixVariant(model, { key: "fast", value: "true" })).toBe(
+      "grok-4.7[reasoning_effort=high,fast=true]",
+    );
+    expect(
+      resolveListedSuffixVariant(model, { key: "reasoning_effort", value: "low" }),
+    ).toBeNull();
+  });
+
+  it("suppresses suffixThinking when an independent effort dimension exists", () => {
+    const controls = resolveCursorSuffixControls([
+      selectOption({
+        id: "model",
+        values: [
+          "grok-4.7[reasoning_effort=high,fast=false]",
+          "grok-4.7[reasoning_effort=medium,fast=false]",
+        ],
+        current: "grok-4.7[reasoning_effort=high,fast=false]",
+      }),
+      selectOption({
+        id: "reasoning-effort",
+        values: ["low", "high"],
+        current: "high",
+      }),
+    ]);
+    expect(controls.suffixThinking).toBeNull();
+    expect(controls.suffixFast).toMatchObject({ checked: false });
   });
 });
