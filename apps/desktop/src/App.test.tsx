@@ -1,10 +1,40 @@
-import { describe, expect, it } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
+import { useUiStore } from "@/features/player/uiStore";
+
+import App, {
   isSettingsWorkspace,
   shouldRenderPlayerWorkspace,
   WORKSPACE_RAIL_ITEMS,
 } from "./App";
+
+// Isolate composition from Tauri calls and unrelated panels; keep the real
+// workspace state and the element identity that owns the native bounds queue.
+vi.mock("@/features/player", async () => ({
+  useUiStore: (await import("@/features/player/uiStore")).useUiStore,
+  usePlayerEvents: vi.fn(),
+  usePlayerHotkeys: vi.fn(),
+  useProgressPersistence: vi.fn(),
+  useSessionPersistence: vi.fn(),
+  useSessionRestore: vi.fn(),
+  useWindowFullscreenSync: vi.fn(),
+  PlayerBar: () => null,
+  PlaylistPanel: () => null,
+  VideoSurface: () => <div data-testid="video-surface" />,
+}));
+vi.mock("@/features/chapters", () => ({ useChapterProgressEvents: vi.fn() }));
+vi.mock("@/features/library", () => ({ useLibraryPlaybackRootSync: vi.fn() }));
+vi.mock("@/features/settings", () => ({ SettingsContent: () => null }));
+vi.mock("@/layouts/AppShell", () => ({ AppShell: ({ children }: { children: ReactNode }) => children }));
+vi.mock("@/layouts/RightPanelResizeHandle", () => ({ RightPanelResizeHandle: () => null }));
+vi.mock("@/features/acp/components/ChatDock", () => ({ ChatDock: () => null }));
+
+afterEach(() => {
+  cleanup();
+  useUiStore.setState(useUiStore.getInitialState());
+});
 
 describe("App workspace layout", () => {
   // 用户授权的新职责合同：在线媒体阅读在工作区；打开链接/下载/解析/
@@ -25,6 +55,21 @@ describe("App workspace layout", () => {
     expect(WORKSPACE_RAIL_ITEMS.map((item) => item.label)).not.toContain(
       "在线资源",
     );
+  });
+
+  it("hides the existing video surface rather than remounting it in Settings", () => {
+    useUiStore.setState({ sidebarTab: "playlist" });
+    render(<App />);
+    const surface = screen.getByTestId("video-surface");
+    expect(surface.closest("[aria-hidden]")).toBeNull();
+
+    act(() => useUiStore.getState().setSidebarTab("settings"));
+    expect(screen.getByTestId("video-surface")).toBe(surface);
+    expect(surface.closest('[aria-hidden="true"]')).not.toBeNull();
+
+    act(() => useUiStore.getState().setSidebarTab("playlist"));
+    expect(screen.getByTestId("video-surface")).toBe(surface);
+    expect(surface.closest("[aria-hidden]")).toBeNull();
   });
 
   it("makes Settings replace the player only outside fullscreen", () => {

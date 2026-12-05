@@ -5,19 +5,19 @@
  *   ├─ header (+ ChatToggleButton: ★ + chat, parallel chrome)
  *   └─ main
  *      ├─ row
- *      │   ├─ player column (min-w-0 flex-1; omitted from the normal DOM flow while Settings is active)
+ *      │   ├─ player column (min-w-0 flex-1; hidden, not unmounted, while Settings is active)
  *      │   │   ├─ VideoSurface  ← ONLY this rect maps to libmpv HWND
  *      │   │   └─ PlayerBar     ← HTML only (transport / seek / volume)
  *      │   │   (fullscreen: pt-12 top strip + hover chrome above HWND)
  *      │   ├─ SettingsWorkspaceFrame ← Settings replaces the player workspace when non-fullscreen
  *      │   ├─ aside (sidebar)   ← playlist / transcript / notes / chapters / library
  *      │   └─ ChatDock           ← layout sibling; never overlays the HWND
-+ *      │   (sidebar 与 ChatDock 互斥出现，共用 RightPanelResizeHandle 调整宽度；
-+ *      │    宽度变化只引起 flex 重排，VideoSurface 的 ResizeObserver 会重新上报
-+ *      │    bounds，libmpv HWND 自动跟随，无需 Rust 侧改动)
+ *      │   (sidebar 与 ChatDock 互斥出现，共用 RightPanelResizeHandle 调整宽度；
+ *      │    宽度变化只引起 flex 重排，VideoSurface 的 ResizeObserver 会重新上报
+ *      │    bounds，libmpv HWND 自动跟随，无需 Rust 侧改动)
   *
-  * Never put upward-opening menus or center dialogs on PlayerBar — HWND always
-  * paints above WebView. Online media reading lives in the workspace rail;
+ * Never put upward-opening menus or center dialogs on PlayerBar — HWND always
+ * paints above WebView. Online media reading lives in the workspace rail;
  * URL open / download / resolve / login configuration stays under Settings.
  */
 
@@ -188,11 +188,19 @@ export default function App() {
               />
             ) : null}
 
-            {playerWorkspace ? (
+            {/* Keep one bounds reporter across workspace switches. A remount
+                creates a second queue whose hide can race an older show. */}
+            <div
+              className={cn(
+                "relative z-0 min-h-0 min-w-0 flex-1 flex-col",
+                playerWorkspace ? "flex" : "hidden",
+              )}
+              aria-hidden={!playerWorkspace || undefined}
+            >
               <PanelErrorBoundary
                 scope="playback"
                 panelLabel="播放区域"
-                className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col"
+                className="relative flex min-h-0 min-w-0 flex-1 flex-col"
               >
                 <div
                   className={cn(
@@ -205,12 +213,7 @@ export default function App() {
                   <PlayerBar />
                 </div>
               </PanelErrorBoundary>
-            ) : (
-              <div className="hidden" aria-hidden="true">
-                {/* The hook still reports a deterministic 0×0 HWND rectangle. */}
-                <VideoSurface />
-              </div>
-            )}
+            </div>
 
             {settingsWorkspace ? (
               <SettingsWorkspaceFrame

@@ -116,6 +116,23 @@ pub async fn acp_status(
     .map_err(|error| AcpError::internal(Some(&format!("acp status join: {error}"))))?
 }
 
+/// Quota is optional and scoped to the current chat; it never starts an Agent.
+#[tauri::command]
+pub async fn acp_session_quota(
+    app: AppHandle,
+    profile_id: String,
+    session_id: String,
+) -> Result<Option<crate::acp::quota::SessionQuota>, AcpError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return Err(AcpError::internal(Some("app state unavailable")));
+        };
+        state.acp.session_quota(&profile_id, &session_id)
+    })
+    .await
+    .map_err(|error| AcpError::internal(Some(&format!("acp session quota join: {error}"))))?
+}
+
 /// Retrieve real Agent config through an isolated connection without application MCP tools.
 #[tauri::command]
 pub async fn acp_models_discover(
@@ -527,6 +544,30 @@ fn opaque_asset_ref(asset: &ChapterAssetRecord) -> String {
 }
 
 #[tauri::command]
+pub async fn acp_respond_elicitation(
+    state: State<'_, AppState>,
+    request_id: String,
+    response: serde_json::Value,
+) -> Result<(), AcpError> {
+    let acp = state.acp.clone();
+    tauri::async_runtime::spawn_blocking(move || acp.respond_elicitation(&request_id, response))
+        .await
+        .map_err(|error| AcpError::internal(Some(&format!("ACP answer join: {error}"))))?
+}
+
+#[tauri::command]
+pub async fn acp_steer(
+    state: State<'_, AppState>,
+    turn_token: String,
+    text: String,
+) -> Result<(), AcpError> {
+    let acp = state.acp.clone();
+    tauri::async_runtime::spawn_blocking(move || acp.steer_active_turn(&turn_token, &text))
+        .await
+        .map_err(|error| AcpError::internal(Some(&format!("ACP steer join: {error}"))))?
+}
+
+#[tauri::command]
 pub async fn acp_respond_permission(
     app: AppHandle,
     request_id: String,
@@ -744,6 +785,7 @@ pub async fn acp_prompt(
                         saved_session.clone(),
                         settings.clone(),
                         profiles.clone(),
+                        false,
                         |event| {
                             if let Err(error) = on_event.send(event) {
                                 tracing::warn!(%error, "failed to send ACP event");
@@ -762,6 +804,7 @@ pub async fn acp_prompt(
                     saved_session,
                     settings,
                     profiles,
+                    false,
                     |event| {
                         if let Err(error) = on_event.send(event) {
                             tracing::warn!(%error, "failed to send ACP event");
@@ -779,6 +822,7 @@ pub async fn acp_prompt(
                 saved_session,
                 settings,
                 profiles,
+                true,
                 |event| {
                     if let Err(error) = on_event.send(event) {
                         tracing::warn!(%error, "failed to send ACP event");

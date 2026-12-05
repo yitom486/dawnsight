@@ -6,7 +6,7 @@ import {
   Plus,
   StickyNote,
 } from "lucide-react";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 
 import { Button } from "@dawnsight/ui/button";
 import {
@@ -30,6 +30,7 @@ type Props = {
   loading?: boolean;
   busy?: boolean;
   historyCount?: number;
+  quotaBadge?: ReactNode;
   quickNoteDisabled?: boolean;
   quickNoteOpen?: boolean;
   /** 多 Agent 一键切换：有且仅当 profiles > 1 且给了 onSwitchProfile 才渲染下拉。 */
@@ -69,6 +70,7 @@ export function ChatToolbar({
   loading,
   busy,
   historyCount = 0,
+  quotaBadge,
   quickNoteDisabled,
   quickNoteOpen = false,
   profiles,
@@ -187,6 +189,7 @@ export function ChatToolbar({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {quotaBadge}
           {connectionState === "error" || connectionState === "idle" ? (
             onReconnect ? (
               <Button

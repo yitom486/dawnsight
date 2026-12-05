@@ -47,6 +47,7 @@ import { useAcpSessionStore } from "@dawnsight/chat-ui/acpSessionStore";
 import {
   acpCancel,
   acpPrompt,
+  acpSteer,
   getAcpStatus,
 } from "../api";
 import type { AcpTaskId, PromptImageInput } from "../api";
@@ -109,12 +110,14 @@ import { ChatHistorySheet } from "@dawnsight/chat-ui/components/ChatHistorySheet
 import { ChatShell } from "@dawnsight/chat-ui/components/ChatShell";
 import { ChatColumn } from "@dawnsight/chat-ui/components/ChatShell";
 import { ChatToolbar } from "./ChatToolbar";
+import { AcpQuotaBadge } from "./AcpQuotaBadge";
 import { CompanionHeaderPanel } from "./CompanionHeaderPanel";
 import {
   COMPANION_TASK_LABELS,
   type CompanionTaskId,
 } from "./CompanionQuickActions";
 import { PermissionPrompt } from "./PermissionPrompt";
+import { AcpQuestionCard, type AcpQuestion } from "./AcpQuestionCard";
 import { AnnotationProposalCard } from "@/features/notes/components/AnnotationProposalCard";
 import { AcpRuntimeProvider } from "@dawnsight/chat-ui/runtime";
 import { ChatThread, type ChatBusinessSlots } from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
@@ -255,11 +258,33 @@ export function AcpPanel() {
   const [notices, setNotices] = useState<SystemNotice[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const [steeringToken, setSteeringToken] = useState<string | null>(null);
+  const [steeringInFlight, setSteeringInFlight] = useState(false);
+  const steeringOwner = useRef<string | null>(null);
+  const steeringSending = useRef(false);
+  const clearSteering = () => {
+    steeringOwner.current = null;
+    setSteeringToken(null);
+  };
   const drainLockRef = useRef(false);
   const [promptQueue, setPromptQueue] = useState<QueuedPrompt[]>([]);
   const promptQueueRef = useRef<QueuedPrompt[]>([]);
   const [pendingPermission, setPendingPermission] =
     useState<PendingPermission | null>(null);
+  const [questions, setQuestions] = useState<AcpQuestion[]>([]);
+  const dismissQuestion = useCallback((requestId: string) => {
+    setQuestions((current) => current.filter((question) => question.requestId !== requestId));
+  }, []);
+  const onInteraction = useCallback((event: AcpEvent) => {
+    if (event.type === "elicitationRequest") {
+      setQuestions((current) => current.some((question) => question.requestId === event.requestId)
+        ? current
+        : [...current, event]);
+    } else if (event.type === "elicitationCancelled") {
+      dismissQuestion(event.requestId);
+    }
+  }, [dismissQuestion]);
+
   const handledProposalIdsRef = useRef<Set<string>>(new Set());
   const proposalTurnByIdRef = useRef<Map<string, string>>(new Map());
   const proposeToolCallIdsRef = useRef<Set<string>>(new Set());
@@ -287,6 +312,7 @@ export function AcpPanel() {
   const available = statusQuery.data?.available ?? false;
   const sessionActive = statusQuery.data?.sessionActive ?? false;
   const sessionCwd = workspaceCwdFromMedia(currentFile);
+  useEffect(() => { setQuestions([]); }, [activeProfileId, sessionCwd]);
 
   const videoContext = useVideoPromptContext();
   const {
@@ -337,6 +363,7 @@ export function AcpPanel() {
       proposalBindingsRef.current = createProposalBindings();
     },
     setPendingPermission,
+    onInteraction,
     seedHandledProposals,
     initialRestore,
     stopScroll: stopChatFollow,
@@ -675,6 +702,12 @@ export function AcpPanel() {
     level: ThinkingLevel,
   ) => {
     switch (event.type) {
+      case "steeringReady":
+        if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) {
+          steeringOwner.current = event.turnToken;
+          setSteeringToken(event.turnToken);
+        }
+        break;
       case "started":
         // 进度行只有归属者能写：迟到/串台的 started 不许覆盖新一轮的文案。
         if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) {
@@ -685,6 +718,17 @@ export function AcpPanel() {
         if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) {
           connection.setProgress(event.message);
         }
+        break;
+      case "providerNotice":
+        if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) {
+          const message = event.kind === "quota" ? "Agent 提示额度受限，请查看用量" : "Agent 正在重试请求…";
+          connection.setProgress(message);
+          if (event.kind === "quota") pushSystem(message);
+        }
+        break;
+      case "elicitationRequest":
+      case "elicitationCancelled":
+        if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) onInteraction(event);
         break;
       case "permissionRequest":
         setPendingPermission({
@@ -749,6 +793,7 @@ export function AcpPanel() {
           // 迟到的 finished 不许清掉新一轮的行，finished 之后的迟到
           // progress 会被 seal 挡掉（“回答结束还在发送”的根因）。
           if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) {
+            clearSteering();
             connection.progressOwnerRef.current = sealProgressOwner(
               connection.progressOwnerRef.current,
               turnId,
@@ -776,6 +821,8 @@ export function AcpPanel() {
     }) => {
       busyRef.current = true;
       setBusy(true);
+      clearSteering();
+      setQuestions([]);
       connection.setProgress(null);
       setPendingPermission(null);
 
@@ -849,8 +896,10 @@ export function AcpPanel() {
     },
     onSettled: () => {
       busyRef.current = false;
+      clearSteering();
       drainLockRef.current = false;
       setBusy(false);
+      setQuestions([]);
       connection.setProgress(null);
       connection.progressOwnerRef.current = null;
       void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
@@ -973,6 +1022,29 @@ export function AcpPanel() {
 
   const send = () => {
     sendWithText(draft.trim(), attachments);
+  };
+
+  const steer = async () => {
+    const original = draft;
+    const text = original.trim();
+    const token = steeringOwner.current;
+    if (!token || !busyRef.current || !text || attachments.length || pendingPermission
+        || questions.length || steeringSending.current || connection.connectionState !== "connected") return;
+    steeringSending.current = true;
+    setSteeringInFlight(true);
+    try {
+      await acpSteer(token, text);
+      if (steeringOwner.current === token) {
+        if (draftRef.current === original) clearTypingAnchor();
+        setDraft((latest) => latest === original ? "" : latest);
+        pushSystem("已发送纠偏，当前回合继续运行");
+      }
+    } catch (error) {
+      if (steeringOwner.current === token) pushSystem(errorMessage(error));
+    } finally {
+      steeringSending.current = false;
+      setSteeringInFlight(false);
+    }
   };
 
   const bargeIn = () => {
@@ -1156,6 +1228,9 @@ export function AcpPanel() {
 
   const composerNode = (
     <div className="flex flex-col gap-2">
+      {questions.map((question) => (
+        <AcpQuestionCard key={question.requestId} question={question} onDone={dismissQuestion} />
+      ))}
       {pendingPermission ? (
         <PermissionPrompt
           key={pendingPermission.requestId}
@@ -1189,6 +1264,8 @@ export function AcpPanel() {
         queue={promptQueue}
         onSend={send}
         onBargeIn={bargeIn}
+        onSteer={busy && steeringToken && !pendingPermission && !questions.length ? () => void steer() : undefined}
+        steeringPending={steeringInFlight}
         onCancel={cancelCurrentTurn}
         onRemoveQueued={(id) => {
           syncPromptQueue(removeQueuedPrompt(promptQueueRef.current, id));
@@ -1227,6 +1304,16 @@ export function AcpPanel() {
             }
             loading={statusQuery.isLoading}
             busy={composerBusy}
+            quotaBadge={
+              connection.connectionState === "connected" &&
+              savedSession?.profileId === activeProfileId ? (
+                <AcpQuotaBadge
+                  profileId={activeProfileId}
+                  sessionId={savedSession.sessionId}
+                  busy={composerBusy}
+                />
+              ) : null
+            }
             historyCount={history.historyRows.length}
             onNewChat={startNewChat}
             onOpenHistory={() => {

@@ -15,8 +15,10 @@ pub mod error;
 pub mod isolated;
 pub mod mcp_control;
 pub mod model;
+pub mod quota;
 pub mod service;
 pub mod settings;
+mod steering;
 pub mod updates;
 pub mod workspace;
 

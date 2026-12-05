@@ -64,6 +64,7 @@ export type UseAcpConnectionInput = {
   clearPromptQueue: () => void;
   clearProposals: () => void;
   setPendingPermission: (value: PendingPermission | null) => void;
+  onInteraction?: (event: AcpEvent) => void;
   seedHandledProposals: (turns: ChatTurn[]) => void;
   initialRestore: ChatRestoreSnapshot | null;
   /** F2：scope 替换（resume 错位清 turns）前停滚动跟随。 */
@@ -93,6 +94,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     clearPromptQueue,
     clearProposals,
     setPendingPermission,
+    onInteraction,
     seedHandledProposals,
     initialRestore,
     stopScroll,
@@ -271,6 +273,29 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     });
   };
 
+  const handleConnectionEvent = (event: AcpEvent) => {
+    if (event.type === "progress") {
+      setProgress(event.message);
+    }
+    if (event.type === "providerNotice") {
+      const message =
+        event.kind === "quota"
+          ? "Agent 提示额度受限，请查看用量"
+          : "Agent 正在重试请求…";
+      setProgress(message);
+      if (event.kind === "quota") pushSystem(message);
+    }
+    if (event.type === "sessionSaved") {
+      handleSessionSaved(event);
+    }
+    if (
+      event.type === "elicitationRequest" ||
+      event.type === "elicitationCancelled"
+    ) {
+      onInteraction?.(event);
+    }
+  };
+
   const newChatMutation = useMutation({
     mutationFn: async (options?: { preserveTurns?: boolean }) => {
       const preserveTurns = options?.preserveTurns ?? false;
@@ -305,14 +330,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       progressOwnerRef.current = claimProgressOwner("sys:new-chat");
 
       await acpNewChat(
-        (event: AcpEvent) => {
-          if (event.type === "progress") {
-            setProgress(event.message);
-          }
-          if (event.type === "sessionSaved") {
-            handleSessionSaved(event);
-          }
-        },
+        handleConnectionEvent,
         {
           profileId: profileState.activeProfileId,
           cwd: sessionCwd,
@@ -373,14 +391,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       progressOwnerRef.current = claimProgressOwner("sys:switch-session");
 
       await acpSwitchSession(
-        (event: AcpEvent) => {
-          if (event.type === "progress") {
-            setProgress(event.message);
-          }
-          if (event.type === "sessionSaved") {
-            handleSessionSaved(event);
-          }
-        },
+        handleConnectionEvent,
         {
           profileId: profileState.activeProfileId,
           cwd: sessionCwd,
@@ -534,12 +545,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       try {
         await acpConnect((event: AcpEvent) => {
           if (cancelled) return;
-          if (event.type === "progress") {
-            setProgress(event.message);
-          }
-          if (event.type === "sessionSaved") {
-            handleSessionSaved(event);
-          }
+          handleConnectionEvent(event);
         }, connectArgs);
         if (cancelled) return;
         setConnectionState("connected");

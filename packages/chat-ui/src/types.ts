@@ -49,7 +49,7 @@ export type SavedSessionHint = {
  * 恢复 AI 记忆的结果。`occupied` 与 `unavailable` 必须分开：被占用的对话内容
  * 完好，占用方放手后还能再恢复；unavailable 才是真的没了。
  */
-export type ResumeOutcome = "resumed" | "occupied" | "unavailable";
+export type ResumeOutcome = "resumed" | "occupied" | "unavailable" | "notRestored";
 
 export type AgentSessionInfo = {
   sessionId: string;
@@ -226,9 +226,16 @@ export type PermissionOption = {
   kind?: string | null;
 };
 
+export type AcpElicitationEvent =
+  | { type: "elicitationRequest"; requestId: string; message: string; mode: "form" | "url"; schema?: unknown; url?: string }
+  | { type: "elicitationCancelled"; requestId: string };
+
 export type AcpEvent =
+  | AcpElicitationEvent
   | { type: "started" }
+  | { type: "steeringReady"; turnToken: string }
   | { type: "progress"; message: string }
+  | { type: "providerNotice"; kind: "quota" | "retry" }
   | { type: "agentMessage"; text: string }
   | { type: "agentThought"; text: string }
   | {

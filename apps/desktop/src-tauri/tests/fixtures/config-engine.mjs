@@ -21,6 +21,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       extra_options: [{ id: "reasoning_effort", name: "Reasoning", kind: { Select: { current: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] } } }],
     } };
   }
+  if (method === "fixture/exit") process.exit(0);
+  if (method === "fixture/agent-status") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "status/change", params }) + "\n");
+  }
   if (method === "ping") result = { message: "pong" };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
 }

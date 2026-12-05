@@ -179,6 +179,7 @@ impl IsolatedSession {
             "runtime": runtime_param,
             "workspaceRoot": workspace.to_string_lossy(),
             "clientInfo": { "name": CLIENT_NAME, "version": CLIENT_VERSION },
+            "hostCapabilities": { "elicitation": { "form": false, "url": false } },
         });
         if let Some(cmd) = custom_command {
             params["customCommand"] = json!(cmd);

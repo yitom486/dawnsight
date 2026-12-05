@@ -38,6 +38,10 @@ Dawnsight 的基础体验以本地为主：播放、字幕和笔记不依赖 AI�
 - 回答中的时间点引用可以跳回视频进行核对。
 - 默认支持 Codex profile，也可以配置其他 ACP Agent 或自定义命令。
 
+新的 ACP 会话控制按运行时能力显示：Agent 提问时会出现回答卡，支持额度查询的 Agent 可以查看用量，支持原生纠偏的会话可在回答过程中补充文字指令。切换运行时不会迁移旧会话。恢复失败时，Dawnsight 会明确提示已新开会话，不把失败解释成历史被删除。
+
+安装版验收时，分别选已登录的 Codex 和 Claude，在同一份有字幕的视频上检查「发起对话 → 获取字幕或截图 → 点击时间引用跳回 → 断开重连后追问」。在支持纠偏的运行时，另外在生成途中提交文字纠偏，确认当前回答继续、没有开启第二轮。需要项目维护者或用户自己的厂商登录态；自动测试使用本地替身，不消耗订阅额度。
+
 ### 媒体库与在线能力
 
 - 为自选目录建立本地媒体库，识别电影、剧集和分集关系。
@@ -92,6 +96,8 @@ bun run lint:all
 bun run test
 bun run check:rust
 ```
+
+Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它依次验证已暂存的 libmpv、合成本地 MP4 的播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
 
 更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[project.md](project.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
 

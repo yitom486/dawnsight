@@ -14,6 +14,7 @@ import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import { useAcpSessionStore } from "@dawnsight/chat-ui/acpSessionStore";
 
 import { AcpPanel } from "./AcpPanel";
+import { resetChatStoreEphemeralState } from "../chatRestore";
 
 type ChannelHandler = { onmessage: ((event: unknown) => void) | null };
 
@@ -58,6 +59,7 @@ function renderPanel() {
 beforeEach(() => {
   channels.length = 0;
   localStorage.clear();
+  resetChatStoreEphemeralState();
   useAcpSessionStore.setState({ savedSessions: {} });
   useAcpProfilesStore.setState({ activeProfileId: "codex" });
   usePlayerStore.setState({ currentFile: null, status: "Idle" });
@@ -77,6 +79,32 @@ afterEach(() => {
 });
 
 describe("progress ownership blackbox: late events never resurrect stale text", () => {
+  it("offers native steering only with a live token and never cancels or queues", async () => {
+    renderPanel();
+    await screen.findByText("已连接");
+    const idle = screen.getByPlaceholderText(/输入问题/);
+    fireEvent.change(idle, { target: { value: "请总结一下" } });
+    fireEvent.keyDown(idle, { key: "Enter" });
+    await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_prompt")).toHaveLength(1));
+    const promptChannel = channels[channels.length - 1];
+    const composer = screen.getByPlaceholderText(/回复进行中/);
+    expect(screen.queryByRole("button", { name: "纠偏当前回合" })).toBeNull();
+
+    await act(async () => promptChannel?.onmessage?.({ type: "steeringReady", turnToken: "native-turn-1" }));
+    fireEvent.change(composer, { target: { value: "只看这一章" } });
+    fireEvent.click(screen.getByRole("button", { name: "纠偏当前回合" }));
+    await waitFor(() => expect(composer).toHaveValue(""));
+    expect(invoke).toHaveBeenCalledWith("acp_steer", { turnToken: "native-turn-1", text: "只看这一章" });
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_prompt")).toHaveLength(1);
+    expect(invoke).not.toHaveBeenCalledWith("acp_cancel");
+
+    await act(async () => {
+      promptChannel?.onmessage?.({ type: "finished", text: "纠偏回合结束" });
+      promptChannel?.onmessage?.({ type: "steeringReady", turnToken: "late-token" });
+    });
+    expect(screen.queryByRole("button", { name: "纠偏当前回合" })).toBeNull();
+  });
+
   it("ignores a progress event arriving after its run finished", async () => {
     renderPanel();
     await waitFor(() => {
@@ -118,5 +146,42 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
     });
     // 气泡内容不受影响。
     expect(screen.getByText("答完了")).toBeInTheDocument();
+  });
+
+  it("surfaces a providerNotice emitted during acp_connect", async () => {
+    let settleConnect!: () => void;
+    const connectPromise = new Promise<null>((resolve) => {
+      settleConnect = () => resolve(null);
+    });
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "acp_status") return Promise.resolve(mockStatus);
+      if (cmd === "acp_connect") return connectPromise;
+      if (cmd === "acp_prompt") return new Promise(() => {});
+      return Promise.resolve(null);
+    });
+
+    renderPanel();
+    await waitFor(() => {
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_connect"),
+      ).toHaveLength(1);
+    });
+    const connectChannel = channels[channels.length - 1];
+    expect(connectChannel?.onmessage).toBeTypeOf("function");
+
+    await act(async () => {
+      connectChannel?.onmessage?.({ type: "providerNotice", kind: "quota" });
+    });
+    expect(
+      await screen.findByText("Agent 提示额度受限，请查看用量"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      settleConnect();
+    });
+    await screen.findByText("已连接");
+    expect(
+      screen.getByText("Agent 提示额度受限，请查看用量"),
+    ).toBeInTheDocument();
   });
 });
