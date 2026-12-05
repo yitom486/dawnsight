@@ -147,4 +147,41 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
     // 气泡内容不受影响。
     expect(screen.getByText("答完了")).toBeInTheDocument();
   });
+
+  it("surfaces a providerNotice emitted during acp_connect", async () => {
+    let settleConnect!: () => void;
+    const connectPromise = new Promise<null>((resolve) => {
+      settleConnect = () => resolve(null);
+    });
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "acp_status") return Promise.resolve(mockStatus);
+      if (cmd === "acp_connect") return connectPromise;
+      if (cmd === "acp_prompt") return new Promise(() => {});
+      return Promise.resolve(null);
+    });
+
+    renderPanel();
+    await waitFor(() => {
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_connect"),
+      ).toHaveLength(1);
+    });
+    const connectChannel = channels[channels.length - 1];
+    expect(connectChannel?.onmessage).toBeTypeOf("function");
+
+    await act(async () => {
+      connectChannel?.onmessage?.({ type: "providerNotice", kind: "quota" });
+    });
+    expect(
+      await screen.findByText("Agent 提示额度受限，请查看用量"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      settleConnect();
+    });
+    await screen.findByText("已连接");
+    expect(
+      screen.getByText("Agent 提示额度受限，请查看用量"),
+    ).toBeInTheDocument();
+  });
 });

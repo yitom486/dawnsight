@@ -113,7 +113,10 @@ runs:
 
         platform='${{ inputs.platform }}'
         build_id=$(sed -n "s/^unix_build_${platform}_${arch}=//p" "$version_file")
-        test -n "$build_id"
+        if [[ "$build_id" != *_"${unix_version}" ]]; then
+          echo "Missing or invalid FFmpeg build pin for $platform/$arch." >&2
+          exit 1
+        fi
         tmp_dir="${RUNNER_TEMP:-/tmp}/dawnsight-ffmpeg-${platform}-${arch}"
         rm -rf "$tmp_dir"
         mkdir -p "$tmp_dir" "$ffmpeg_dir"
@@ -123,11 +126,22 @@ runs:
           url="${url//\{arch\}/$arch}"
           url="${url//\{build\}/$build_id}"
           url="${url//\{tool\}/$tool}"
+          expected_sha256=$(sed -n "s/^unix_sha256_${platform}_${arch}_${tool}=//p" "$version_file")
+          if [[ ! "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Missing or invalid SHA-256 pin for $platform/$arch/$tool." >&2
+            exit 1
+          fi
           archive="$tmp_dir/$tool.zip"
           extract_dir="$tmp_dir/$tool"
           mkdir -p "$extract_dir"
           curl --fail --location --retry 3 --retry-delay 2 --silent --show-error \
             "$url" --output "$archive"
+          actual_sha256=$(shasum -a 256 "$archive")
+          actual_sha256=${actual_sha256%% *}
+          if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+            echo "SHA-256 mismatch for $platform/$arch/$tool: expected $expected_sha256, got $actual_sha256." >&2
+            exit 1
+          fi
           unzip -q -o "$archive" -d "$extract_dir"
           binary=$(find "$extract_dir" -type f -name "$tool" -print -quit)
           if [ -z "$binary" ]; then
@@ -137,17 +151,17 @@ runs:
           install -m 0755 "$binary" "$ffmpeg_dir/$tool"
         done
 
-        actual_version=$("$ffmpeg_dir/ffmpeg" -version | sed -n '1s/^ffmpeg version \([^ ]*\).*/\1/p')
-        # Prefix match: builders append suffixes (e.g. `-https://www.martin-riedl.de`)
-        # that must not fail the gate as long as the pinned version leads.
-        case "$actual_version" in
-          "$unix_version"*) ;;
-          *)
-            echo "Expected FFmpeg $unix_version, got $actual_version." >&2
-            exit 1
-            ;;
-        esac
-        "$ffmpeg_dir/ffprobe" -version >/dev/null
+        # Builders may append a dash-delimited suffix to the release version.
+        for tool in ffmpeg ffprobe; do
+          actual_version=$("$ffmpeg_dir/$tool" -version | sed -n "1s/^$tool version \\([^ ]*\\).*/\\1/p")
+          case "$actual_version" in
+            "$unix_version"|"$unix_version"-*) ;;
+            *)
+              echo "Expected $tool $unix_version, got $actual_version." >&2
+              exit 1
+              ;;
+          esac
+        done
         ls -l "$ffmpeg_dir/ffmpeg" "$ffmpeg_dir/ffprobe"
 
     - name: Install libmpv (macOS)
