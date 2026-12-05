@@ -181,7 +181,7 @@ impl TaskId {
                 evidence_boundary: "Use only accepted chapter context and supplied transcript or screenshot evidence. Stop at the configured spoiler boundary.",
                 output_contract_version: "chapter_recap.v1",
                 output_skeleton: Some(CHAPTER_RECAP_SKELETON),
-                task_rules: "Return a grounded recap with the current chapter identity and evidence references where available. Distinguish known facts from uncertainty and omit unsupported details.",
+                task_rules: "Return a grounded recap with the current chapter identity and evidence references where available. If supplied evidence is insufficient and dawnsight_collect_chapter_evidence is available, use it with throughMs no later than the configured spoiler cutoff, or the frozen playback anchor when the boundary is the current position. If the cutoff is unknown, do not broaden the scope. Distinguish known facts from uncertainty and omit unsupported details.",
                 dynamic_slots: CHAPTER_RECAP_SLOTS,
             },
             Self::ChapterOutlook => TaskDefinition {

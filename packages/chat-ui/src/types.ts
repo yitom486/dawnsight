@@ -318,6 +318,8 @@ export type ChatTurn = {
   anchorMs?: number | null;
   /** Local identity for a companion shortcut; absent on ordinary chat turns. */
   shortcutTaskId?: ChatShortcutTaskId;
+  /** Host-observed local source for an evidence card; not sent to the model. */
+  evidenceMediaPath?: string;
   /** Pre-tool agent stream; sealed when a tool call starts. */
   agentDraft?: string;
   /** Sealed agent segments before tool calls (not shown in UI). */

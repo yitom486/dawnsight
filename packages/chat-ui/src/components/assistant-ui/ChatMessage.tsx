@@ -73,6 +73,7 @@ export type ChatBusinessSlots = {
   /** Anchor chip for the frozen question anchor of a user turn. */
   renderAnchorChip?: (anchorMs: number) => ReactNode;
   /** Extra footer controls for a done turn (e.g. 存为批注, app-owned). */
+  renderStructuredAnswer?: (turn: ChatTurn, text: string) => ReactNode;
   renderMessageFooterExtra?: (turn: ChatTurn) => ReactNode;
   /**
    * Normalize the raw answer before block parsing/display/copy (e.g. restored
@@ -342,6 +343,9 @@ const AssistantTextPart: TextMessagePartComponent = (part) => {
   );
   const richBlocks = structured?.blocks ?? [];
   const copyableText = richBlocks.length ? blocksToPlainText(richBlocks) : sourceText;
+  const structuredAnswer = !isRunning && !isError && host?.status === "done"
+    ? slots.renderStructuredAnswer?.(host, sourceText)
+    : null;
   const isStructured = looksLikeStructuredJson(sourceText);
   const displayText =
     isStructured && richBlocks.length === 0
@@ -379,6 +383,8 @@ const AssistantTextPart: TextMessagePartComponent = (part) => {
       >
         {isError ? (
           sourceText
+        ) : structuredAnswer ? (
+          structuredAnswer
         ) : richBlocks.length > 0 ? (
           <RichBlockRenderer
             blocks={richBlocks}

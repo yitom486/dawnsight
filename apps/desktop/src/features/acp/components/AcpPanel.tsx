@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -125,10 +126,13 @@ import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat
 import { ContextView } from "@dawnsight/chat-ui/components/assistant-ui/ToolViews";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
 import { SaveAnswerNote } from "./ChatTurnView";
+import { localEvidenceSource, parseChapterEvidence } from "../chapterEvidence";
 import { ComposerModelControls } from "./ComposerModelControls";
 import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
 import { useAcpConnection } from "./useAcpConnection";
 import { useHistoryConversation } from "./useHistoryConversation";
+
+const ChapterEvidenceCard = lazy(() => import("./ChapterEvidenceCard"));
 
 type AssistantActionHandlerDeps = {
   mediaPath: string | null;
@@ -826,10 +830,18 @@ export function AcpPanel() {
       connection.setProgress(null);
       setPendingPermission(null);
 
+      const player = usePlayerStore.getState();
+      const frozenContext = buildAnchoredVideoPromptContext({
+        base: videoContext,
+        anchorPositionMs,
+        durationMs: player.durationMs,
+      });
+      const evidenceMediaPath = localEvidenceSource(frozenContext?.mediaPath);
       const turn: ChatTurn = {
         ...createTurn(idSeq, text, anchorPositionMs),
         ...(images.length > 0 ? { images: [...images] } : null),
         ...(taskId ? { shortcutTaskId: taskId } : null),
+        ...(evidenceMediaPath ? { evidenceMediaPath } : null),
       };
       // 本轮拥有进度行：此后的 started/progress/finished 才配写行清行。
       connection.progressOwnerRef.current = claimProgressOwner(turn.id);
@@ -847,12 +859,6 @@ export function AcpPanel() {
         handleEvent(event, turn.id, thinkingLevel),
       );
       try {
-        const player = usePlayerStore.getState();
-        const frozenContext = buildAnchoredVideoPromptContext({
-          base: videoContext,
-          anchorPositionMs,
-          durationMs: player.durationMs,
-        });
         const result = await acpPrompt(
           text,
           streamBuffer.push,
@@ -1158,6 +1164,14 @@ export function AcpPanel() {
         turn.status === "done" && turn.answer
           ? (normalizeRestoredShortcutOutput(turn.answer)?.answer ?? turn.answer)
           : turn.answer,
+      renderStructuredAnswer: (turn: ChatTurn, answer: string) => {
+        const evidence = parseChapterEvidence(answer);
+        return evidence ? (
+          <Suspense fallback={<p className="text-xs text-muted-foreground">正在加载章节证据…</p>}>
+            <ChapterEvidenceCard id={turn.id} evidence={evidence} source={turn.evidenceMediaPath} />
+          </Suspense>
+        ) : null;
+      },
       onAssistantAction,
       renderAnnotationProposal: (turn: ChatTurn) =>
         turn.annotationProposal && sessionCwd ? (

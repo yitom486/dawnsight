@@ -32,6 +32,8 @@
     2. `dawnsight_get_library_context`：查询当前媒体所属剧集/电影的元数据信息。
     3. `dawnsight_get_episode_index`：查询当前剧集所在季度的所有分集列表。
     4. `dawnsight_get_transcript_window`：按时间窗口滑动拉取当前播放点附近的字幕台词。
+    - `dawnsight_search_transcript`：对当前视频已选字幕按原词检索（单条字幕、忽略大小写），分批返回原文、前后行和可引用时间点。
+    - `dawnsight_collect_chapter_evidence`：读取当前播放位置所在的内嵌/在线章节（或传当前媒体的 `chapterId`，或同时传 `startMs`、`endMs`）。用 `throughMs` 截止到已看位置，并用 `nextOffset` 分页。只读，不发布或写入章节；保留原始毫秒时间。仅本地识图会话可能获得截图候选时间，真正截图走现有工具。
     5. `dawnsight_get_episode_transcript`：读取指定单集的完整台词文稿。
     6. `dawnsight_get_audio_marks`：获取当前视频的音频能量与静音区间。
     7. `dawnsight_get_subtitle_cues`：结构化获取字幕行（支持按区间范围过滤）。

@@ -18,10 +18,11 @@ use super::tools::{subtitle_workshop_enabled, video_annotations_enabled, vision_
 // `tools/list` order stay byte-identical.
 pub use dawnsight_core::tool_contract::{
     TOOL_AUDIO_MARKS, TOOL_CAPTURE_CHAPTER_EVIDENCE, TOOL_CAPTURE_FRAMES,
-    TOOL_CREATE_CHAPTER_OUTLINE, TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX, TOOL_EPISODE_TRANSCRIPT,
-    TOOL_FINALIZE_CHAPTER_TASK, TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT,
-    TOOL_PROPOSE_ANNOTATION, TOOL_SEEK_PLAYBACK, TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW,
-    TOOL_UPDATE_CHAPTER_DRAFT, TOOL_WRITE_SUBTITLE_TRACK,
+    TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_CREATE_CHAPTER_OUTLINE, TOOL_ENTITY_TIMELINE,
+    TOOL_EPISODE_INDEX, TOOL_EPISODE_TRANSCRIPT, TOOL_FINALIZE_CHAPTER_TASK, TOOL_LIBRARY_CONTEXT,
+    TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION, TOOL_SEARCH_TRANSCRIPT, TOOL_SEEK_PLAYBACK,
+    TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT,
+    TOOL_WRITE_SUBTITLE_TRACK,
 };
 
 /// Env var carrying the profile into the MCP server process.
@@ -96,6 +97,8 @@ pub fn allowed_tool_names_for_chapter_task(
                 TOOL_EPISODE_INDEX,
                 TOOL_ENTITY_TIMELINE,
                 TOOL_TRANSCRIPT_WINDOW,
+                TOOL_SEARCH_TRANSCRIPT,
+                TOOL_COLLECT_CHAPTER_EVIDENCE,
                 TOOL_EPISODE_TRANSCRIPT,
                 TOOL_AUDIO_MARKS,
             ];
@@ -224,6 +227,8 @@ mod tests {
                 TOOL_EPISODE_INDEX,
                 TOOL_ENTITY_TIMELINE,
                 TOOL_TRANSCRIPT_WINDOW,
+                TOOL_SEARCH_TRANSCRIPT,
+                TOOL_COLLECT_CHAPTER_EVIDENCE,
                 TOOL_EPISODE_TRANSCRIPT,
                 TOOL_AUDIO_MARKS,
                 TOOL_PROPOSE_ANNOTATION,
@@ -279,6 +284,13 @@ mod tests {
         assert!(chat.check(&snapshot, TOOL_CAPTURE_FRAMES).is_err());
         let none = ToolPolicy::new(McpToolProfile::NoTools);
         assert!(none.check(&snapshot, TOOL_PLAYBACK_CONTEXT).is_err());
+        for name in [TOOL_SEARCH_TRANSCRIPT, TOOL_COLLECT_CHAPTER_EVIDENCE] {
+            assert!(chat.check(&snapshot, name).is_ok());
+            assert!(none.check(&snapshot, name).is_err());
+            assert!(ToolPolicy::new(McpToolProfile::SubtitleWorkshop)
+                .check(&snapshot, name)
+                .is_err());
+        }
         // Unknown names keep the historical error.
         let err = none
             .check(&snapshot, "dawnsight_do_anything")

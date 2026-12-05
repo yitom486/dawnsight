@@ -79,6 +79,10 @@ pub fn handle_tool_call_with_context(
         episode_index(snapshot)
     } else if name == contract::TOOL_TRANSCRIPT_WINDOW {
         transcript_window(snapshot, args)
+    } else if name == contract::TOOL_SEARCH_TRANSCRIPT {
+        crate::evidence::search_transcript(snapshot, args)
+    } else if name == contract::TOOL_COLLECT_CHAPTER_EVIDENCE {
+        crate::evidence::collect_chapter_evidence(snapshot, args)
     } else if name == contract::TOOL_EPISODE_TRANSCRIPT {
         episode_transcript(snapshot, args)
     } else if name == contract::TOOL_SUBTITLE_CUES || name == contract::TOOL_WRITE_SUBTITLE_TRACK {
@@ -508,7 +512,10 @@ fn parse_write_cues(args: &Value) -> Result<Vec<Cue>, String> {
 /// in the process cache, not beside the media, so they must route to the
 /// download cache instead of `SubtitleService` (which only knows
 /// `embedded:` / `sidecar:` and would report "choice not found").
-fn load_tool_transcript(media_path: &Path, choice_id: &str) -> Result<Transcript, String> {
+pub(crate) fn load_tool_transcript(
+    media_path: &Path,
+    choice_id: &str,
+) -> Result<Transcript, String> {
     if dawnsight_ytdl::provider::parse_cache_choice(choice_id).is_some() {
         dawnsight_ytdl::provider::load_cached_choice(&media_path.to_string_lossy(), choice_id)
             .map_err(|error| error.message.clone())
@@ -743,7 +750,7 @@ fn resolve_group_key(
     Err("当前媒体未加入媒体库".to_string())
 }
 
-fn snapshot_duration_ms(snapshot: &DawnsightMcpSnapshot) -> Option<u64> {
+pub(crate) fn snapshot_duration_ms(snapshot: &DawnsightMcpSnapshot) -> Option<u64> {
     snapshot
         .anchor
         .as_ref()
@@ -808,7 +815,7 @@ fn parse_scene_threshold(args: &Value) -> f32 {
     )
 }
 
-fn require_anchor(snapshot: &DawnsightMcpSnapshot) -> Result<&PromptAnchor, String> {
+pub(crate) fn require_anchor(snapshot: &DawnsightMcpSnapshot) -> Result<&PromptAnchor, String> {
     snapshot
         .anchor
         .as_ref()
@@ -1181,7 +1188,7 @@ fn seek_playback(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Result<Value,
     }
 }
 
-fn text_result<T: Serialize>(payload: &T) -> Result<Value, String> {
+pub(crate) fn text_result<T: Serialize>(payload: &T) -> Result<Value, String> {
     let text = serde_json::to_string_pretty(payload).map_err(|error| error.to_string())?;
     Ok(json!({
         "content": [{ "type": "text", "text": text }],
@@ -2689,6 +2696,23 @@ mod tests {
             .and_then(Value::as_str)
             .expect("text block");
         serde_json::from_str(text).expect("tool payload JSON")
+    }
+
+    #[test]
+    fn read_only_evidence_tools_never_fall_back_to_a_different_online_track() {
+        let mut snapshot = online_snapshot_with_transcript();
+        snapshot.anchor.as_mut().unwrap().subtitle_choice_id = Some("online:zh".into());
+        let search = crate::evidence::search_transcript(&snapshot, &json!({"query": "active"}));
+        assert!(search.unwrap_err().contains("尚未缓存"));
+        let evidence = crate::evidence::collect_chapter_evidence(
+            &snapshot,
+            &json!({"startMs": 0, "endMs": 20_000}),
+        )
+        .unwrap();
+        let evidence = tool_text_payload(&evidence);
+        assert_eq!(evidence["subtitleStatus"], "unavailable");
+        assert_eq!(evidence["evidence"], json!([]));
+        assert!(!evidence.to_string().contains("https://"));
     }
 
     #[test]
