@@ -44,8 +44,37 @@ fn drain_for(mpv: &Mpv, log: &mut ScriptLog, window: Duration) {
     }
 }
 
+#[cfg(windows)]
+fn preload_libmpv() -> libloading::Library {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let exe = std::env::current_exe().expect("locate Windows test executable");
+    let native = manifest.join("native").join("mpv");
+    let candidates = [
+        native.join("runtime").join("libmpv-2.dll"),
+        native.join("libmpv-2.dll"),
+        exe.with_file_name("libmpv-2.dll"),
+    ];
+    let mut diagnostics = Vec::new();
+    for path in candidates {
+        if !path.is_file() {
+            diagnostics.push(format!("{}: missing", path.display()));
+            continue;
+        }
+        match unsafe { libloading::Library::new(&path) } {
+            Ok(library) => return library,
+            Err(error) => diagnostics.push(format!("{}: {error}", path.display())),
+        }
+    }
+    panic!(
+        "native loader: unable to load staged libmpv DLL:\n{}",
+        diagnostics.join("\n")
+    );
+}
+
 #[test]
 fn osc_skin_loads_and_survives_driven_state_changes() {
+    #[cfg(windows)]
+    let _runtime = preload_libmpv();
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("native")
         .join("osc")
