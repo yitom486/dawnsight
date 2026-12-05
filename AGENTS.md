@@ -10,6 +10,12 @@ AI Video Reader 桌面应用（Monorepo 目标架构迁移与 Online Source 收�
 - M0–M10 完成不代表整体迁移结束（总体状态仍为 `doing`）；不得为目录对称强行移动跨域编排、Tauri/native、libmpv、IPC 或真实桌面状态，暂缓项须在 `.plan/` 写明原因与下一步。
 - 每个迁移批次须先落盘可复制执行提示词与验收标准，通过门禁后再提交；不做无计划的大范围重构。
 
+## 发版验收与版本纪律
+
+- 从已发布版本按路线图顺序递增。确定候选版本后，所有修复与重验继续使用同一版本号。
+- 测试、CI 或打包失败时暂停发布，修复根因后重新运行受影响的检查。运行器或网络临时故障重跑同一提交。禁止因检查失败跳号、跳过检查或放宽断言。
+- 在准备发布的候选提交通过适用门禁后再打正式标签。公开发布前核对安装包、签名与更新器元数据。
+
 ## Tech Stack & Architecture
 
 - **栈**：Tauri 2 · Rust workspace (`crates/*` + `apps/desktop/src-tauri`) · React + TypeScript + Vite · bun（**仅开发/CI**，终端用户安装包不依赖 bun/Node）· Tailwind CSS + shadcn/ui (Base UI) · Zustand · TanStack Query · `libmpv2` · `HasWindowHandle` · 本地 `ffprobe`/`ffmpeg`（`native/ffmpeg/`）· 按需 `whisper-cli`（`native/whisper/`）· 按需 **ACP Client**。

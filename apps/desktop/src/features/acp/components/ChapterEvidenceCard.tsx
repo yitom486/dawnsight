@@ -1,25 +1,47 @@
-import { GenUiCard, type GenUiCatalog, type GenUiComponentProps } from "@yitom/chat-ui/gen-ui";
-import type { ComponentProps } from "react";
-import { useMemo, useState } from "react";
+import { Button } from "@dawnsight/ui";
+import { action, createLibrary, defineComponent, useTriggerAction } from "@openuidev/react-lang";
+import { ChatOpenUICard } from "@yitom/chat-ui/open-ui";
+import { createContext, useContext, useMemo, useState } from "react";
+import { z } from "zod/v4";
 
 import { usePlayerStore } from "@/features/player";
 import { canSeekEvidence, type ChapterEvidence } from "../chapterEvidence";
 
-type Result = ComponentProps<typeof GenUiCard>["result"];
+type EvidenceCardData = {
+  evidence: ChapterEvidence;
+  source?: string;
+};
 
-function ChapterBody({ props }: GenUiComponentProps) {
-  // The renderer receives only this host-created spec. No element from the
-  // model is handed to the shared catalog directly.
-  const evidence = props.evidence as ChapterEvidence;
-  const source = typeof props.source === "string" ? props.source : undefined;
+const EvidenceCardContext = createContext<EvidenceCardData | null>(null);
+
+function ChapterBody({ evidence, source, onlyJumpable, onToggle }: EvidenceCardData & {
+  onlyJumpable?: boolean;
+  onToggle?: () => void;
+}) {
   const currentFile = usePlayerStore((s) => s.currentFile);
   const durationMs = usePlayerStore((s) => s.durationMs);
   const [error, setError] = useState(false);
+  const jumpable = evidence.rows.filter((row) => canSeekEvidence(source, currentFile, durationMs, row));
+  const canFilter = jumpable.length > 0 && jumpable.length < evidence.rows.length;
+  const filtered = canFilter && onlyJumpable === true;
+  const rows = filtered ? jumpable : evidence.rows;
+
   return (
     <div className="space-y-2 text-sm">
       <p className="whitespace-pre-wrap break-words">{evidence.summary}</p>
+      {onToggle && canFilter && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={filtered}
+          onClick={onToggle}
+        >
+          仅显示可跳转引用
+        </Button>
+      )}
       <ul aria-label="证据引用" className="space-y-2">
-        {evidence.rows.map((row, index) => (
+        {rows.map((row, index) => (
           <li key={index} className="rounded-md border border-border p-2">
             <p className="whitespace-pre-wrap break-words">{row.text}</p>
             {row.ref && (canSeekEvidence(source, currentFile, durationMs, row) ? (
@@ -49,20 +71,44 @@ function ChapterBody({ props }: GenUiComponentProps) {
   );
 }
 
-const catalog: GenUiCatalog = { DawnsightChapterEvidence: ChapterBody };
+const Evidence = defineComponent({
+  name: "ChapterEvidence",
+  description: "Validated evidence with an optional seekable-reference filter",
+  props: z.object({ onlyJumpable: z.boolean(), toggle: action() }),
+  component: function EvidenceView({ props }) {
+    const data = useContext(EvidenceCardContext);
+    const trigger = useTriggerAction();
+    if (!data) return null;
+    return (
+      <ChapterBody
+        {...data}
+        onlyJumpable={props.onlyJumpable}
+        onToggle={() => trigger("仅显示可跳转引用", undefined, props.toggle)}
+      />
+    );
+  },
+});
 
-export default function ChapterEvidenceCard({ id, evidence, source }: {
-  id: string; evidence: ChapterEvidence; source?: string;
-}) {
-  const result = useMemo<Result>(() => ({
-    id,
-    title: evidence.title,
-    kind: "gen-ui",
-    schemaVersion: 1,
-    summary: "章节证据 · 时间引用",
-    spec: { root: "proof", elements: {
-      proof: { type: "DawnsightChapterEvidence", props: { evidence, source } },
-    } },
-  }), [id, evidence, source]);
-  return <GenUiCard result={result} catalog={catalog} zoomable={false} />;
+const evidenceLibrary = createLibrary({ root: "ChapterEvidence", components: [Evidence] });
+// The program is fixed. Validated model data stays in the host component.
+const evidenceProgram = [
+  "root = ChapterEvidence($onlyJumpable, @Set($onlyJumpable, !$onlyJumpable))",
+  "$onlyJumpable = false",
+].join("\n");
+
+export default function ChapterEvidenceCard({ id, evidence, source }: EvidenceCardData & { id: string }) {
+  const data = useMemo(() => ({ evidence, source }), [evidence, source]);
+  return (
+    <section aria-label="章节证据" className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
+      <h3 className="text-sm font-medium">{evidence.title}</h3>
+      <EvidenceCardContext.Provider value={data}>
+        <ChatOpenUICard
+          key={id}
+          library={evidenceLibrary}
+          program={evidenceProgram}
+          fallback={<ChapterBody {...data} />}
+        />
+      </EvidenceCardContext.Provider>
+    </section>
+  );
 }
