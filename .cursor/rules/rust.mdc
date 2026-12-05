@@ -1,6 +1,6 @@
 ---
 description: Rust / Tauri 后端约定（player、错误、线程）
-globs: src-tauri/**/*.rs
+globs: apps/desktop/src-tauri/**/*.rs, crates/**/*.rs
 alwaysApply: false
 ---
 

@@ -1,6 +1,6 @@
 # Dawnsight — AI Video Reader
 
-> 当前版本 0.3.0 · Windows x64 / macOS arm64 / Linux x64
+> 当前版本 0.4.3 · Windows x64 / macOS arm64 / Linux x64
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 
@@ -22,7 +22,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕和笔记不依赖 AI�
 
 - 将内嵌字幕、外挂字幕和在线字幕统一为可检索文稿。
 - 点击台词即可跳转到对应时间点；文稿也可以跟随播放或独立浏览。
-- 支持章节导航；没有正式章节时，可以使用基于字幕停顿的机械分段。
+- 支持章节导航；无内置章节时，可按需触发 AI 语义分段（结合字幕与按需截帧）。
 - 字幕不可用时，可按需使用本地语音转写生成文稿。
 
 ### 时间点笔记与批注
@@ -102,7 +102,7 @@ bun run check:rust
 
 Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它依次验证已暂存的 libmpv、合成本地 MP4 的播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
 
-更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[project.md](project.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
+更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
 
 ## 隐私与本地数据
 

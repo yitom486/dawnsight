@@ -16,12 +16,12 @@ React 不允许知道 mpv handle、native window handle、FFI pointer、libmpv l
 建议模块：
 
 ```
-src-tauri/src/player/          # service / model / error
-src-tauri/src/player/mpv/      # player / events / window
-src-tauri/src/acp/             # 按需 Codex ACP
-src-tauri/src/notes/           # 本地时间戳笔记
-src-tauri/src/commands/player.rs
-src-tauri/src/state/app_state.rs
+crates/dawnsight-*/           # Rust 领域库（core / player / media / subtitle / asr / library / notes / ytdl / ai / mcp）
+apps/desktop/src-tauri/src/player/   # Tauri 绑定层（window / native_library）
+apps/desktop/src-tauri/src/acp/      # 按需 ACP 客户端管理
+apps/desktop/src-tauri/src/notes/    # 桌面笔记胶水层
+apps/desktop/src-tauri/src/commands/ # Tauri Commands（player / media / subtitle / acp / chapter / notes / ...）
+apps/desktop/src-tauri/src/state/app_state.rs
 ```
 
 `PlayerService`：open / play / pause / stop / seek / get_position / get_duration / set_volume / set_rate / get_state。

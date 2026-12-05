@@ -1,6 +1,11 @@
 # ARCHITECTURE
 
-## Current (0.3.0 — player chain unchanged since Phase 1; media/ACP phases in ROADMAP)
+## Current (0.4.3 — Monorepo workspace; player chain unchanged since Phase 1)
+
+Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
+- `apps/desktop/`：Tauri 2 桌面应用壳（React 前端 + `src-tauri` 原生窗口 / 命令胶水）
+- `packages/*`：前端共享工作区包（`contracts`、`query-keys`、`ui`、`player-ui`、`transcript-ui`、`chat-ui`）
+- `crates/*`：Rust 领域库（`core`、`player`、`media`、`subtitle`、`asr`、`library`、`notes`、`ytdl`、`ai`、`mcp`）
 
 ```
 React
@@ -112,7 +117,7 @@ apps/desktop/src/
     types.ts / api.ts / store.ts
     hooks/                # Channel 订阅、surface bounds
     components/           # VideoSurface、PlayerBar、控件
-  components/ui/          # shadcn
+  packages/ui/            # shared shadcn / Base UI primitives
   lib/                    # format 等纯工具
 ```
 
@@ -123,7 +128,7 @@ Zustand 只镜像 Rust；actions 一律走 Tauri Command；时间轴走 Channel�
 - open 前校验路径（空 / 不存在 / 非文件 / 空文件）→ `LoadError` / `UnsupportedMedia`
 - `loadfile` 失败按文案分类为 Load / Unsupported
 - 退出：`mark_shutdown` → drop Channel → `PlayerService::shutdown`（drop mpv）→ `VideoSurface::Drop`（DestroyWindow）
-- 业务代码无 `unwrap`/`expect`；`bun run lint` = `tsc --noEmit`
+- 业务代码无 `unwrap`/`expect`；`bun run lint:all` = contracts + `tsc --noEmit` + `oxlint`
 
 ### Media inspection (Phase 2)
 
