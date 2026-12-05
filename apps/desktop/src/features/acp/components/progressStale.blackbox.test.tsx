@@ -105,7 +105,7 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
     expect(screen.queryByRole("button", { name: "纠偏当前回合" })).toBeNull();
   });
 
-  it("turns a completed evidence payload into a shared card bound to the video at send time", async () => {
+  it("turns a completed evidence payload into an OpenUI card bound to the video at send time", async () => {
     const source = "/videos/evidence.mp4";
     usePlayerStore.setState({ currentFile: source, status: "Paused", durationMs: 60_000 });
     renderPanel();
@@ -121,7 +121,8 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
         evidence: [{ text: "可核对的台词摘录", ref: "[00:12]" }],
       }) });
     });
-    expect(await screen.findByTestId("gen-ui-card", {}, { timeout: 10_000 })).toBeInTheDocument();
+    const evidence = await screen.findByRole("region", { name: "章节证据" }, { timeout: 10_000 });
+    expect(evidence.querySelector("[data-chat-open-ui]")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "跳转到 [00:12]" })).toBeInTheDocument();
     await act(async () => { usePlayerStore.setState({ currentFile: "/videos/other.mp4" }); });
     expect(screen.queryByRole("button", { name: "跳转到 [00:12]" })).not.toBeInTheDocument();
