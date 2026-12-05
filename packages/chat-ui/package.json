@@ -48,6 +48,10 @@
       "types": "./src/components/RichBlockRenderer.tsx",
       "default": "./src/components/RichBlockRenderer.tsx"
     },
+    "./components/StructuredResult": {
+      "types": "./src/components/StructuredResult.tsx",
+      "default": "./src/components/StructuredResult.tsx"
+    },
     "./components/SpoilerGuard": {
       "types": "./src/components/SpoilerGuard.tsx",
       "default": "./src/components/SpoilerGuard.tsx"
@@ -55,6 +59,14 @@
     "./components/WatchFeedCard": {
       "types": "./src/components/WatchFeedCard.tsx",
       "default": "./src/components/WatchFeedCard.tsx"
+    },
+    "./components/assistantBlocksToGenUi": {
+      "types": "./src/components/assistantBlocksToGenUi.ts",
+      "default": "./src/components/assistantBlocksToGenUi.ts"
+    },
+    "./components/genUiCatalog": {
+      "types": "./src/components/genUiCatalog.tsx",
+      "default": "./src/components/genUiCatalog.tsx"
     },
     "./components/chat/ChatThread": {
       "types": "./src/components/chat/ChatThread.tsx",
@@ -72,9 +84,9 @@
   "dependencies": {
     "@dawnsight/contracts": "workspace:*",
     "@dawnsight/ui": "workspace:*",
-    "@yitom/chat-core": "0.2.3",
-    "@yitom/chat-session": "0.2.3",
-    "@yitom/chat-ui": "0.2.3",
+    "@yitom/chat-core": "0.2.5",
+    "@yitom/chat-session": "0.2.5",
+    "@yitom/chat-ui": "0.2.5",
     "lucide-react": "^1.37.0"
   },
   "peerDependencies": {

@@ -31,3 +31,5 @@ export * from "./components/RichBlockRenderer";
 export * from "./components/SpoilerGuard";
 export * from "./components/StructuredResult";
 export * from "./components/WatchFeedCard";
+export * from "./components/assistantBlocksToGenUi";
+export * from "./components/genUiCatalog";

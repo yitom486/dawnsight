@@ -64,5 +64,5 @@ export default function ChapterEvidenceCard({ id, evidence, source }: {
       proof: { type: "DawnsightChapterEvidence", props: { evidence, source } },
     } },
   }), [id, evidence, source]);
-  return <GenUiCard result={result} catalog={catalog} />;
+  return <GenUiCard result={result} catalog={catalog} zoomable={false} />;
 }

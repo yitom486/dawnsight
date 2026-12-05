@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -71,6 +73,9 @@ describe("RichBlockRenderer", () => {
     expect(markup).toContain("结构化总结");
     expect(markup).toContain("字幕证据 · [00:10]-[00:20]");
     expect(markup).toContain("处理中");
+    expect(markup).toContain('role="progressbar" aria-label="进度" aria-valuenow="45"');
+    expect(markup).toContain('data-testid="gen-ui-card"');
+    expect(markup).not.toContain("放大查看");
   });
 
   it("keeps raw HTML as text when no markdown renderer is injected", () => {
@@ -91,32 +96,69 @@ describe("RichBlockRenderer", () => {
     expect(markup).not.toContain("<img");
   });
 
-  it("guards future spoilers before an explicit reveal action", () => {
-    const markup = renderToStaticMarkup(
-      <RichBlockRenderer
-        blocks={[
-          {
-            kind: "watch-feed-card",
-            id: "feed-1",
-            title: "观剧提示",
-            summary: "后续内容",
-            bullets: [],
-            spoilerLevel: "future",
-            actions: [
-              {
-                id: "seek-1",
-                label: "跳转来源",
-                action: { type: "seek", anchor: { startMs: 90_000 } },
-              },
-            ],
-          },
-        ]}
-      />,
-    );
+  it("keeps spoiler actions hidden until reveal and forwards typed card actions", () => {
+    const onAction = vi.fn();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const findButton = (label: string) => Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent === label);
+    const clickButton = (label: string) => {
+      const button = findButton(label);
+      if (!button) throw new Error(`Missing button: ${label}`);
+      flushSync(() => button.click());
+    };
 
-    expect(markup).toContain("内容含后续剧透");
-    expect(markup).toContain("查看内容");
-    expect(markup).not.toContain("后续内容");
-    expect(markup).not.toContain("跳转来源");
+    try {
+      flushSync(() => root.render(
+        <RichBlockRenderer
+          onAction={onAction}
+          blocks={[
+            {
+              kind: "watch-feed-card",
+              id: "feed-1",
+              title: "观剧提示",
+              summary: "后续内容",
+              bullets: [],
+              spoilerLevel: "future",
+              actions: [
+                {
+                  id: "seek-1",
+                  label: "跳转来源",
+                  action: { type: "seek", anchor: { startMs: 90_000 } },
+                },
+              ],
+            },
+            {
+              kind: "question-card",
+              id: "question-1",
+              question: "主角为什么离开？",
+              options: [
+                {
+                  id: "ask-1",
+                  label: "追问",
+                  action: { type: "ask", prompt: "主角为什么离开？" },
+                },
+              ],
+            },
+          ]}
+        />,
+      ));
+
+      expect(container.textContent).toContain("内容含后续剧透");
+      expect(container.textContent).not.toContain("后续内容");
+      expect(findButton("跳转来源")).toBeUndefined();
+      expect(container.querySelectorAll('[data-testid="gen-ui-card"]')).toHaveLength(2);
+
+      clickButton("查看内容");
+      expect(container.textContent).toContain("后续内容");
+      clickButton("跳转来源");
+      clickButton("追问");
+      expect(onAction.mock.calls).toEqual([
+        [{ type: "seek", anchor: { startMs: 90_000 } }],
+        [{ type: "ask", prompt: "主角为什么离开？" }],
+      ]);
+    } finally {
+      root.unmount();
+    }
   });
 });

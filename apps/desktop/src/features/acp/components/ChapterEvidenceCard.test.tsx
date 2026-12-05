@@ -37,6 +37,7 @@ describe("chapter evidence", () => {
     usePlayerStore.setState({ currentFile: source, durationMs: 200_000, seek });
     render(<ChapterEvidenceCard id="turn-1" source={source} evidence={parseChapterEvidence(answer)!} />);
     expect(screen.getByTestId("gen-ui-card")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /放大/ })).not.toBeInTheDocument();
     expect(screen.getByText("待确认：字幕不完整")).toBeInTheDocument();
     expect(screen.getByText("<strong>纯文本</strong>")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /^跳转到/ })).toHaveLength(1);
