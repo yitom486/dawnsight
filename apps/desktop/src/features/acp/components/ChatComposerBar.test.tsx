@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAcpSettingsStore } from "@dawnsight/chat-ui/acpSettingsStore";
 
-import { ChatComposerBar } from "./ChatComposerBar";
+import { AssistantComposer } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
+import { ComposerModelControls } from "./ComposerModelControls";
 import type { AcpStatus } from "../types";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -13,7 +14,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 
-function renderBar(props: Partial<React.ComponentProps<typeof ChatComposerBar>> = {}) {
+type ComposerTestProps = Partial<React.ComponentProps<typeof AssistantComposer>> & {
+  status?: AcpStatus;
+  sessionConnected?: boolean;
+};
+
+function renderBar({ status, sessionConnected = false, busy, ...props }: ComposerTestProps = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -21,12 +27,18 @@ function renderBar(props: Partial<React.ComponentProps<typeof ChatComposerBar>> 
   const onSend = vi.fn();
   render(
     <QueryClientProvider client={client}>
-      <ChatComposerBar
+      <AssistantComposer
         value=""
-        status={undefined}
-        sessionConnected={false}
         onChange={onChange}
         onSend={onSend}
+        busy={busy}
+        controls={
+          <ComposerModelControls
+            status={status}
+            busy={busy}
+            sessionConnected={sessionConnected}
+          />
+        }
         {...props}
       />
     </QueryClientProvider>,
@@ -226,12 +238,19 @@ describe("ChatComposerBar focus and controls", () => {
     } as const;
     const view = render(
       <QueryClientProvider client={client}>
-        <ChatComposerBar {...base} busy />
+        <AssistantComposer
+          {...base}
+          busy
+          controls={<ComposerModelControls status={undefined} busy sessionConnected={false} />}
+        />
       </QueryClientProvider>,
     );
     view.rerender(
       <QueryClientProvider client={client}>
-        <ChatComposerBar {...base} />
+        <AssistantComposer
+          {...base}
+          controls={<ComposerModelControls status={undefined} sessionConnected={false} />}
+        />
       </QueryClientProvider>,
     );
     await waitFor(() => {

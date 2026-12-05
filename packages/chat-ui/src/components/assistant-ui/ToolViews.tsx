@@ -19,14 +19,15 @@
  *   whose kind starts with "allow" approves, the option whose kind includes
  *   "reject"/"deny" rejects; `onApprove`/`onReject` are integrator-provided.
  */
-import { useState } from "react";
+import { useId, useState } from "react";
+import {
+  BeuiAgentProgress,
+  BuiApprovalCard,
+  BuiThinking,
+  useElapsedSeconds,
+} from "@yitom/chat-ui";
 
-import { cn } from "@dawnsight/ui";
-import { Button } from "@dawnsight/ui/button";
-
-import { ApprovalCard } from "@dawnsight/ui/community-ai/approval-card";
 import { ContextCard } from "@dawnsight/ui/community-ai/context-card";
-import { ThinkingLoadingState } from "@dawnsight/ui/community-ai/loading-state";
 import { TaskRow } from "@dawnsight/ui/community-ai/task-row";
 import { ToolChip } from "@dawnsight/ui/community-ai/tool-chip";
 import type { ToolStatusTone } from "@dawnsight/ui/community-ai/tool-chip";
@@ -128,9 +129,9 @@ export type ApprovalViewProps = {
 };
 
 /**
- * Wraps `ApprovalCard`. Options map 1:1; deny-kind options route to
- * `onReject`, everything else routes to `onApprove`. Never calls the
- * permission transport directly — that stays integrator-owned.
+ * Wraps `@yitom/chat-ui`'s `BuiApprovalCard`. Options map 1:1; deny-kind
+ * options route to `onReject`, everything else routes to `onApprove`.
+ * Never calls the permission transport directly — that stays integrator-owned.
  */
 export function ApprovalView({
   title,
@@ -142,17 +143,23 @@ export function ApprovalView({
   rejectFallbackLabel,
 }: ApprovalViewProps) {
   return (
-    <div className="space-y-2">
-    <ApprovalCard
+    <BuiApprovalCard
       title={title}
       busy={busy}
+      requestKey={title}
       options={options.map((option) => ({
-        optionId: option.optionId,
+        id: option.optionId,
         label:
           option.name?.trim() ||
-          (isDenyOption(option) ? (rejectFallbackLabel ?? "") : (approveFallbackLabel ?? "")) ||
-          (isAllowOption(option) ? "允许" : isDenyOption(option) ? "拒绝" : "选择此项"),
-        primary: isAllowOption(option),
+          (isDenyOption(option)
+            ? (rejectFallbackLabel ?? "")
+            : (approveFallbackLabel ?? "")) ||
+          (isAllowOption(option)
+            ? "允许"
+            : isDenyOption(option)
+              ? "拒绝"
+              : "选择此项"),
+        kind: option.kind ?? undefined,
       }))}
       onSelect={(optionId) => {
         const selected = options.find((item) => item.optionId === optionId);
@@ -166,13 +173,8 @@ export function ApprovalView({
           onApprove(selected.optionId);
         }
       }}
+      onCancel={() => onReject(null)}
     />
-    {!options.some(isDenyOption) ? (
-      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onReject(null)}>
-        {rejectFallbackLabel || "拒绝"}
-      </Button>
-    ) : null}
-    </div>
   );
 }
 
@@ -226,70 +228,24 @@ export function ThoughtTraceView({
   defaultExpanded,
 }: ThoughtTraceViewProps) {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const partKey = useId();
   const autoExpanded = defaultExpanded ?? live;
   const expanded = manualExpanded ?? autoExpanded;
   return (
-    <div>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setManualExpanded((current) => !(current ?? autoExpanded))}
-        className="flex min-h-7 w-fit items-center gap-2 rounded-md px-1 py-0.5 text-[length:var(--text-chat-meta)] leading-[var(--text-chat-meta--line-height)] transition-colors duration-100 hover:bg-muted"
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          aria-hidden
-          className={cn("shrink-0", live ? "text-foreground/70" : "text-muted-foreground")}
-          fill="currentColor"
-        >
-          <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" />
-        </svg>
-        {live ? (
-          <span className="bui-shimmer-text whitespace-nowrap bg-clip-text font-medium text-transparent motion-reduce:animate-none">
-            {title}
-          </span>
-        ) : (
-          <span className="whitespace-nowrap font-medium text-foreground/80">
-            {title}
-          </span>
-        )}
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden
-          className={cn(
-            "shrink-0 text-muted-foreground transition-transform duration-300 motion-reduce:transition-none",
-            expanded && "rotate-180",
-          )}
-        >
-          <path d="M6 9l6 6 6-6" />
-        </svg>
-      </button>
-      <div
-        className="grid transition-[grid-template-rows,opacity] duration-300 motion-reduce:transition-none"
-        style={{
-          gridTemplateRows: expanded ? "1fr" : "0fr",
-          opacity: expanded ? 1 : 0,
-        }}
-      >
-        <div className="overflow-hidden">
-          <div className="relative ml-[5px] mt-1 pl-4">
-            <span aria-hidden className="absolute bottom-1 left-[3px] top-1 w-px bg-border" />
-            <p className="whitespace-pre-wrap break-words py-1 text-[length:var(--text-chat-meta)] leading-relaxed text-muted-foreground">
-              {text}
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
+    <BuiThinking
+      state={live ? "running" : "done"}
+      titleActive={title}
+      titleDone={title}
+      rows={[]}
+      expanded={expanded}
+      onToggle={() => setManualExpanded((current) => !(current ?? autoExpanded))}
+      partKey={partKey}
+      body={
+        <p className="whitespace-pre-wrap break-words py-1 text-[length:var(--text-chat-meta)] leading-relaxed text-muted-foreground">
+          {text}
+        </p>
+      }
+    />
   );
 }
 
@@ -300,5 +256,15 @@ export type LoadingStateViewProps = {
 
 /** Waiting row: pixel grid + label + honest mount-clock. */
 export function LoadingStateView({ label }: LoadingStateViewProps) {
-  return <ThinkingLoadingState label={label} className="chat-status-enter" />;
+  const [startedAt] = useState(() => Date.now());
+  const elapsedSeconds = useElapsedSeconds(startedAt, true);
+  return (
+    <div className="chat-status-enter">
+      <BeuiAgentProgress
+        label={label}
+        elapsedSeconds={elapsedSeconds}
+        running
+      />
+    </div>
+  );
 }

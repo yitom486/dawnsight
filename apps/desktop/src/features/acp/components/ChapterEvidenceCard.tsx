@@ -1,7 +1,6 @@
-import { GenUiCard, type GenUiCatalog, type GenUiComponentProps } from "@yitom/chat-ui";
+import { GenUiCard, type GenUiCatalog, type GenUiComponentProps } from "@yitom/chat-ui/gen-ui";
 import type { ComponentProps } from "react";
 import { useMemo, useState } from "react";
-import "@yitom/chat-ui/styles.css";
 
 import { usePlayerStore } from "@/features/player";
 import { canSeekEvidence, type ChapterEvidence } from "../chapterEvidence";

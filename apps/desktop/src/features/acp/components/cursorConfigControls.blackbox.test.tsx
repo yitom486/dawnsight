@@ -13,7 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import type { SessionConfigOption } from "@dawnsight/chat-ui/types";
 
-import { ChatComposerBar } from "./ChatComposerBar";
+import { AssistantComposer } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
+import { ComposerModelControls } from "./ComposerModelControls";
 import { useCursorConfigControls } from "../useCursorConfigControls";
 import type { AcpStatus } from "../types";
 
@@ -87,12 +88,11 @@ function renderBar(status: AcpStatus | undefined) {
   });
   return render(
     <QueryClientProvider client={client}>
-      <ChatComposerBar
+      <AssistantComposer
         value=""
-        status={status}
-        sessionConnected
         onChange={() => {}}
         onSend={() => {}}
+        controls={<ComposerModelControls status={status} sessionConnected />}
       />
     </QueryClientProvider>,
   );

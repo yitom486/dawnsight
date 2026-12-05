@@ -23,7 +23,6 @@ export * from "./components/ChatWaitingDots";
 export * from "./components/ChatShell";
 export * from "./components/ChatActivityFeed";
 export * from "./presentationPolicy";
-export * from "./components/ChatComposer";
 export * from "./components/ChatHistorySheet";
 export * from "./components/ChatToggleButton";
 export * from "./components/ActionChip";
