@@ -1,4 +1,9 @@
 import {
+  ChatPanelHeader,
+  ChatStatusBadge,
+  type ChatStatusTone,
+} from "@yitom/chat-ui";
+import {
   Check,
   ChevronDown,
   History,
@@ -53,6 +58,14 @@ const CONNECTION_LABEL: Record<AcpConnectionState, string> = {
   error: "连接失败",
 };
 
+const CONNECTION_TONE: Record<AcpConnectionState, ChatStatusTone> = {
+  connected: "positive",
+  connecting: "warning",
+  error: "danger",
+  idle: "neutral",
+  unavailable: "neutral",
+};
+
 /** Only failures need words; connected/connecting read from the dot (plus the
  * composer placeholder while connecting), so the header stays one line. */
 const QUIET_STATES: ReadonlySet<AcpConnectionState> = new Set([
@@ -60,7 +73,7 @@ const QUIET_STATES: ReadonlySet<AcpConnectionState> = new Set([
   "connecting",
 ]);
 
-/** Header — one row: status dot + agent, then history / new chat / ⋯. */
+/** Header — delegates layout & connection status pill to `@yitom/chat-ui` `ChatPanelHeader` + `ChatStatusBadge`. */
 export function ChatToolbar({
   agentLabel,
   chatTitle,
@@ -88,202 +101,200 @@ export function ChatToolbar({
   const canSwitchAgent =
     onSwitchProfile && (profiles?.length ?? 0) > 1 && activeProfileId;
 
+  const titleNode = canSwitchAgent ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 max-w-[11rem] cursor-pointer truncate rounded-md border border-transparent bg-transparent px-1 font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground outline-none hover:bg-transparent hover:border-border focus-visible:border-border focus-visible:ring-0 disabled:cursor-default disabled:opacity-60"
+            disabled={busy || switchDisabled}
+            aria-label="切换 Agent"
+            title={`切换 Agent：${agentLabel}（各家会话记忆独立保留）`}
+          >
+            <span className="min-w-0 flex-1 truncate text-left">
+              {agentLabel}
+            </span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          </Button>
+        }
+      />
+      <DropdownMenuContent
+        align="start"
+        side="bottom"
+        className="z-[100] min-w-[12rem]"
+      >
+        {profiles?.map((profile) => {
+          const isActive = profile.id === activeProfileId;
+          return (
+            <DropdownMenuItem
+              key={profile.id}
+              disabled={busy || switchDisabled}
+              aria-current={isActive ? "true" : undefined}
+              className="cursor-pointer gap-2"
+              onClick={() => {
+                if (!isActive) {
+                  onSwitchProfile(profile.id);
+                }
+              }}
+            >
+              <span
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  profile.available
+                    ? "bg-success"
+                    : "bg-muted-foreground/50",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate" title={profile.name}>
+                {profile.name}
+              </span>
+              {isActive ? <Check className="size-3.5 shrink-0" /> : null}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : (
+    <span className="min-w-0 truncate font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground">
+      {agentLabel}
+    </span>
+  );
+
+  const statusNode = (
+    <ChatStatusBadge
+      tone={CONNECTION_TONE[connectionState]}
+      pulse={connectionState === "connecting"}
+      title={CONNECTION_LABEL[connectionState]}
+      className={cn(
+        "text-[length:var(--text-ui-label)]",
+        connectionState !== "error" && "text-muted-foreground",
+      )}
+      label={
+        <span className={cn(QUIET_STATES.has(connectionState) && "sr-only")}>
+          {CONNECTION_LABEL[connectionState]}
+        </span>
+      }
+    />
+  );
+
+  const actionsNode = (
+    <>
+      {quotaBadge}
+      {(connectionState === "error" || connectionState === "idle") && onReconnect ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 px-2 text-[length:var(--text-ui-label)]"
+          disabled={busy || loading}
+          onClick={onReconnect}
+        >
+          重连
+        </Button>
+      ) : null}
+      {onOpenHistory ? (
+        <Button
+          size="icon"
+          variant="ghost"
+          className="relative size-7"
+          disabled={busy}
+          aria-label="历史对话"
+          title="历史对话"
+          onClick={onOpenHistory}
+        >
+          <History className="size-3.5" />
+          {historyCount > 0 ? (
+            <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-0.5 text-[length:var(--text-ui-label)] leading-none text-primary-foreground">
+              {historyCount > 9 ? "9+" : historyCount}
+            </span>
+          ) : null}
+        </Button>
+      ) : null}
+      <Button
+        size="icon"
+        variant="ghost"
+        className="size-7"
+        disabled={busy}
+        aria-label="新建对话"
+        title="新建对话"
+        onClick={onNewChat}
+      >
+        <Plus className="size-3.5" />
+      </Button>
+      {onQuickNoteOpenChange ? (
+        <div ref={quickNoteAnchorRef}>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  ref={quickNoteButtonRef}
+                  size="icon"
+                  variant="ghost"
+                  className="size-7"
+                  aria-label="更多对话操作"
+                  title="更多"
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </Button>
+              }
+            />
+            <DropdownMenuContent
+              align="end"
+              side="bottom"
+              className="z-[100] min-w-[10rem]"
+            >
+              <DropdownMenuItem
+                className="cursor-pointer gap-2"
+                disabled={busy || quickNoteDisabled}
+                onClick={() => onQuickNoteOpenChange(!quickNoteOpen)}
+              >
+                <StickyNote className="size-3.5 text-muted-foreground" />
+                快速写批注
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      ) : null}
+    </>
+  );
+
   return (
     <ChatColumn className="shrink-0 space-y-1 border-b border-border py-2">
       <div className="relative">
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span
-              aria-hidden
-              title={CONNECTION_LABEL[connectionState]}
-              className={cn(
-                "size-1.5 shrink-0 rounded-full",
-                connectionState === "connected" && "bg-success",
-                connectionState === "connecting" &&
-                  "bg-warning animate-pulse motion-reduce:animate-none",
-                connectionState === "error" && "bg-destructive",
-                (connectionState === "idle" ||
-                  connectionState === "unavailable") &&
-                  "bg-muted-foreground/50",
-              )}
-            />
-            {canSwitchAgent ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 max-w-[11rem] cursor-pointer truncate rounded-md border border-transparent bg-transparent px-1 text-[length:var(--text-ui-meta)] font-medium text-foreground outline-none hover:bg-transparent hover:border-border focus-visible:border-border focus-visible:ring-0 disabled:cursor-default disabled:opacity-60"
-                      disabled={busy || switchDisabled}
-                      aria-label="切换 Agent"
-                      title={`切换 Agent：${agentLabel}（各家会话记忆独立保留）`}
-                    >
-                      <span className="min-w-0 flex-1 truncate text-left">
-                        {agentLabel}
-                      </span>
-                      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                    </Button>
-                  }
-                />
-                <DropdownMenuContent
-                  align="start"
-                  side="bottom"
-                  className="z-[100] min-w-[12rem]"
-                >
-                  {profiles?.map((profile) => {
-                    const isActive = profile.id === activeProfileId;
-                    return (
-                      <DropdownMenuItem
-                        key={profile.id}
-                        disabled={busy || switchDisabled}
-                        aria-current={isActive ? "true" : undefined}
-                        className={cn("cursor-pointer gap-2")}
-                        onClick={() => {
-                          if (!isActive) {
-                            onSwitchProfile(profile.id);
-                          }
-                        }}
-                      >
-                        <span
-                          className={cn(
-                            "size-1.5 shrink-0 rounded-full",
-                            profile.available
-                              ? "bg-success"
-                              : "bg-muted-foreground/50",
-                          )}
-                        />
-                        <span className="min-w-0 flex-1 truncate" title={profile.name}>
-                          {profile.name}
-                        </span>
-                        {isActive ? (
-                          <Check className="size-3.5 shrink-0" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    );
-                  })}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <span className="min-w-0 truncate text-[length:var(--text-ui-meta)] font-medium text-foreground">
-                {agentLabel}
-              </span>
-            )}
-            <span
-              className={cn(
-                "shrink-0 text-[length:var(--text-ui-label)] text-muted-foreground",
-                connectionState === "error" && "text-destructive",
-                QUIET_STATES.has(connectionState) && "sr-only",
-              )}
-            >
-              {CONNECTION_LABEL[connectionState]}
-            </span>
-          </div>
-          {chatTitle ? (
-            <p className="mt-1 break-words text-[length:var(--text-ui-label)] text-muted-foreground">
-              {chatTitle}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {quotaBadge}
-          {connectionState === "error" || connectionState === "idle" ? (
-            onReconnect ? (
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 px-2 text-[length:var(--text-ui-label)]"
-                disabled={busy || loading}
-                onClick={onReconnect}
-              >
-                重连
-              </Button>
-            ) : null
-          ) : null}
-          {onOpenHistory ? (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="relative size-7"
-              disabled={busy}
-              aria-label="历史对话"
-              title="历史对话"
-              onClick={onOpenHistory}
-            >
-              <History className="size-3.5" />
-              {historyCount > 0 ? (
-                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-0.5 text-[length:var(--text-ui-label)] leading-none text-primary-foreground">
-                  {historyCount > 9 ? "9+" : historyCount}
-                </span>
-              ) : null}
-            </Button>
-          ) : null}
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7"
-            disabled={busy}
-            aria-label="新建对话"
-            title="新建对话"
-            onClick={onNewChat}
-          >
-            <Plus className="size-3.5" />
-          </Button>
-          {onQuickNoteOpenChange ? (
-            <div ref={quickNoteAnchorRef}>
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      ref={quickNoteButtonRef}
-                      size="icon"
-                      variant="ghost"
-                      className="size-7"
-                      aria-label="更多对话操作"
-                      title="更多"
-                    >
-                      <MoreHorizontal className="size-3.5" />
-                    </Button>
-                  }
-                />
-                <DropdownMenuContent
-                  align="end"
-                  side="bottom"
-                  className="z-[100] min-w-[10rem]"
-                >
-                  <DropdownMenuItem
-                    className="cursor-pointer gap-2"
-                    disabled={busy || quickNoteDisabled}
-                    onClick={() => onQuickNoteOpenChange(!quickNoteOpen)}
-                  >
-                    <StickyNote className="size-3.5 text-muted-foreground" />
-                    快速写批注
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {onQuickNoteOpenChange ? (
-        <QuickNoteDialog
-          open={quickNoteOpen}
-          onOpenChange={onQuickNoteOpenChange}
-          onSaved={onQuickNoteSaved}
-          anchorRef={quickNoteAnchorRef}
-          triggerRef={quickNoteButtonRef}
+        <ChatPanelHeader
+          className="items-center border-b-0 px-0 py-0"
+          title={titleNode}
+          status={statusNode}
+          actions={actionsNode}
         />
-      ) : null}
+
+        {chatTitle ? (
+          <p className="mt-1 break-words text-[length:var(--text-ui-label)] text-muted-foreground">
+            {chatTitle}
+          </p>
+        ) : null}
+
+        {onQuickNoteOpenChange ? (
+          <QuickNoteDialog
+            open={quickNoteOpen}
+            onOpenChange={onQuickNoteOpenChange}
+            onSaved={onQuickNoteSaved}
+            anchorRef={quickNoteAnchorRef}
+            triggerRef={quickNoteButtonRef}
+          />
+        ) : null}
       </div>
 
       {statusError ? (
-        <p className="break-words text-[length:var(--text-ui-label)] text-destructive">{statusError}</p>
+        <p className="break-words text-[length:var(--text-ui-label)] text-destructive">
+          {statusError}
+        </p>
       ) : statusLine ? (
-        <p className="break-words text-[length:var(--text-ui-label)] text-muted-foreground">{statusLine}</p>
+        <p className="break-words text-[length:var(--text-ui-label)] text-muted-foreground">
+          {statusLine}
+        </p>
       ) : null}
     </ChatColumn>
   );

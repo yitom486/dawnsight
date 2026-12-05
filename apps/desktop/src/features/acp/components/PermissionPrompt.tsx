@@ -3,7 +3,7 @@ import { errorMessage } from "@/lib/format";
 
 import { respondAcpPermission } from "../api";
 import type { PendingPermission } from "../types";
-import { ApprovalView } from "@dawnsight/chat-ui/components/assistant-ui/ToolViews";
+import { ApprovalView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 
 type Props = {
   pending: PendingPermission;

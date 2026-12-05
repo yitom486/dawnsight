@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import type { SessionConfigOption } from "@dawnsight/chat-ui/types";
 
-import { AssistantComposer } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
+import { AssistantComposer } from "@dawnsight/chat-ui/components/chat/Composer";
 import { ComposerModelControls } from "./ComposerModelControls";
 import { useCursorConfigControls } from "../useCursorConfigControls";
 import type { AcpStatus } from "../types";

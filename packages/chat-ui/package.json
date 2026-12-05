@@ -56,24 +56,24 @@
       "types": "./src/components/WatchFeedCard.tsx",
       "default": "./src/components/WatchFeedCard.tsx"
     },
-    "./components/assistant-ui/ChatThread": {
-      "types": "./src/components/assistant-ui/ChatThread.tsx",
-      "default": "./src/components/assistant-ui/ChatThread.tsx"
+    "./components/chat/ChatThread": {
+      "types": "./src/components/chat/ChatThread.tsx",
+      "default": "./src/components/chat/ChatThread.tsx"
     },
-    "./components/assistant-ui/Composer": {
-      "types": "./src/components/assistant-ui/Composer.tsx",
-      "default": "./src/components/assistant-ui/Composer.tsx"
+    "./components/chat/Composer": {
+      "types": "./src/components/chat/Composer.tsx",
+      "default": "./src/components/chat/Composer.tsx"
     },
-    "./components/assistant-ui/ToolViews": {
-      "types": "./src/components/assistant-ui/ToolViews.tsx",
-      "default": "./src/components/assistant-ui/ToolViews.tsx"
+    "./components/chat/ToolViews": {
+      "types": "./src/components/chat/ToolViews.tsx",
+      "default": "./src/components/chat/ToolViews.tsx"
     }
   },
   "dependencies": {
     "@dawnsight/contracts": "workspace:*",
     "@dawnsight/ui": "workspace:*",
-    "@yitom/chat-core": "0.2.2",
-    "@yitom/chat-ui": "0.2.2",
+    "@yitom/chat-core": "0.2.3",
+    "@yitom/chat-ui": "0.2.3",
     "lucide-react": "^1.37.0"
   },
   "peerDependencies": {

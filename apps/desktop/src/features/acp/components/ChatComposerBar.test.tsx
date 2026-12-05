@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAcpSettingsStore } from "@dawnsight/chat-ui/acpSettingsStore";
 
-import { AssistantComposer } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
+import { AssistantComposer } from "@dawnsight/chat-ui/components/chat/Composer";
 import { ComposerModelControls } from "./ComposerModelControls";
 import type { AcpStatus } from "../types";
 
