@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "@yitom/chat-ui/styles.css";
 
 /* Workspace packages are outside Vite's app source tree. Scan their actual
    component sources so shared primitives and business views get all variants. */

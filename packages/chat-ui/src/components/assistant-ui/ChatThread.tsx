@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from "react";
+import { ChatEmptyState } from "@yitom/chat-ui";
 import { ArrowDown } from "lucide-react";
 import {
   AuiIf,
@@ -109,13 +110,10 @@ export function ChatThread({
 
 function ChatDefaultWelcome() {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
-      <p className="text-[length:var(--text-chat-body)] leading-[var(--text-chat-body--line-height)] font-medium text-foreground">
-        开始新的观影对话
-      </p>
-      <p className="text-[length:var(--text-chat-meta)] leading-[var(--text-chat-meta--line-height)] text-muted-foreground">
-        在下方输入问题，AI 会结合当前视频回答
-      </p>
-    </div>
+    <ChatEmptyState
+      className="my-auto"
+      title="开始新的观影对话"
+      description="在下方输入问题，AI 会结合当前视频回答"
+    />
   );
 }

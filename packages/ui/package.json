@@ -101,17 +101,9 @@
       "types": "./src/community-ai/task-row.tsx",
       "default": "./src/community-ai/task-row.tsx"
     },
-    "./community-ai/approval-card": {
-      "types": "./src/community-ai/approval-card.tsx",
-      "default": "./src/community-ai/approval-card.tsx"
-    },
     "./community-ai/context-card": {
       "types": "./src/community-ai/context-card.tsx",
       "default": "./src/community-ai/context-card.tsx"
-    },
-    "./community-ai/loading-state": {
-      "types": "./src/community-ai/loading-state.tsx",
-      "default": "./src/community-ai/loading-state.tsx"
     }
   },
   "dependencies": {

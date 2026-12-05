@@ -124,8 +124,9 @@ import { AcpRuntimeProvider } from "@dawnsight/chat-ui/runtime";
 import { ChatThread, type ChatBusinessSlots } from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
 import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
 import { ContextView } from "@dawnsight/chat-ui/components/assistant-ui/ToolViews";
+import { ChatEmptyState } from "@yitom/chat-ui";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
-import { SaveAnswerNote } from "./ChatTurnView";
+import { SaveAnswerNote } from "./SaveAnswerNote";
 import { localEvidenceSource, parseChapterEvidence } from "../chapterEvidence";
 import { ComposerModelControls } from "./ComposerModelControls";
 import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
@@ -1207,14 +1208,11 @@ export function AcpPanel() {
   );
 
   const welcomeNode = (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
-      <p className="text-[length:var(--text-chat-body)] leading-[var(--text-chat-body--line-height)] font-medium text-foreground">
-        快捷操作的完整回答会显示在这里
-      </p>
-      <p className="text-[length:var(--text-chat-meta)] leading-[var(--text-chat-meta--line-height)] text-muted-foreground">
-        也可以直接输入问题。
-      </p>
-    </div>
+    <ChatEmptyState
+      className="my-auto"
+      title="快捷操作的完整回答会显示在这里"
+      description="也可以直接输入问题。"
+    />
   );
 
   const bannerNode = (
