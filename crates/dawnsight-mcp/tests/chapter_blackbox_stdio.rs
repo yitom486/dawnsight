@@ -1258,6 +1258,11 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         ),
         ("dawnsight_get_audio_marks", json!({ "radiusSec": 1 })),
         ("dawnsight_get_entity_timeline", json!({ "names": [] })),
+        ("dawnsight_search_transcript", json!({ "query": "   " })),
+        (
+            "dawnsight_collect_chapter_evidence",
+            json!({ "chapterId": 1, "startMs": 0, "endMs": 2_000 }),
+        ),
     ] {
         let result = chat.call(tool, arguments, "bounded_business_error", &mut chat_log);
         assert!(
@@ -1331,6 +1336,36 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
     assert!(fs::read_to_string(written_path)
         .unwrap_or_else(|error| panic!("read subtitle sidecar: {error}"))
         .contains("The door opens."));
+
+    for (tool, arguments) in [
+        (
+            "dawnsight_search_transcript",
+            json!({ "query": "固定字幕" }),
+        ),
+        (
+            "dawnsight_collect_chapter_evidence",
+            json!({ "chapterId": 1 }),
+        ),
+    ] {
+        let denied = workshop.call(
+            tool,
+            arguments,
+            "unauthorized_profile_tool",
+            &mut subtitle_log,
+        );
+        assert!(
+            is_tool_error(&denied),
+            "{tool} unexpectedly succeeded under subtitle-workshop profile: {denied}"
+        );
+        let message = denied["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !message.is_empty(),
+            "{tool} returned an empty unauthorized error"
+        );
+        assert!(!message.contains("serde"));
+        assert!(!message.contains("stack backtrace"));
+    }
+
     subtitle_log.final_status(workshop.turn, "completed", None);
     assert_jsonl_contract(&subtitle_log, "completed");
 }

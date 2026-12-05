@@ -72,10 +72,17 @@ export function parseChapterEvidence(answer: string): ChapterEvidence | null {
   };
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) < 0x20) return true;
+  }
+  return false;
+}
+
 /** Persist only a host-observed local path in the local chat snapshot.
  * Online source URLs might include expiring credentials and stay read-only. */
 export function localEvidenceSource(path: string | null | undefined): string | undefined {
-  if (!path || path.length > 4096 || /[\u0000-\u001f]/.test(path)) return undefined;
+  if (!path || path.length > 4096 || hasControlChar(path)) return undefined;
   return /^(?:[a-z]:[\\/]|\\\\|\/(?!\/))/i.test(path) ? path : undefined;
 }
 

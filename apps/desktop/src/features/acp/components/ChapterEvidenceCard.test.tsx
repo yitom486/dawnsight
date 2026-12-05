@@ -26,6 +26,7 @@ describe("chapter evidence", () => {
     expect(parseEvidenceRange("[第2集 · 00:20]")).toBeNull();
     expect(parseEvidenceRange("[01:20]-[01:22]")).toEqual({ startMs: 80000, endMs: 82000 });
     expect(localEvidenceSource("https://media.example/watch?token=secret")).toBeUndefined();
+    expect(localEvidenceSource("/videos/bad\u0007.mp4")).toBeUndefined();
     expect(localEvidenceSource("C:\\video\\one.mp4")).toBe("C:\\video\\one.mp4");
     const row = parseChapterEvidence(answer)!.rows[0];
     expect(canSeekEvidence(source, source, 81_000, row)).toBe(false);
