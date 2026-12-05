@@ -28,86 +28,8 @@ import {
 } from "@yitom/chat-ui";
 
 import { ContextCard } from "@dawnsight/ui/community-ai/context-card";
-import { TaskRow } from "@dawnsight/ui/community-ai/task-row";
-import { ToolChip } from "@dawnsight/ui/community-ai/tool-chip";
-import type { ToolStatusTone } from "@dawnsight/ui/community-ai/tool-chip";
 
-import { isToolRunning } from "../../activityStatus";
-import {
-  isToolCancelled,
-  isToolFailed,
-  isToolSucceeded,
-  parseToolDetail,
-  toolFailureHint,
-  toolStatusLabel,
-} from "../../toolStatus";
-import type { ChatActivity, PermissionOption } from "../../types";
-
-export type ToolActivityViewProps = {
-  /** Real bound activity (looked up by toolCallId by the message layer). */
-  activity: ChatActivity;
-  defaultExpanded?: boolean;
-  /** Toggle copy; defaults preserve the current activity-feed wording. */
-  expandLabel?: string;
-  collapseLabel?: string;
-  failureExpandLabel?: string;
-};
-
-/**
- * Collapsed `ToolChip` ↔ expanded `TaskRow` for one tool activity. The detail
- * is the real activity text (failure business hint first, else parsed detail);
- * when there is no detail the chip renders without a toggle. Never executes.
- */
-export function ToolActivityView({
-  activity,
-  defaultExpanded = false,
-  expandLabel = "查看输出",
-  collapseLabel = "收起",
-  failureExpandLabel = "查看原因",
-}: ToolActivityViewProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const title = activity.title ?? activity.toolCallId ?? "";
-  const status = toolStatusLabel(activity.status);
-  const tone = toStatusTone(activity.status);
-  const failed = isToolFailed(activity.status);
-  const detail = toolFailureHint(activity.status, activity.text) ??
-    parseToolDetail(activity.text);
-
-  if (!expanded || !detail) {
-    return (
-      <ToolChip
-        title={title}
-        status={status}
-        tone={tone}
-        expanded={false}
-        onToggle={detail ? () => setExpanded(true) : undefined}
-      />
-    );
-  }
-  return (
-    <TaskRow
-      title={title}
-      status={status}
-      tone={tone}
-      detail={detail}
-      expanded
-      onToggle={(open) => {
-        if (!open) setExpanded(false);
-      }}
-      expandLabel={failed ? failureExpandLabel : expandLabel}
-      collapseLabel={collapseLabel}
-    />
-  );
-}
-
-function toStatusTone(status?: string): ToolStatusTone {
-  if (status === "pending") return "pending";
-  if (isToolRunning(status)) return "running";
-  if (isToolSucceeded(status)) return "success";
-  if (isToolFailed(status)) return "failed";
-  if (isToolCancelled(status)) return "cancelled";
-  return "unknown";
-}
+import type { PermissionOption } from "../../types";
 
 export type ApprovalViewProps = {
   /** Prompt title composed by the caller (approval subject). */

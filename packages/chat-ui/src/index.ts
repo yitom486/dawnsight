@@ -1,6 +1,7 @@
 /** Pure chat types, turns, queues, helpers and UI-state stores (no Tauri, no ACP invoke). */
 
 export * from "./types";
+export * from "./toChatMessages";
 export * from "./activityStatus";
 export * from "./assistantAnswer";
 export * from "./chatTurns";
@@ -19,9 +20,7 @@ export * from "./acpSessionStore";
 export * from "./askAboutStore";
 export * from "./assistantBlocks";
 export * from "./components/composerFocus";
-export * from "./components/ChatWaitingDots";
 export * from "./components/ChatShell";
-export * from "./components/ChatActivityFeed";
 export * from "./presentationPolicy";
 export * from "./components/ChatHistorySheet";
 export * from "./components/ChatToggleButton";

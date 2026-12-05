@@ -12,17 +12,13 @@
       "types": "./src/*.ts",
       "default": "./src/*.ts"
     },
-    "./components/ChatWaitingDots": {
-      "types": "./src/components/ChatWaitingDots.tsx",
-      "default": "./src/components/ChatWaitingDots.tsx"
+    "./toChatMessages": {
+      "types": "./src/toChatMessages.ts",
+      "default": "./src/toChatMessages.ts"
     },
     "./components/ChatShell": {
       "types": "./src/components/ChatShell.tsx",
       "default": "./src/components/ChatShell.tsx"
-    },
-    "./components/ChatActivityFeed": {
-      "types": "./src/components/ChatActivityFeed.tsx",
-      "default": "./src/components/ChatActivityFeed.tsx"
     },
     "./components/ChatHistorySheet": {
       "types": "./src/components/ChatHistorySheet.tsx",
@@ -60,14 +56,6 @@
       "types": "./src/components/WatchFeedCard.tsx",
       "default": "./src/components/WatchFeedCard.tsx"
     },
-    "./runtime": {
-      "types": "./src/runtime/index.ts",
-      "default": "./src/runtime/index.ts"
-    },
-    "./runtime/AcpRuntimeProvider": {
-      "types": "./src/runtime/AcpRuntimeProvider.tsx",
-      "default": "./src/runtime/AcpRuntimeProvider.tsx"
-    },
     "./components/assistant-ui/ChatThread": {
       "types": "./src/components/assistant-ui/ChatThread.tsx",
       "default": "./src/components/assistant-ui/ChatThread.tsx"
@@ -82,9 +70,9 @@
     }
   },
   "dependencies": {
-    "@assistant-ui/react": "^0.15.28",
     "@dawnsight/contracts": "workspace:*",
     "@dawnsight/ui": "workspace:*",
+    "@yitom/chat-core": "0.2.2",
     "@yitom/chat-ui": "0.2.2",
     "lucide-react": "^1.37.0"
   },

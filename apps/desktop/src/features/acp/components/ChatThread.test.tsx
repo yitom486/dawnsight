@@ -9,10 +9,19 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "@/features/player";
-
-import type { ChatTurn } from "../types";
+import { AnnotationProposalCard } from "@/features/notes/components/AnnotationProposalCard";
+import type { AssistantAction } from "@dawnsight/chat-ui/assistantBlocks";
+import type { ChatPresentationMode } from "@dawnsight/chat-ui/presentationPolicy";
+import {
+  ChatThread,
+  type ChatBusinessSlots,
+} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
 import { ChatShell, ChatColumn } from "@dawnsight/chat-ui/components/ChatShell";
-import { ChatTurnView } from "./ChatTurnView";
+
+import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
+import type { ChatTurn } from "../types";
+import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
+import { SaveAnswerNote } from "./SaveAnswerNote";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -31,15 +40,61 @@ function makeTurn(partial: Partial<ChatTurn> & Pick<ChatTurn, "id">): ChatTurn {
   };
 }
 
+function makeDesktopSlots(opts?: {
+  onAssistantAction?: (action: AssistantAction) => void;
+  annotationWorkspace?: string;
+  onDismissAnnotation?: () => void;
+  onSaveAnnotation?: () => void;
+}): ChatBusinessSlots {
+  return {
+    renderMarkdown: (markdown, renderOpts) => (
+      <ChatMarkdownLazy content={markdown} streaming={renderOpts?.streaming} />
+    ),
+    normalizeAnswer: (turn) =>
+      turn.status === "done" && turn.answer
+        ? (normalizeRestoredShortcutOutput(turn.answer)?.answer ?? turn.answer)
+        : turn.answer,
+    onAssistantAction: opts?.onAssistantAction,
+    renderAnnotationProposal: (turn) =>
+      turn.annotationProposal && opts?.annotationWorkspace ? (
+        <AnnotationProposalCard
+          className="mt-2"
+          proposal={turn.annotationProposal}
+          workspace={opts.annotationWorkspace}
+          onDismiss={opts.onDismissAnnotation ?? (() => undefined)}
+          onSaved={opts.onSaveAnnotation ?? (() => undefined)}
+        />
+      ) : null,
+    renderMessageFooterExtra: (turn) => <SaveAnswerNote turn={turn} />,
+  };
+}
+
+function renderTurn(
+  turn: ChatTurn,
+  opts?: {
+    presentationMode?: ChatPresentationMode;
+    onAssistantAction?: (action: AssistantAction) => void;
+    annotationWorkspace?: string;
+    onDismissAnnotation?: () => void;
+    onSaveAnnotation?: () => void;
+  },
+) {
+  return render(
+    <ChatThread
+      turns={[turn]}
+      presentationMode={opts?.presentationMode ?? "development"}
+      components={makeDesktopSlots(opts)}
+    />,
+  );
+}
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   localStorage.clear();
 });
 
-// ChatMarkdown 是 React.lazy 分包（react-markdown + KaTeX 近 400KB）：
-// 全量并行时首个富文本断言等不到 chunk 加载完。预热只跳过模块加载等待，
-// 不改变任何渲染断言。
+// 预热 React.lazy 的 ChatMarkdown 分包，避免首个富文本断言超时。
 beforeAll(async () => {
   await import("./ChatMarkdown");
 });
@@ -57,28 +112,26 @@ describe("ChatShell", () => {
   });
 });
 
-describe("ChatTurnView", () => {
+describe("ChatThread", () => {
   it("renders a complete structured answer through the rich block renderer", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "rich-1",
-          userText: "整理这段内容",
-          answer: JSON.stringify({
-            blocks: [
-              {
-                kind: "watch-feed-card",
-                title: "当前观察",
-                summary: "结构化输出",
-                spoilerLevel: "current",
-                actions: [],
-              },
-            ],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "rich-1",
+        userText: "整理这段内容",
+        answer: JSON.stringify({
+          blocks: [
+            {
+              kind: "watch-feed-card",
+              title: "当前观察",
+              summary: "结构化输出",
+              spoilerLevel: "current",
+              actions: [],
+            },
+          ],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(await screen.findByText("当前观察")).toBeInTheDocument();
@@ -87,22 +140,25 @@ describe("ChatTurnView", () => {
   });
 
   it("renders the raw plot summary shortcut contract as a rich card", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "plot-summary-1",
-          userText: "剧情梳理",
-          shortcutTaskId: "plot_summary",
-          answer: JSON.stringify({
-            version: "plot_summary.v1",
-            scope: { label: "当前观看范围" },
-            summary: "主角在车站重新确认了调查方向。",
-            evidence: ["字幕：我们必须回到车站。"],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "plot-summary-1",
+        userText: "剧情梳理",
+        shortcutTaskId: "plot_summary",
+        answer: JSON.stringify({
+          version: "plot_summary.v1",
+          scope: { mode: "up_to_position", label: "截至当前播放位置" },
+          summary: "主角在车站重新确认了调查方向。",
+          evidence: [
+            {
+              source: "transcript_window",
+              text: "字幕：我们必须回到车站。",
+            },
+          ],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(
@@ -115,20 +171,18 @@ describe("ChatTurnView", () => {
   });
 
   it("renders another quick task contract without falling back to raw JSON", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "chapter-outlook-1",
-          userText: "后续看点",
-          shortcutTaskId: "chapter_outlook",
-          answer: JSON.stringify({
-            version: "chapter_outlook.v1",
-            items: [{ title: "留意车站里的反应" }],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "chapter-outlook-1",
+        userText: "后续看点",
+        shortcutTaskId: "chapter_outlook",
+        answer: JSON.stringify({
+          version: "chapter_outlook.v1",
+          items: [{ title: "留意车站里的反应" }],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(
@@ -142,28 +196,32 @@ describe("ChatTurnView", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <ChatTurnView
-          turn={makeTurn({
-            id: "t-contract",
-            answer: JSON.stringify({
-              contract: "chapter_recap.v1",
-              chapter: {
-                season: 1,
-                episode: 2,
-                title: "1792个夏日",
-                position: "12:09",
-                position_ms: 729_061,
-              },
-              spoiler_boundary: "current_position",
-              recap: "崔雄与国延秀重新面对过去的关系。",
-              evidence: [
-                { ref: "[11:38]-[11:59]", fact: "两人讨论未来选择。" },
-              ],
-              uncertainty: ["当前台词窗口并不完整。"],
+        <ChatThread
+          turns={[
+            makeTurn({
+              id: "t-contract",
+              answer: JSON.stringify({
+                contract: "chapter_recap.v1",
+                chapter: {
+                  season: 1,
+                  episode: 2,
+                  title: "1792个夏日",
+                  position: "12:09",
+                  position_ms: 729_061,
+                },
+                spoiler_boundary: "current_position",
+                recap: "崔雄与国延秀重新面对过去的关系。",
+                evidence: [
+                  { ref: "[11:38]-[11:59]", fact: "两人讨论未来选择。" },
+                ],
+                uncertainty: ["当前台词窗口并不完整。"],
+              }),
+              status: "done",
+              showActivities: false,
             }),
-            status: "done",
-            showActivities: false,
-          })}
+          ]}
+          presentationMode="development"
+          components={makeDesktopSlots()}
         />
       </QueryClientProvider>,
     );
@@ -171,9 +229,6 @@ describe("ChatTurnView", () => {
     expect(await screen.findByRole("heading", { name: "本段总结" })).toBeInTheDocument();
     expect(screen.getByText("1792个夏日")).toBeInTheDocument();
     expect(screen.getByText("崔雄与国延秀重新面对过去的关系。")).toBeInTheDocument();
-    // Structured evidence now goes through the citation renderer, so the fact
-    // text and the bracketed ref are separate nodes (button when verified,
-    // dotted span while unverified) instead of one plain string.
     expect(screen.getByText(/两人讨论未来选择/)).toBeInTheDocument();
     expect(screen.getByText("[11:38]-[11:59]")).toBeInTheDocument();
     expect(screen.getByText("当前台词窗口并不完整。")).toBeInTheDocument();
@@ -182,21 +237,19 @@ describe("ChatTurnView", () => {
   });
 
   it("renders the question contract as a structured document instead of a fallback", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "question-contract-1",
-          answer: JSON.stringify({
-            contract: "question_candidates.v1",
-            questions: [
-              "崔雄为什么拒绝开幕日安排？",
-              { prompt: "延秀的提议到底是什么？" },
-            ],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "question-contract-1",
+        answer: JSON.stringify({
+          contract: "question_candidates.v1",
+          questions: [
+            "崔雄为什么拒绝开幕日安排？",
+            { prompt: "延秀的提议到底是什么？" },
+          ],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(await screen.findByRole("heading", { name: "观众问题" })).toBeInTheDocument();
@@ -205,18 +258,17 @@ describe("ChatTurnView", () => {
     expect(screen.queryByText(/无法展示/)).not.toBeInTheDocument();
   });
 
-  it("renders a version-drifted question contract instead of a fallback", async () => {    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "question-contract-drift",
-          answer: JSON.stringify({
-            version: "question_candidates.v2",
-            questions: ["漂移版问题也能展示？"],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+  it("renders a version-drifted question contract instead of a fallback", async () => {
+    renderTurn(
+      makeTurn({
+        id: "question-contract-drift",
+        answer: JSON.stringify({
+          version: "question_candidates.v2",
+          questions: ["漂移版问题也能展示？"],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(await screen.findByRole("heading", { name: "观众问题" })).toBeInTheDocument();
@@ -246,15 +298,13 @@ describe("ChatTurnView", () => {
   ])(
     "renders a drifted $task contract instead of swallowing it",
     async ({ title, answer, body }) => {
-      render(
-        <ChatTurnView
-          turn={makeTurn({
-            id: `drift-${title}`,
-            answer: JSON.stringify(answer),
-            status: "done",
-            showActivities: false,
-          })}
-        />,
+      renderTurn(
+        makeTurn({
+          id: `drift-${title}`,
+          answer: JSON.stringify(answer),
+          status: "done",
+          showActivities: false,
+        }),
       );
 
       expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
@@ -264,46 +314,41 @@ describe("ChatTurnView", () => {
   );
 
   it("fails honestly on a metadata-only hollow answer instead of an empty shell", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "hollow-outlook-1",
-          answer: JSON.stringify({
-            version: "chapter_outlook.v1",
-            chapter: { title: "1792个夏日" },
-            spoiler_boundary: "current_position",
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "hollow-outlook-1",
+        answer: JSON.stringify({
+          version: "chapter_outlook.v1",
+          chapter: { title: "1792个夏日" },
+          spoiler_boundary: "current_position",
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(
       await screen.findByText("后续看点结果暂时无法展示，请稍后重试。"),
     ).toBeInTheDocument();
-    // 空壳不能出现：没有标题，没有只有元数据的卡片。
     expect(screen.queryByRole("heading", { name: "后续看点" })).not.toBeInTheDocument();
   });
 
   it("renders the field-observed outlook shape with items, questions and ask chips", async () => {
     const onAssistantAction = vi.fn();
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "observed-outlook-1",
-          answer: JSON.stringify({
-            contract: "chapter_outlook.v1",
-            chapter: { title: "1792个夏日" },
-            spoiler_boundary: "current_position",
-            outlook_items: ["留意灯光变化。"],
-            open_questions: ["崔雄为什么拒绝？"],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-        onAssistantAction={onAssistantAction}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "observed-outlook-1",
+        answer: JSON.stringify({
+          contract: "chapter_outlook.v1",
+          chapter: { title: "1792个夏日" },
+          spoiler_boundary: "current_position",
+          outlook_items: ["留意灯光变化。"],
+          open_questions: ["崔雄为什么拒绝？"],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
+      { onAssistantAction },
     );
 
     expect(await screen.findByRole("heading", { name: "后续看点" })).toBeInTheDocument();
@@ -311,7 +356,6 @@ describe("ChatTurnView", () => {
     expect(screen.getByText("崔雄为什么拒绝？")).toBeInTheDocument();
     expect(screen.queryByText(/无法展示/)).not.toBeInTheDocument();
 
-    // 实测键的问题一点即问。
     const chip = screen.getByRole("button", { name: "问：崔雄为什么拒绝？" });
     fireEvent.click(chip);
     expect(onAssistantAction).toHaveBeenCalledWith({
@@ -322,19 +366,17 @@ describe("ChatTurnView", () => {
 
   it("sends a structured ask chip with one click", async () => {
     const onAssistantAction = vi.fn();
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "ask-chip-1",
-          answer: JSON.stringify({
-            contract: "question_candidates.v1",
-            questions: ["第一问点即发？"],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-        onAssistantAction={onAssistantAction}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "ask-chip-1",
+        answer: JSON.stringify({
+          contract: "question_candidates.v1",
+          questions: ["第一问点即发？"],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
+      { onAssistantAction },
     );
 
     const chip = await screen.findByRole("button", { name: "问：第一问点即发？" });
@@ -347,31 +389,29 @@ describe("ChatTurnView", () => {
 
   it("sends a question card through its ask option with one click", async () => {
     const onAssistantAction = vi.fn();
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "ask-card-1",
-          answer: JSON.stringify({
-            blocks: [
-              {
-                kind: "question-card",
-                id: "q-1",
-                question: "延秀的提议到底是什么？",
-                options: [
-                  {
-                    id: "q-1-ask",
-                    label: "直接问",
-                    action: { type: "ask", prompt: "延秀的提议到底是什么？" },
-                  },
-                ],
-              },
-            ],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-        onAssistantAction={onAssistantAction}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "ask-card-1",
+        answer: JSON.stringify({
+          blocks: [
+            {
+              kind: "question-card",
+              id: "q-1",
+              question: "延秀的提议到底是什么？",
+              options: [
+                {
+                  id: "q-1-ask",
+                  label: "直接问",
+                  action: { type: "ask", prompt: "延秀的提议到底是什么？" },
+                },
+              ],
+            },
+          ],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
+      { onAssistantAction },
     );
 
     const chip = await screen.findByRole("button", { name: "直接问" });
@@ -383,17 +423,15 @@ describe("ChatTurnView", () => {
   });
 
   it("uses a readable fallback when a shortcut contract is malformed", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "plot-summary-bad",
-          userText: "剧情梳理",
-          shortcutTaskId: "plot_summary",
-          answer: '{"version":"plot_summary.v1"}',
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "plot-summary-bad",
+        userText: "剧情梳理",
+        shortcutTaskId: "plot_summary",
+        answer: '{"version":"plot_summary.v1"}',
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(
@@ -404,24 +442,22 @@ describe("ChatTurnView", () => {
 
   it("forwards rich card actions when an assistant action callback is provided", async () => {
     const onAssistantAction = vi.fn();
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "rich-action-1",
-          answer: JSON.stringify({
-            blocks: [
-              {
-                kind: "action-chip",
-                label: "跳转到这里",
-                action: { type: "seek", anchor: { startMs: 42_000 } },
-              },
-            ],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-        onAssistantAction={onAssistantAction}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "rich-action-1",
+        answer: JSON.stringify({
+          blocks: [
+            {
+              kind: "action-chip",
+              label: "跳转到这里",
+              action: { type: "seek", anchor: { startMs: 42_000 } },
+            },
+          ],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
+      { onAssistantAction },
     );
 
     const action = await screen.findByRole("button", { name: "跳转到这里" });
@@ -434,128 +470,121 @@ describe("ChatTurnView", () => {
   });
 
   it("keeps rich card actions disabled without a callback", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "rich-action-2",
-          answer: JSON.stringify({
-            blocks: [
-              {
-                kind: "action-chip",
-                label: "安全操作",
-                action: { type: "ask", anchor: { startMs: 1_000 }, prompt: "解释" },
-              },
-            ],
-          }),
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "rich-action-2",
+        answer: JSON.stringify({
+          blocks: [
+            {
+              kind: "action-chip",
+              label: "安全操作",
+              action: { type: "ask", anchor: { startMs: 1_000 }, prompt: "解释" },
+            },
+          ],
+        }),
+        status: "done",
+        showActivities: false,
+      }),
     );
 
     expect(await screen.findByRole("button", { name: "安全操作" })).toBeDisabled();
   });
 
   it("does not expose a partial structured JSON response while streaming", async () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "streaming-contract",
-          shortcutTaskId: "chapter_recap",
-          answer: '{"contract":"chapter_recap.v1","recap":"未完成',
-          status: "streaming",
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "streaming-contract",
+        shortcutTaskId: "chapter_recap",
+        answer: '{"contract":"chapter_recap.v1","recap":"未完成',
+        status: "streaming",
+      }),
     );
 
-    expect(await screen.findByText((_, element) =>
-      element?.tagName === "P" && element.textContent === "正在整理结构化结果…",
-    )).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        (_, element) =>
+          element?.tagName === "P" &&
+          element.textContent === "正在整理结构化结果…",
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/chapter_recap\.v1/)).not.toBeInTheDocument();
   });
 
   it("keeps assistant bubble full column width while streaming", async () => {
-    const { container } = render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "t1",
-          answer: "流式片段",
-          status: "streaming",
-        })}
-      />,
+    const { container } = renderTurn(
+      makeTurn({
+        id: "t1",
+        answer: "流式片段",
+        status: "streaming",
+      }),
     );
-    const assistant = container.querySelector('[data-turn-id="t1"]');
-    expect(assistant).toHaveClass("w-full");
+    const assistant = container.querySelector('[data-message-id="t1:agent"]');
+    expect(assistant).toHaveClass("max-w-full");
     expect(assistant).toHaveTextContent("流式片段");
-    expect(container.textContent).toContain("▍");
+    expect(
+      assistant?.closest('[data-status]') ?? assistant,
+    ).toBeInTheDocument();
   });
 
   it("uses the same full-width assistant bubble when done", async () => {
-    const { container } = render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "t2",
-          answer: "最终答案",
-          status: "done",
-          showActivities: false,
-        })}
-      />,
+    const { container } = renderTurn(
+      makeTurn({
+        id: "t2",
+        answer: "最终答案",
+        status: "done",
+        showActivities: false,
+      }),
     );
-    const assistant = container.querySelector('[data-turn-id="t2"]');
-    expect(assistant).toHaveClass("w-full");
+    const assistant = container.querySelector('[data-message-id="t2:agent"]');
+    expect(assistant).toHaveClass("max-w-full");
     expect(await screen.findByText("最终答案")).toBeInTheDocument();
-    expect(container.textContent).not.toContain("▍");
   });
 
   it("shows a safe development trace during streaming", () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "t3",
-          activities: [
-            {
-              id: "tool-1",
-              kind: "tool",
-              toolCallId: "1",
-              title: "dawnsight_get_transcript_window",
-              status: "running",
-              text: '{"path":"C:\\\\private\\\\video.mkv"}',
-            },
-          ],
-          showActivities: true,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "t3",
+        activities: [
+          {
+            id: "tool-1",
+            kind: "tool",
+            toolCallId: "1",
+            title: "dawnsight_get_transcript_window",
+            status: "running",
+            text: '{"path":"C:\\\\private\\\\video.mkv"}',
+          },
+        ],
+        showActivities: true,
+      }),
     );
     expect(screen.getByText("工具：dawnsight_get_transcript_window")).toBeInTheDocument();
     expect(screen.queryByText(/private\\\\video/)).not.toBeInTheDocument();
-    expect(screen.getByText("工具执行中")).toBeInTheDocument();
+    expect(screen.getByText("执行中")).toBeInTheDocument();
   });
 
   it("does not show raw failed tool detail in the debug trace", () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "t5",
-          activities: [
-            {
-              id: "tool-1",
-              kind: "tool",
-              toolCallId: "1",
-              title: "dawnsight_get_playback_context",
-              status: "failed",
-              text: "stderr: C:\\private\\tool.exe failed",
-            },
-          ],
-          showActivities: true,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "t5",
+        activities: [
+          {
+            id: "tool-1",
+            kind: "tool",
+            toolCallId: "1",
+            title: "dawnsight_get_playback_context",
+            status: "failed",
+            text: "stderr: C:\\private\\tool.exe failed",
+          },
+        ],
+        showActivities: true,
+      }),
     );
+    expect(screen.getByText("工具：dawnsight_get_playback_context")).toBeInTheDocument();
     expect(screen.getByText("失败")).toBeInTheDocument();
-    expect(screen.getByText("执行未完成")).toBeInTheDocument();
     expect(screen.queryByText(/private\\tool/)).not.toBeInTheDocument();
   });
 
-  it("offers expanding tool history after minimal finish", () => {
+  it("offers expanding tool history after finish via work log", () => {
     const turn: ChatTurn = {
       id: "t4",
       userText: "q",
@@ -568,39 +597,45 @@ describe("ChatTurnView", () => {
           kind: "tool",
           toolCallId: "1",
           title: "读取库信息",
-          status: "failed",
-          text: "当前媒体未关联媒体库目录",
+          status: "completed",
+          text: "C:\\private\\library.db",
         },
       ],
     };
-    render(<ChatTurnView turn={turn} />);
-    expect(screen.getByText("查看本轮调试记录（1 个工具）")).toBeInTheDocument();
-    expect(screen.queryByText("读取库信息")).not.toBeInTheDocument();
+    renderTurn(turn, { presentationMode: "development" });
+    const summaryBtn = screen.getByText(/工作记录 · 工具调用 1/).closest("button");
+    expect(summaryBtn).toBeInTheDocument();
+    expect(screen.queryByText(/library\.db/)).not.toBeInTheDocument();
+    fireEvent.click(summaryBtn!);
+    expect(screen.getByText("工具调用")).toBeInTheDocument();
+    expect(screen.queryByText(/library\.db/)).not.toBeInTheDocument();
   });
 
   it("renders annotation proposal card below assistant bubble", () => {
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
-        <ChatTurnView
-          turn={makeTurn({
-            id: "t6",
-            answer: "这是分析",
-            status: "done",
-            annotationProposal: {
-              proposalId: "proposal-1",
-              mediaPath: "D:\\show.mkv",
-              positionMs: 90_000,
-              body: "批注正文",
-              includeQuotes: true,
-              quotes: [],
-              previewMarkdown: "### 1:30\n\n批注正文",
-              createdAtMs: 1,
-            },
+        <ChatThread
+          turns={[
+            makeTurn({
+              id: "t6",
+              answer: "这是分析",
+              status: "done",
+              annotationProposal: {
+                proposalId: "proposal-1",
+                mediaPath: "D:\\show.mkv",
+                positionMs: 90_000,
+                body: "批注正文",
+                includeQuotes: true,
+                quotes: [],
+                previewMarkdown: "### 1:30\n\n批注正文",
+                createdAtMs: 1,
+              },
+            }),
+          ]}
+          components={makeDesktopSlots({
+            annotationWorkspace: "D:\\",
           })}
-          annotationWorkspace="D:\\"
-          onDismissAnnotation={() => undefined}
-          onSaveAnnotation={() => undefined}
         />
       </QueryClientProvider>,
     );
@@ -610,29 +645,27 @@ describe("ChatTurnView", () => {
   });
 
   it("shows saved status after annotation is confirmed", () => {
-    render(
-      <ChatTurnView
-        turn={makeTurn({
-          id: "t7",
-          answer: "已生成批注提议，待确认。",
-          status: "done",
-          annotationProposalSaved: true,
-        })}
-      />,
+    renderTurn(
+      makeTurn({
+        id: "t7",
+        answer: "已生成批注提议，待确认。",
+        status: "done",
+        annotationProposalSaved: true,
+      }),
     );
     expect(screen.getByText("批注已写入笔记库")).toBeInTheDocument();
     expect(screen.queryByText("确认保存")).not.toBeInTheDocument();
   });
 });
 
-describe("ChatTurnView save answer as note", () => {
+describe("ChatThread save answer as note", () => {
   function renderDoneTurn(turn: ChatTurn) {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     return render(
       <QueryClientProvider client={client}>
-        <ChatTurnView turn={turn} />
+        <ChatThread turns={[turn]} components={makeDesktopSlots()} />
       </QueryClientProvider>,
     );
   }
@@ -667,7 +700,6 @@ describe("ChatTurnView save answer as note", () => {
       }),
     );
     fireEvent.click(screen.getByText("存为批注"));
-    // Confirm shows the turn anchor, not the live position.
     expect(await screen.findByText(/保存到 3:12 的批注？/)).toBeInTheDocument();
     fireEvent.click(screen.getByText("保存"));
     await waitFor(() => {
@@ -783,14 +815,21 @@ describe("ChatTurnView save answer as note", () => {
   });
 });
 
-describe("ChatTurnView answer operations", () => {
-  function renderTurn(turn: ChatTurn) {
+describe("ChatThread answer operations", () => {
+  function renderOpsTurn(
+    turn: ChatTurn,
+    presentationMode: ChatPresentationMode = "development",
+  ) {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     return render(
       <QueryClientProvider client={client}>
-        <ChatTurnView turn={turn} />
+        <ChatThread
+          turns={[turn]}
+          presentationMode={presentationMode}
+          components={makeDesktopSlots()}
+        />
       </QueryClientProvider>,
     );
   }
@@ -803,7 +842,7 @@ describe("ChatTurnView answer operations", () => {
   }
 
   it("shows save and copy as two separate actions", async () => {
-    renderTurn(
+    renderOpsTurn(
       makeTurn({
         id: "ops-1",
         userText: "q",
@@ -813,13 +852,13 @@ describe("ChatTurnView answer operations", () => {
       }),
     );
     expect(await screen.findByText("存为批注")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "复制回答" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制回答原文" })).toBeInTheDocument();
   });
 
-  it("copies the visible text and confirms", async () => {
+  it("copies the visible text on click", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     stubClipboard(writeText);
-    renderTurn(
+    renderOpsTurn(
       makeTurn({
         id: "ops-2",
         userText: "q",
@@ -828,14 +867,15 @@ describe("ChatTurnView answer operations", () => {
         showActivities: false,
       }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "复制回答" }));
-    await screen.findByText("已复制");
-    expect(writeText).toHaveBeenCalledWith("答案正文");
+    fireEvent.click(await screen.findByRole("button", { name: "复制回答原文" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("答案正文");
+    });
   });
 
-  it("shows denial without technical details", async () => {
+  it("handles clipboard denial silently without technical details", async () => {
     stubClipboard(() => Promise.reject(new DOMException("denied")));
-    renderTurn(
+    renderOpsTurn(
       makeTurn({
         id: "ops-3",
         userText: "q",
@@ -844,20 +884,22 @@ describe("ChatTurnView answer operations", () => {
         showActivities: false,
       }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "复制回答" }));
-    await screen.findByText("复制失败，请重试");
+    fireEvent.click(await screen.findByRole("button", { name: "复制回答原文" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/DOMException|denied/i)).not.toBeInTheDocument();
+    });
   });
 
   it("hides copy on error turns and empty answers", () => {
-    renderTurn(
+    renderOpsTurn(
       makeTurn({ id: "ops-4", answer: "失败了", status: "error" }),
     );
-    expect(screen.queryByRole("button", { name: "复制回答" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "复制回答原文" })).not.toBeInTheDocument();
     cleanup();
-    renderTurn(
+    renderOpsTurn(
       makeTurn({ id: "ops-5", userText: "q", answer: "   ", status: "done" }),
     );
-    expect(screen.queryByRole("button", { name: "复制回答" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "复制回答原文" })).not.toBeInTheDocument();
     expect(screen.queryByText("存为批注")).not.toBeInTheDocument();
   });
 
@@ -874,18 +916,11 @@ describe("ChatTurnView answer operations", () => {
     );
     turn = applyAcpEventToTurn(turn, { type: "toolCallUpdate", toolCallId: "c1", status: "completed" }, "verbose");
     turn = applyAcpEventToTurn(turn, { type: "finished", text: "查到了。" }, "verbose");
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={client}>
-        <ChatTurnView turn={turn} presentationMode="release" />
-      </QueryClientProvider>,
-    );
-    const trigger = await screen.findByText(/已完成 1 步操作/);
+    renderOpsTurn(turn, "release");
+    const trigger = await screen.findByText(/工作记录 · 工具调用 1/);
     fireEvent.click(trigger.closest("button") as Element);
-    expect(await screen.findByText("收起")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("收起").closest("button") as Element);
-    expect(await screen.findByText(/已完成 1 步操作/)).toBeInTheDocument();
+    expect(await screen.findByText("已读取该段台词")).toBeInTheDocument();
+    fireEvent.click(trigger.closest("button") as Element);
+    expect(screen.queryByText("已读取该段台词")).not.toBeInTheDocument();
   });
 });

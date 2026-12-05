@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -120,8 +119,12 @@ import {
 import { PermissionPrompt } from "./PermissionPrompt";
 import { AcpQuestionCard, type AcpQuestion } from "./AcpQuestionCard";
 import { AnnotationProposalCard } from "@/features/notes/components/AnnotationProposalCard";
-import { AcpRuntimeProvider } from "@dawnsight/chat-ui/runtime";
-import { ChatThread, type ChatBusinessSlots } from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
+import {
+  ChatThread,
+  type ChatBusinessSlots,
+  type ChatMessageListHandle,
+  type ChatScrollSnapshot,
+} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
 import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
 import { ContextView } from "@dawnsight/chat-ui/components/assistant-ui/ToolViews";
 import { ChatEmptyState } from "@yitom/chat-ui";
@@ -232,21 +235,15 @@ export function AcpPanel() {
   // 底部时新内容自动跟随，上滚即停留；无第二套滚动驱动。历史装载等
   // scope 替换由各入口显式 scrollTo 定位（历史读头、发送滚底）。
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<ChatMessageListHandle | null>(null);
   const [viewportEpoch, setViewportEpoch] = useState(0);
-  const [scrollRequest, setScrollRequest] = useState(0);
   const scrollViewportToBottom = useCallback(() => {
-    setScrollRequest((value) => value + 1);
+    listRef.current?.scrollToBottom();
   }, []);
-  // The viewport owns scheduled scroll frames. Remount on an explicit scope
-  // replacement so the previous conversation's pending frames are cancelled.
+  // Remount on an explicit scope replacement so pending scroll frames cancel cleanly.
   const stopChatFollow = useCallback(() => {
     setViewportEpoch((value) => value + 1);
   }, []);
-  useLayoutEffect(() => {
-    if (scrollRequest === 0) return;
-    const element = viewportRef.current;
-    element?.scrollTo({ top: element.scrollHeight, behavior: "instant" });
-  }, [scrollRequest]);
   const composerRef = useRef<AssistantComposerHandle | null>(null);
   // 秒开恢复（第 1 层）：首渲染直接摆内存镜像里的 turns + 草稿，零网络、
   // 无 effect 闪帧（冷启动时镜像为空则先空白，随后 hydrate 从 SQLite 回填
@@ -658,8 +655,8 @@ export function AcpPanel() {
     setTurns((prev) => applyClearTurnAnnotation(prev, turnId));
   }, []);
 
-  // 列表回调身份稳定：ChatTurnView 经 memo 后，旧 turn 不再跟随每次 token
-  // 更新重渲染。不稳定闭包会直接废掉 memo（见 chatStreamingRerender 回归）。
+  // 列表回调身份稳定：旧 turn 不在每次 token 更新时跟随重渲染
+  //（见 chatStreamingRerender 回归）。
   const handleDismissAnnotation = useCallback(
     (turnId: string) => {
       if (sessionCwd) {
@@ -1151,9 +1148,24 @@ export function AcpPanel() {
             ? "已记住该对话的 AI 记忆，下次连接将自动尝试恢复"
             : (statusQuery.data?.message ?? null);
 
-  // assistant-ui 业务槽：身份稳定的回调 + 纯渲染分支。slots 在输入/
+  // `@yitom/chat-ui` `ChatMessageList` 业务槽：身份稳定的回调 + 纯渲染分支。slots 在输入/
   // 流式期间保持同一引用，避免旧 turn 跟随每次 token 更新重渲染
   //（见 chatStreamingRerender 回归）。
+  const setStickToEnd = history.setStickToEnd;
+  const handleScrollSnapshot = useCallback(
+    (_threadId: string, snapshot: ChatScrollSnapshot) => {
+      setStickToEnd(snapshot.pinned);
+    },
+    [setStickToEnd],
+  );
+  const initialScroll = useMemo<ChatScrollSnapshot | undefined>(
+    () =>
+      history.stickToEnd
+        ? undefined
+        : { scrollTop: 0, pinned: false, windowStart: 0, windowCount: 300 },
+    [history.stickToEnd],
+  );
+
   const slots = useMemo<ChatBusinessSlots>(
     () => ({
       resolveTurn: (turnId: string) =>
@@ -1215,28 +1227,11 @@ export function AcpPanel() {
     />
   );
 
-  const bannerNode = (
-    <>
-      {connection.sessionBanner ? (
-        <p className="px-3 pb-1 pt-3 text-center text-[11px] text-muted-foreground">
-          {connection.sessionBanner}
-        </p>
-      ) : null}
-      {turns.length > 0 || notices.length > 0 ? (
-        <p className="px-1 pb-1 pt-2 text-[10px] font-medium text-muted-foreground">
-          当前会话
-        </p>
-      ) : null}
-      {notices.map((notice) => (
-        <p
-          key={notice.id}
-          className="px-3 pb-1 text-center text-[11px] text-muted-foreground"
-        >
-          {notice.content}
-        </p>
-      ))}
-    </>
-  );
+  const bannerNode = connection.sessionBanner ? (
+    <p className="px-3 pb-1 pt-3 text-center text-[11px] text-muted-foreground">
+      {connection.sessionBanner}
+    </p>
+  ) : null;
 
   const composerNode = (
     <div className="flex flex-col gap-2">
@@ -1380,26 +1375,21 @@ export function AcpPanel() {
         aria-label="观剧流对话"
         className="flex min-h-0 flex-1 flex-col"
       >
-        <AcpRuntimeProvider
+        <ChatThread
           key={JSON.stringify([activeProfileId, sessionCwd, viewportEpoch])}
+          threadId={`${activeProfileId}:${sessionCwd ?? ""}`}
           turns={turns}
-          busy={busy}
-          isDisabled={!available || connection.connectionState !== "connected"}
-          thinkingLevel={thinkingLevel}
-          onSendText={(text) => sendWithText(text, [])}
-          onCancelRun={cancelCurrentTurn}
-          onNotice={pushSystem}
-        >
-          <ChatThread
-            viewportRef={viewportRef}
-            autoScroll={history.stickToEnd}
-            onAtBottomChange={history.setStickToEnd}
-            composer={composerNode}
-            welcome={welcomeNode}
-            sessionBanner={bannerNode}
-            components={slots}
-          />
-        </AcpRuntimeProvider>
+          prompting={busy}
+          notices={notices}
+          listRef={listRef}
+          viewportRef={viewportRef}
+          initialScroll={initialScroll}
+          onScrollSnapshot={handleScrollSnapshot}
+          composer={composerNode}
+          welcome={welcomeNode}
+          sessionBanner={bannerNode}
+          components={slots}
+        />
       </div>
 
       <AgentSettingsPanel

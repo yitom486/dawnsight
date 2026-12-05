@@ -31,7 +31,6 @@ export default defineConfig({
       "streamdown",
       "@streamdown/math",
       "@streamdown/cjk",
-      "use-stick-to-bottom",
       "remark-math",
       "rehype-katex",
       "katex",
