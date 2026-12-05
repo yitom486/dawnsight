@@ -61,6 +61,7 @@
         "@dawnsight/contracts": "workspace:*",
         "@dawnsight/ui": "workspace:*",
         "@yitom/chat-core": "0.2.3",
+        "@yitom/chat-session": "0.2.3",
         "@yitom/chat-ui": "0.2.3",
         "lucide-react": "^1.37.0",
       },
@@ -778,6 +779,8 @@
     "@yitom/acp-client": ["@yitom/acp-client@0.4.4", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "peerDependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.330" }, "optionalPeers": ["@anthropic-ai/claude-agent-sdk"], "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-yLOpTIcl+z+8v6tgEk59z6FfYRYNOZrbnszx9O1ncuWoVv1kwwJ1BvU4ihoa/uqMznkvb5wSvuRT0IKCfHZNKg=="],
 
     "@yitom/chat-core": ["@yitom/chat-core@0.2.3", "", { "dependencies": { "@yitom/contracts": "^0.2.3", "hast-util-sanitize": "^5.0.2", "remark-github-blockquote-alert": "^2.1.0" } }, "sha512-zNPDBVPaiL2TX4N7n4g39kMxwKgom1TvVZ/fS6pi+xGvRNtTgqMcpZhkRs8++q6nnDzeGqrId/s1fHKvG8J5+A=="],
+
+    "@yitom/chat-session": ["@yitom/chat-session@0.2.3", "", { "dependencies": { "@agentclientprotocol/sdk": "^1.9.0", "@yitom/chat-core": "^0.2.3", "@yitom/chat-ui": "^0.2.3", "@yitom/contracts": "^0.2.3" }, "peerDependencies": { "react": "^19.2.8", "react-dom": "^19.2.8" } }, "sha512-lbGi9PhkN5tFG8F8H9HyPHQK1qDC5b2ttAsPBu7N0aWL1LGzc+omt5IplL2EbccYUM/TiOIjP4cLV2a+Se8wAw=="],
 
     "@yitom/chat-ui": ["@yitom/chat-ui@0.2.3", "", { "dependencies": { "@assistant-ui/react": "^0.15.27", "@base-ui-components/react": "^1.0.0-rc.0", "@streamdown/cjk": "^1.0.4", "@streamdown/code": "2.0.0", "@streamdown/math": "^1.0.3", "@streamdown/mermaid": "1.0.3", "@yitom/chat-core": "^0.2.3", "@yitom/contracts": "^0.2.3", "class-variance-authority": "^0.7.1", "clsx": "^2.1.1", "katex": "^0.16.47", "lucide-react": "^1.35.0", "mermaid": "^11.17.2", "rehype-raw": "^7.0.0", "rehype-sanitize": "^6.0.0", "remark-breaks": "^4.0.0", "remark-gfm": "^4.0.1", "streamdown": "^2.7.0", "tailwind-merge": "^3.6.0" }, "peerDependencies": { "react": "^19.2.8", "react-dom": "^19.2.8" } }, "sha512-WqpCZ9bjYlJeHr3+CjxXRZL4KbaWg7HtkYs2Dz2XQ9xPBuiD+/KroLJVe5n+8BI3D7vWbF2ViIekUo+73HILWA=="],
 
@@ -1654,6 +1657,8 @@
     "@testing-library/dom/aria-query": ["aria-query@5.3.0", "", { "dependencies": { "dequal": "^2.0.3" } }, "sha512-b0P0sZPKtyu8HkeRAfCq0IfURZK+SuwMjY1UXGBU27wpAiTwQAIlq56IbIO+ytk/JjS1fMR14ee5WBBfKi5J6A=="],
 
     "@testing-library/dom/dom-accessibility-api": ["dom-accessibility-api@0.5.16", "", {}, "sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg=="],
+
+    "@yitom/chat-session/@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@1.9.0", "", { "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" } }, "sha512-saCOTPYBK1iqWqJFAYHXbg3+zCoFXyZZFoqQAwdTWkbrZZPpAETr80QOnYr2l+dzPwL0jpNhn3eDY8MoEIDbUA=="],
 
     "assistant-stream/nanoid": ["nanoid@6.0.2", "", { "bin": { "nanoid": "bin/nanoid.js" } }, "sha512-hIvVOb9Qr1p/9CNNLOe0OlWvgx/ziTsVwKN/GDSsuArN2K0wDiafP3s0SWmsm7o2BdnyS8Z9Z64NFBUbn6ziBg=="],
 

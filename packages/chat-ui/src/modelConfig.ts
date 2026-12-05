@@ -1,8 +1,22 @@
+import {
+  findListedVariantId,
+  listedModelOptionValues,
+  parseModelVariant,
+  rankPrimary,
+  selectModelThinkingControl,
+  selectSuffixFastState,
+  splitConfigOptions,
+  type ModelThinkingControl,
+  type SuffixFastState,
+} from "@yitom/chat-session";
+
 import type {
   AcpSessionModelOptions,
   AcpSessionOption,
   SessionConfigOption,
 } from "./types";
+
+export type { ModelThinkingControl, SuffixFastState };
 
 /**
  * 全应用统一的模型配置模块。
@@ -166,9 +180,7 @@ export type CursorConfigDimensions = {
   others: SessionConfigOption[];
 };
 
-function isSelect(option: SessionConfigOption): boolean {
-  return option.kind.kind === "select";
-}
+type AcpConfigOptionInput = Parameters<typeof splitConfigOptions>[0][number];
 
 function textOf(value: string | null | undefined): string {
   return value?.trim().toLowerCase() ?? "";
@@ -180,79 +192,156 @@ function containsWord(haystack: string, word: string): boolean {
     .some((token) => token === word);
 }
 
+function inferCategory(option: SessionConfigOption): string | undefined {
+  const explicit = option.category?.trim();
+  if (explicit) return explicit;
+  const idLower = textOf(option.id);
+  const nameLower = textOf(option.name);
+  const combined = `${idLower} ${nameLower}`;
+  if (containsWord(combined, "mode") && !combined.includes("collab")) {
+    return "mode";
+  }
+  if (containsWord(idLower, "model")) {
+    return "model";
+  }
+  if (
+    idLower.includes("think") ||
+    idLower.includes("thought") ||
+    idLower.includes("reason") ||
+    idLower.includes("effort")
+  ) {
+    return "thought_level";
+  }
+  if (
+    combined.includes("context") ||
+    /(^|[^a-z])ctx([^a-z]|$)/.test(combined)
+  ) {
+    return "context";
+  }
+  return undefined;
+}
+
+function toAcpConfigOption(option: SessionConfigOption): AcpConfigOptionInput {
+  const category = inferCategory(option);
+  if (option.kind.kind === "select") {
+    return {
+      configId: option.id,
+      name: option.name,
+      ...(option.description ? { description: option.description } : {}),
+      ...(category ? { category } : {}),
+      type: "select",
+      ...(option.kind.current != null ? { currentValue: option.kind.current } : {}),
+      options: option.kind.options.map((item) => ({
+        value: item.value,
+        name: item.name,
+        ...(item.description ? { description: item.description } : {}),
+      })),
+    };
+  }
+  if (option.kind.kind === "boolean") {
+    return {
+      configId: option.id,
+      name: option.name,
+      ...(option.description ? { description: option.description } : {}),
+      ...(category ? { category } : {}),
+      type: "boolean",
+      currentValue: option.kind.current,
+    };
+  }
+  return {
+    configId: option.id,
+    name: option.name,
+    ...(option.description ? { description: option.description } : {}),
+    ...(category ? { category } : {}),
+    type: option.kind.kind,
+  };
+}
+
 export function classifyCursorDimensions(
   options: readonly SessionConfigOption[] | null | undefined,
 ): CursorConfigDimensions {
   const result: CursorConfigDimensions = { others: [] };
-  if (!options) return result;
-  const taken = new Set<SessionConfigOption>();
+  if (!options || options.length === 0) return result;
 
-  const takeFirst = (
-    predicate: (option: SessionConfigOption) => boolean,
-  ): SessionConfigOption | undefined => {
-    const found = options.find(
-      (option) => !taken.has(option) && isSelect(option) && predicate(option),
-    );
-    if (found) taken.add(found);
-    return found;
-  };
-
-  const mode = takeFirst((option) => {
-    if (textOf(option.category) === "mode") return true;
-    // 独立 mode 词（"model" 含 mode 子串，必须按词切分，否则 mode 会吞掉 model）。
-    const text = `${textOf(option.id)} ${textOf(option.name)}`;
-    return containsWord(text, "mode") && !text.includes("collab");
+  const sourceByMapped = new Map<AcpConfigOptionInput, SessionConfigOption>();
+  const mapped = options.map((option) => {
+    const acp = toAcpConfigOption(option);
+    sourceByMapped.set(acp, option);
+    return acp;
   });
-  if (mode) result.mode = mode;
 
-  const model = takeFirst((option) => {
-    if (textOf(option.category) === "model") return true;
-    return containsWord(textOf(option.id), "model");
-  });
-  if (model) result.model = model;
+  const { primary, secondary, fastToggle } = splitConfigOptions(mapped);
+  const used = new Set<SessionConfigOption>();
 
-  const effort = takeFirst((option) => {
-    if (textOf(option.category) === "thought_level") return true;
-    // "thinking" 不含 "thought" 子串，think/thought 都要认。
-    const id = textOf(option.id);
-    return (
-      id.includes("think") ||
-      id.includes("thought") ||
-      id.includes("reason") ||
-      id.includes("effort")
-    );
-  });
-  if (effort) result.effort = effort;
+  for (const item of primary) {
+    const source = sourceByMapped.get(item);
+    if (!source) continue;
+    const rank = rankPrimary(item);
+    if (rank === 0 && !result.mode) {
+      result.mode = source;
+      used.add(source);
+    } else if (rank === 1 && !result.model) {
+      result.model = source;
+      used.add(source);
+    } else if (rank === 2 && !result.effort) {
+      result.effort = source;
+      used.add(source);
+    } else if (rank === 3 && !result.context) {
+      result.context = source;
+      used.add(source);
+    }
+  }
 
-  const context = takeFirst((option) => {
-    if (textOf(option.category) === "context") return true;
-    const text = `${textOf(option.id)} ${textOf(option.name)}`;
-    return text.includes("context") || /(^|[^a-z])ctx([^a-z]|$)/.test(text);
-  });
-  if (context) result.context = context;
-
-  const fastToggle = options.find(
-    (option) =>
-      !taken.has(option) &&
-      option.kind.kind === "boolean" &&
-      textOf(option.id).includes("fast"),
-  );
   if (fastToggle) {
-    taken.add(fastToggle);
-    result.fastToggle = fastToggle;
+    const source = sourceByMapped.get(fastToggle);
+    if (source) {
+      result.fastToggle = source;
+      used.add(source);
+    }
   }
 
-  const fastSelect = options.find(
-    (option) =>
-      !taken.has(option) && isSelect(option) && textOf(option.id).includes("fast"),
-  );
-  if (fastSelect) {
-    taken.add(fastSelect);
-    result.fastSelect = fastSelect;
+  for (const item of secondary) {
+    if (item.type !== "select") continue;
+    if (!item.configId.toLowerCase().includes("fast")) continue;
+    const source = sourceByMapped.get(item);
+    if (source) {
+      result.fastSelect = source;
+      used.add(source);
+      break;
+    }
   }
 
-  result.others = options.filter((option) => !taken.has(option));
+  result.others = options.filter((option) => !used.has(option));
   return result;
+}
+
+/** Resolve embedded suffix thinking/fast controls from bracket model variants. */
+export function resolveCursorSuffixControls(
+  options: readonly SessionConfigOption[] | null | undefined,
+): {
+  suffixThinking: ModelThinkingControl | null;
+  suffixFast: SuffixFastState | null;
+} {
+  if (!options || options.length === 0) {
+    return { suffixThinking: null, suffixFast: null };
+  }
+  const { primary } = splitConfigOptions(options.map(toAcpConfigOption));
+  return {
+    suffixThinking: selectModelThinkingControl(primary),
+    suffixFast: selectSuffixFastState(primary),
+  };
+}
+
+/** Resolve an exact advertised variant value for a suffix patch, or null if unlisted. */
+export function resolveListedSuffixVariant(
+  modelOption: SessionConfigOption,
+  patch: { key: string; value: string },
+): string | null {
+  const mapped = toAcpConfigOption(modelOption);
+  if (typeof mapped.currentValue !== "string") return null;
+  const parsed = parseModelVariant(mapped.currentValue);
+  if (!parsed.base) return null;
+  return findListedVariantId(listedModelOptionValues(mapped), parsed, patch);
 }
 
 /**

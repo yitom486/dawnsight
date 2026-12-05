@@ -73,6 +73,7 @@
     "@dawnsight/contracts": "workspace:*",
     "@dawnsight/ui": "workspace:*",
     "@yitom/chat-core": "0.2.3",
+    "@yitom/chat-session": "0.2.3",
     "@yitom/chat-ui": "0.2.3",
     "lucide-react": "^1.37.0"
   },
