@@ -27,10 +27,7 @@ use watch_feed::{
     watch_feed_identity_plan,
 };
 
-pub use watch_feed::{
-    AcpWatchFeedChapter, AcpWatchFeedItem, AcpWatchFeedQuestionCandidate, AcpWatchFeedResponse,
-    AcpWatchFeedRevision, AcpWatchFeedSource,
-};
+pub use watch_feed::{AcpWatchFeedResponse, AcpWatchFeedSource};
 
 #[tauri::command]
 pub async fn acp_status(

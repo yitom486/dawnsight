@@ -2,8 +2,6 @@ use super::*;
 use crate::agent_stub::AgentProfilesHint;
 use dawnsight_library::DatabaseError;
 
-use super::*;
-
 #[test]
 fn task_key_is_stable_for_media_and_episode() {
     let request = ChapterSegmentationRequest {
