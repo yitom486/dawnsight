@@ -67,6 +67,16 @@ runs:
         path: ${{ runner.temp }}/dawnsight-mpv-archives
         key: dawnsight-mpv-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/mpv/VERSION') }}
 
+    - name: Restore cached ffmpeg binaries (Windows)
+      id: ffmpeg-win-cache
+      if: inputs.platform == 'windows'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          apps/desktop/src-tauri/native/ffmpeg/ffmpeg.exe
+          apps/desktop/src-tauri/native/ffmpeg/ffprobe.exe
+        key: dawnsight-ffmpeg-win-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION') }}
+
     - name: Install ffmpeg (Windows)
       if: inputs.platform == 'windows'
       shell: pwsh
@@ -93,6 +103,25 @@ runs:
         }
         Get-ChildItem $ffmpegDir -Filter '*.exe' | ForEach-Object { "{0} {1}" -f $_.Name, $_.Length }
 
+    - name: Save cached ffmpeg binaries (Windows)
+      if: inputs.platform == 'windows' && steps.ffmpeg-win-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          apps/desktop/src-tauri/native/ffmpeg/ffmpeg.exe
+          apps/desktop/src-tauri/native/ffmpeg/ffprobe.exe
+        key: dawnsight-ffmpeg-win-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION') }}
+
+    - name: Restore cached FFmpeg binaries (macOS/Linux)
+      id: ffmpeg-unix-cache
+      if: inputs.platform == 'macos' || inputs.platform == 'linux'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          apps/desktop/src-tauri/native/ffmpeg/ffmpeg
+          apps/desktop/src-tauri/native/ffmpeg/ffprobe
+        key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v1-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION') }}
+
     - name: Install FFmpeg (macOS/Linux)
       if: inputs.platform == 'macos' || inputs.platform == 'linux'
       shell: bash
@@ -105,51 +134,53 @@ runs:
         test -n "$unix_version"
         test -n "$url_template"
 
-        case "$(uname -m)" in
-          x86_64|amd64) arch='amd64' ;;
-          arm64|aarch64) arch='arm64' ;;
-          *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
-        esac
+        if [[ ! -x "$ffmpeg_dir/ffmpeg" || ! -x "$ffmpeg_dir/ffprobe" ]]; then
+          case "$(uname -m)" in
+            x86_64|amd64) arch='amd64' ;;
+            arm64|aarch64) arch='arm64' ;;
+            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
 
-        platform='${{ inputs.platform }}'
-        build_id=$(sed -n "s/^unix_build_${platform}_${arch}=//p" "$version_file")
-        if [[ "$build_id" != *_"${unix_version}" ]]; then
-          echo "Missing or invalid FFmpeg build pin for $platform/$arch." >&2
-          exit 1
+          platform='${{ inputs.platform }}'
+          build_id=$(sed -n "s/^unix_build_${platform}_${arch}=//p" "$version_file")
+          if [[ "$build_id" != *_"${unix_version}" ]]; then
+            echo "Missing or invalid FFmpeg build pin for $platform/$arch." >&2
+            exit 1
+          fi
+          tmp_dir="${RUNNER_TEMP:-/tmp}/dawnsight-ffmpeg-${platform}-${arch}"
+          rm -rf "$tmp_dir"
+          mkdir -p "$tmp_dir" "$ffmpeg_dir"
+
+          for tool in ffmpeg ffprobe; do
+            url="${url_template//\{platform\}/$platform}"
+            url="${url//\{arch\}/$arch}"
+            url="${url//\{build\}/$build_id}"
+            url="${url//\{tool\}/$tool}"
+            expected_sha256=$(sed -n "s/^unix_sha256_${platform}_${arch}_${tool}=//p" "$version_file")
+            if [[ ! "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Missing or invalid SHA-256 pin for $platform/$arch/$tool." >&2
+              exit 1
+            fi
+            archive="$tmp_dir/$tool.zip"
+            extract_dir="$tmp_dir/$tool"
+            mkdir -p "$extract_dir"
+            curl --fail --location --retry 3 --retry-delay 2 --silent --show-error \
+              "$url" --output "$archive"
+            actual_sha256=$(shasum -a 256 "$archive")
+            actual_sha256=${actual_sha256%% *}
+            if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+              echo "SHA-256 mismatch for $platform/$arch/$tool: expected $expected_sha256, got $actual_sha256." >&2
+              exit 1
+            fi
+            unzip -q -o "$archive" -d "$extract_dir"
+            binary=$(find "$extract_dir" -type f -name "$tool" -print -quit)
+            if [ -z "$binary" ]; then
+              echo "The FFmpeg archive did not contain $tool for $platform/$arch." >&2
+              exit 1
+            fi
+            install -m 0755 "$binary" "$ffmpeg_dir/$tool"
+          done
         fi
-        tmp_dir="${RUNNER_TEMP:-/tmp}/dawnsight-ffmpeg-${platform}-${arch}"
-        rm -rf "$tmp_dir"
-        mkdir -p "$tmp_dir" "$ffmpeg_dir"
-
-        for tool in ffmpeg ffprobe; do
-          url="${url_template//\{platform\}/$platform}"
-          url="${url//\{arch\}/$arch}"
-          url="${url//\{build\}/$build_id}"
-          url="${url//\{tool\}/$tool}"
-          expected_sha256=$(sed -n "s/^unix_sha256_${platform}_${arch}_${tool}=//p" "$version_file")
-          if [[ ! "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Missing or invalid SHA-256 pin for $platform/$arch/$tool." >&2
-            exit 1
-          fi
-          archive="$tmp_dir/$tool.zip"
-          extract_dir="$tmp_dir/$tool"
-          mkdir -p "$extract_dir"
-          curl --fail --location --retry 3 --retry-delay 2 --silent --show-error \
-            "$url" --output "$archive"
-          actual_sha256=$(shasum -a 256 "$archive")
-          actual_sha256=${actual_sha256%% *}
-          if [[ "$actual_sha256" != "$expected_sha256" ]]; then
-            echo "SHA-256 mismatch for $platform/$arch/$tool: expected $expected_sha256, got $actual_sha256." >&2
-            exit 1
-          fi
-          unzip -q -o "$archive" -d "$extract_dir"
-          binary=$(find "$extract_dir" -type f -name "$tool" -print -quit)
-          if [ -z "$binary" ]; then
-            echo "The FFmpeg archive did not contain $tool for $platform/$arch." >&2
-            exit 1
-          fi
-          install -m 0755 "$binary" "$ffmpeg_dir/$tool"
-        done
 
         # Builders may append a dash-delimited suffix to the release version.
         for tool in ffmpeg ffprobe; do
@@ -164,9 +195,21 @@ runs:
         done
         ls -l "$ffmpeg_dir/ffmpeg" "$ffmpeg_dir/ffprobe"
 
+    - name: Save cached FFmpeg binaries (macOS/Linux)
+      if: (inputs.platform == 'macos' || inputs.platform == 'linux') && steps.ffmpeg-unix-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          apps/desktop/src-tauri/native/ffmpeg/ffmpeg
+          apps/desktop/src-tauri/native/ffmpeg/ffprobe
+        key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v1-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION') }}
+
     - name: Install libmpv (macOS)
       if: inputs.platform == 'macos'
       shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: |
         brew install mpv pkg-config
         mkdir -p apps/desktop/src-tauri/native/mpv/runtime

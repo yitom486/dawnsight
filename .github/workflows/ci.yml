@@ -21,6 +21,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  frontend:
+    name: Validate (frontend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: ci-${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ci-${{ runner.os }}-bun-
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+
+      - name: Test resumable native dependency download
+        run: node --test scripts/fetch-pinned-archive.test.mjs
+
+      - name: Lint frontend and contracts
+        run: bun run lint:all
+
+      - name: Run frontend tests
+        run: bun run test
+
+      - name: Build frontend production bundle
+        run: bun run build
+
   validate:
     name: Validate (${{ matrix.platform }})
     runs-on: ${{ matrix.runs-on }}
@@ -37,6 +71,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ matrix.platform == 'windows' && github.event_name == 'pull_request' && 2 || 1 }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -47,15 +83,17 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         if: matrix.platform == 'windows'
 
-      - name: Cache Cargo registry and build metadata
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-ci-${{ matrix.platform }}
+
+      - name: Cache Bun packages
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-${{ matrix.platform }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ci-${{ matrix.platform }}-cargo-
+          path: ${{ runner.temp }}/bun-cache
+          key: ci-${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ci-${{ runner.os }}-bun-
 
       - name: Setup native tools
         uses: ./.github/actions/setup-native-tools
@@ -64,6 +102,8 @@ jobs:
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
       # tauri.conf.json bundles bin/acp-engine as an externalBin; the app's
       # build script fails without it. Compiled from @yitom/acp-client.
@@ -73,36 +113,79 @@ jobs:
       - name: Exercise compiled ACP sidecar
         run: node scripts/test-acp-sidecar.mjs
 
-      - name: Test resumable native dependency download
-        run: node --test scripts/fetch-pinned-archive.test.mjs
+      - name: Check Rust formatting
+        if: matrix.platform == 'linux'
+        run: cargo fmt --all --check
 
-      - name: Validate frontend
-        run: |
-          bun run lint:all
-          bun run test
+      - name: Run Rust unit tests (Linux)
+        if: matrix.platform == 'linux'
+        run: cargo test --workspace --lib
 
-      - name: Validate frontend production build
-        if: matrix.platform != 'windows'
-        run: bun run build
+      - name: Run MCP stdio blackbox tests (Linux)
+        if: matrix.platform == 'linux'
+        run: cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
 
-      - name: Validate Rust
-        working-directory: apps/desktop/src-tauri
-        run: |
-          cargo fmt --check
-          cargo check --all-targets
-          cargo test --lib
-          cargo clippy --all-targets -- -D warnings
+      - name: Run Rust unit tests (Windows / macOS)
+        if: matrix.platform != 'linux'
+        run: cargo test --workspace --exclude dawnsight-player --lib
+
+      - name: Run Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Verify Windows native loader and deterministic playback
         if: matrix.platform == 'windows'
         run: node scripts/test-playback-fixture.mjs
 
-      - name: Build Windows debug installers
+      - name: Determine whether to build Windows debug installers
+        id: win-bundle
         if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          if ('${{ github.event_name }}' -ne 'pull_request') {
+            Write-Host "Building Windows debug installers (event: ${{ github.event_name }})."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
+            exit 0
+          }
+          git rev-parse --verify 'HEAD^1' 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::Base parent HEAD^1 unavailable; falling back to building Windows debug installers."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
+            exit 0
+          }
+          $changed = @(git diff --name-only 'HEAD^1' HEAD)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::git diff failed; falling back to building Windows debug installers."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
+            exit 0
+          }
+          $patterns = @(
+            '^apps/desktop/src-tauri/tauri.*\.conf\.json$',
+            '^apps/desktop/src-tauri/build\.rs$',
+            '^apps/desktop/src-tauri/windows/',
+            '^apps/desktop/src-tauri/native/',
+            '^apps/desktop/src-tauri/icons/',
+            '^scripts/build-acp-engine\.mjs$',
+            '^\.github/workflows/ci\.yml$',
+            '^\.github/actions/setup-native-tools/'
+          )
+          $matched = @($changed | Where-Object {
+            $file = $_
+            $patterns | Where-Object { $file -match $_ } | Select-Object -First 1
+          })
+          if ($matched.Count -gt 0) {
+            Write-Host ("Building Windows debug installers (matched packaging/native files: {0})." -f ($matched -join ', '))
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
+          } else {
+            Write-Host ("Skipping Windows debug installers for PR (no packaging/native files changed across {0} files; push to master always builds them)." -f $changed.Count)
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=false"
+          }
+
+      - name: Build Windows debug installers
+        if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
         run: bun run tauri build --debug
 
       - name: Upload Windows installers
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Dawnsight-windows-x64-debug
