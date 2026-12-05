@@ -1,4 +1,4 @@
-import { Suspense, lazy, type ReactNode } from "react";
+import { Suspense, lazy, memo, type ReactNode } from "react";
 
 import { cn } from "@dawnsight/ui/utils";
 
@@ -16,11 +16,11 @@ type Props = {
 };
 
 /**
- * Shared lazy boundary for the markdown renderer (Streamdown + KaTeX).
- * Both ChatTurnView and WatchFeedView go through here so the heavy chunk
- * loads once and never lands in the initial bundle.
+ * Shared lazy boundary for the markdown renderer.
+ * Both `ChatThread` and `WatchFeedView` go through here so completed messages
+ * skip re-renders during streaming and the heavy chunk never lands in initial JS.
  */
-export function ChatMarkdownLazy({
+export const ChatMarkdownLazy = memo(function ChatMarkdownLazy({
   content,
   className,
   streaming = false,
@@ -48,4 +48,4 @@ export function ChatMarkdownLazy({
       />
     </Suspense>
   );
-}
+});

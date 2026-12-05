@@ -9,10 +9,15 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "@/features/player";
-
 import type { AssistantAction } from "@dawnsight/chat-ui/assistantBlocks";
+import {
+  ChatThread,
+  type ChatBusinessSlots,
+} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
+
+import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
 import type { ChatTurn } from "../types";
-import { ChatTurnView } from "./ChatTurnView";
+import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -35,9 +40,19 @@ function renderTurn(turn: ChatTurn, onAssistantAction?: (action: AssistantAction
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const slots: ChatBusinessSlots = {
+    renderMarkdown: (markdown, opts) => (
+      <ChatMarkdownLazy content={markdown} streaming={opts?.streaming} />
+    ),
+    normalizeAnswer: (item) =>
+      item.status === "done" && item.answer
+        ? (normalizeRestoredShortcutOutput(item.answer)?.answer ?? item.answer)
+        : item.answer,
+    onAssistantAction,
+  };
   return render(
     <QueryClientProvider client={client}>
-      <ChatTurnView turn={turn} onAssistantAction={onAssistantAction} />
+      <ChatThread turns={[turn]} components={slots} />
     </QueryClientProvider>,
   );
 }
@@ -48,7 +63,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-// 见 ChatTurnView.test.tsx：预热 React.lazy 的 ChatMarkdown 分包。
 beforeAll(async () => {
   await import("./ChatMarkdown");
 });
@@ -93,20 +107,16 @@ describe("structured result citation blackbox: ref -> jumpable", () => {
       onAssistantAction,
     );
 
-    // 完整链路：JSON contract -> structured-result -> renderMarkdown ->
-    // ChatMarkdown -> EvidenceCitation。验证通过后必须是 button。
     const cite = await screen.findByRole("button", { name: "[11:38]-[11:59]" });
     expect(cite).toBeInTheDocument();
     expect(cite).toHaveAttribute("title", expect.stringContaining("跳转到"));
 
-    // 内联跳转：点击直接 seek 到 range 起点 11:38 = 698_000ms。
     fireEvent.click(cite);
     await waitFor(() => {
       const seeks = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "player_seek");
       expect(seeks).toHaveLength(1);
     });
 
-    // 结构化结果自动派生的 seek chips 必须同时存在且可回调。
     const chip1138 = await screen.findByRole("button", { name: /跳转到 11:38/ });
     const chip1159 = await screen.findByRole("button", { name: /跳转到 11:59/ });
     expect(chip1138).not.toBeDisabled();

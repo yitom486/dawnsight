@@ -1,119 +1,369 @@
-import type { ReactNode, Ref } from "react";
-import { ChatEmptyState } from "@yitom/chat-ui";
-import { ArrowDown } from "lucide-react";
 import {
-  AuiIf,
-  ThreadPrimitive,
-} from "@assistant-ui/react";
-
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+  type Ref,
+} from "react";
+import {
+  ChatMessageList,
+  type ChatMarkdownRenderProps,
+  type ChatMarkdownTheme,
+  type ChatMessageListHandle,
+  type ChatScrollSnapshot,
+} from "@yitom/chat-ui";
+import type { ChatMessage } from "@yitom/chat-core";
 import { cn } from "@dawnsight/ui";
-import { ChatMessage, type ChatBusinessSlots } from "./ChatMessage";
 
-export type { ChatBusinessSlots };
+import { waitingLabel } from "../../activityStatus";
+import {
+  parseAssistantBlocksText,
+  type AssistantAction,
+} from "../../assistantBlocks";
+import { blocksToPlainText } from "../../assistantBlocksText";
+import type { ChatPresentationMode } from "../../presentationPolicy";
+import {
+  turnIdFromMessageId,
+  turnsToChatMessages,
+  type ChatNotice,
+} from "../../toChatMessages";
+import type { ChatTurn } from "../../types";
+import { RichBlockRenderer } from "../RichBlockRenderer";
+import { LoadingStateView, ThoughtTraceView } from "./ToolViews";
 
-export type ChatThreadProps = {
-  /**
-   * Forwarded straight to the `ThreadPrimitive.Viewport` element.
-   * Verified: `ThreadPrimitive.Viewport` is a `ForwardRefExoticComponent`
-   * with `RefAttributes<HTMLDivElement>` (ThreadViewport.d.ts), so the ref
-   * lands on the scroll container. The integrator uses it for mount-follow
-   * and send-time scrolls (instant). Fallback handle, if ever needed:
-   * `root.querySelector('[data-slot="dawnsight-chat-viewport"]')`.
-   */
-  viewportRef?: Ref<HTMLDivElement>;
-  autoScroll?: boolean;
-  onAtBottomChange?: (atBottom: boolean) => void;
-  /** Integrator-owned composer (D's Composer), rendered in the footer. */
-  composer: ReactNode;
-  /** Empty-state slot (no messages). Defaults to a quiet product welcome. */
-  welcome?: ReactNode;
-  /** Optional banner row above the messages (session / profile state). */
-  sessionBanner?: ReactNode;
-  /** Business slots + callbacks, passed through to every message. */
-  components?: ChatBusinessSlots;
-};
+export type { ChatMessageListHandle, ChatScrollSnapshot };
 
 /**
- * Dawnsight chat thread: assistant-ui structure, product visuals.
- *
- * Composes `ThreadPrimitive.Root/Viewport/Messages` + `ViewportFooter`
- * (NOT the stock registry Thread). `Viewport` is the ONLY scroll controller
- * here. Rendered primitives: `ScrollToBottom` (replaces the old 回到最新
- * button — the primitive hides itself at the bottom), message-scoped copy
- * via `BusinessCopyButton`. Deliberately absent: edit / reload /
- * branch-picker / feedback / voice / suggestion primitives, and
- * `MessagePrimitive.Error` (it renders runtime error text, not our business
- * `errorHint` — error turns use the custom block in `ChatMessage`).
+ * Integrator-owned business slots rendered inside `@yitom/chat-ui`'s
+ * `ChatMessageList`. Keep callbacks memoized so completed turns skip
+ * re-renders during active token streaming.
  */
-export function ChatThread({
+export type ChatBusinessSlots = {
+  /** Look up a turn by its stable id (fallback when not in current `turns`). */
+  resolveTurn?: (turnId: string) => ChatTurn | undefined;
+  /** Render markdown via the host's lazy markdown boundary. */
+  renderMarkdown?: (
+    markdown: string,
+    opts?: { streaming?: boolean },
+  ) => ReactNode;
+  /** Business actions from assistant-block cards (seek / save-note / ask). */
+  onAssistantAction?: (action: AssistantAction) => void;
+  /** Annotation proposal UI (app owns workspace + card). */
+  renderAnnotationProposal?: (turn: ChatTurn) => ReactNode;
+  /** Anchor chip for the frozen question anchor of a user turn. */
+  renderAnchorChip?: (anchorMs: number) => ReactNode;
+  /** Custom rich structured answer renderer (e.g. ChapterEvidenceCard). */
+  renderStructuredAnswer?: (turn: ChatTurn, text: string) => ReactNode;
+  /** Extra footer controls for a done turn (e.g. SaveAnswerNote). */
+  renderMessageFooterExtra?: (turn: ChatTurn) => ReactNode;
+  /** Normalize the raw answer before block parsing, display, or copy. */
+  normalizeAnswer?: (turn: ChatTurn) => string;
+};
+
+export type ChatThreadProps = {
+  turns: readonly ChatTurn[];
+  threadId?: string;
+  prompting?: boolean;
+  notices?: readonly ChatNotice[];
+  presentationMode?: ChatPresentationMode;
+  listRef?: Ref<ChatMessageListHandle>;
+  /** Populated with the inner `[data-testid="chat-viewport"]` scroll node. */
+  viewportRef?: MutableRefObject<HTMLDivElement | null>;
+  initialScroll?: ChatScrollSnapshot | null;
+  onScrollSnapshot?: (threadId: string, snapshot: ChatScrollSnapshot) => void;
+  composer?: ReactNode;
+  welcome?: ReactNode;
+  sessionBanner?: ReactNode;
+  components?: ChatBusinessSlots;
+  className?: string;
+  theme?: ChatMarkdownTheme;
+};
+
+function looksLikeStructuredJson(value: string): boolean {
+  const source = value.trimStart();
+  return (
+    source.startsWith("{") ||
+    source.startsWith("[") ||
+    /^```json\s/i.test(source)
+  );
+}
+
+function resolveDocumentTheme(): ChatMarkdownTheme {
+  if (typeof document === "undefined") return "dark";
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function useDocumentTheme(override?: ChatMarkdownTheme): ChatMarkdownTheme {
+  const [docTheme, setDocTheme] = useState<ChatMarkdownTheme>(resolveDocumentTheme);
+  useEffect(() => {
+    if (override) return;
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => setDocTheme(resolveDocumentTheme());
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme", "class"] });
+    return () => observer.disconnect();
+  }, [override]);
+  return override ?? docTheme;
+}
+
+/**
+ * Conversation viewport backed by `@yitom/chat-ui`'s `ChatMessageList` with a
+ * fixed composer dock underneath. All message list chrome, activity grouping,
+ * history paging, stick-to-bottom scrolling, and copy controls live in
+ * `@yitom/chat-ui`.
+ */
+export const ChatThread = memo(function ChatThread({
+  turns,
+  threadId = "default",
+  prompting,
+  notices,
+  presentationMode,
+  listRef,
   viewportRef,
-  autoScroll = true,
-  onAtBottomChange,
+  initialScroll,
+  onScrollSnapshot,
   composer,
   welcome,
   sessionBanner,
   components,
+  className,
+  theme: themeOverride,
 }: ChatThreadProps) {
-  const slots = components ?? {};
-  return (
-    <ThreadPrimitive.Root
-      data-slot="dawnsight-chat-thread"
-      className="flex h-full min-h-0 flex-col"
-    >
-      <ThreadPrimitive.Viewport
-        ref={viewportRef}
-        autoScroll={autoScroll}
-        scrollToBottomOnInitialize={false}
-        scrollToBottomOnThreadSwitch={false}
-        scrollToBottomOnRunStart={false}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          onAtBottomChange?.(element.scrollHeight - element.scrollTop - element.clientHeight <= 16);
-        }}
-        data-slot="dawnsight-chat-viewport"
-        className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-      >
-        <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col">
-          {sessionBanner}
-          <AuiIf condition={(s) => s.thread.messages.length === 0}>
-            {welcome ?? <ChatDefaultWelcome />}
-          </AuiIf>
-          <div
-            data-slot="dawnsight-chat-messages"
-            className="flex flex-col gap-6 py-4 empty:hidden"
-          >
-            <ThreadPrimitive.Messages>
-              {({ message }) => (
-                <ChatMessage message={message} slots={slots} />
-              )}
-            </ThreadPrimitive.Messages>
-          </div>
-          <ThreadPrimitive.ViewportFooter
-            className={cn(
-              "sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-2 pb-4",
-            )}
-          >
-            <ThreadPrimitive.ScrollToBottom
-              aria-label="回到最新"
-              title="回到最新"
-              className="absolute -top-12 z-10 inline-flex size-8 items-center justify-center self-center rounded-full border border-border bg-background text-muted-foreground shadow-md transition-colors hover:border-ai/40 hover:text-foreground disabled:invisible [&_svg]:size-4"
-            >
-              <ArrowDown />
-            </ThreadPrimitive.ScrollToBottom>
-            {composer}
-          </ThreadPrimitive.ViewportFooter>
-        </div>
-      </ThreadPrimitive.Viewport>
-    </ThreadPrimitive.Root>
-  );
-}
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const theme = useDocumentTheme(themeOverride);
+  const isPrompting = prompting ?? turns.some((turn) => turn.status === "streaming");
 
-function ChatDefaultWelcome() {
-  return (
-    <ChatEmptyState
-      className="my-auto"
-      title="开始新的观影对话"
-      description="在下方输入问题，AI 会结合当前视频回答"
-    />
+  const messages = useMemo(
+    () => turnsToChatMessages(turns, { notices, presentationMode }),
+    [turns, notices, presentationMode],
   );
-}
+
+  const turnById = useMemo(
+    () => new Map(turns.map((turn) => [turn.id, turn])),
+    [turns],
+  );
+
+  const resolveTurn = components?.resolveTurn;
+  const hostMarkdown = components?.renderMarkdown;
+  const normalizeAnswer = components?.normalizeAnswer;
+  const renderStructuredAnswer = components?.renderStructuredAnswer;
+  const onAssistantAction = components?.onAssistantAction;
+  const renderAnchorChip = components?.renderAnchorChip;
+  const renderAnnotationProposal = components?.renderAnnotationProposal;
+  const renderMessageFooterExtra = components?.renderMessageFooterExtra;
+
+  const findTurnByMessageId = useCallback(
+    (messageId: string): ChatTurn | undefined => {
+      const turnId = turnIdFromMessageId(messageId);
+      if (!turnId) return undefined;
+      return turnById.get(turnId) ?? resolveTurn?.(turnId);
+    },
+    [turnById, resolveTurn],
+  );
+
+  // Keep external `viewportRef` synced to `@yitom/chat-ui`'s internal
+  // `[data-testid="chat-viewport"]` element so history scroll-to-top works.
+  useLayoutEffect(() => {
+    if (!viewportRef) return;
+    const viewport =
+      rootRef.current?.querySelector<HTMLDivElement>('[data-testid="chat-viewport"]') ??
+      null;
+    viewportRef.current = viewport;
+    return () => {
+      viewportRef.current = null;
+    };
+  }, [viewportRef, threadId, messages.length]);
+
+  const renderMarkdown = useMemo(() => {
+    if (!hostMarkdown) return undefined;
+    return (props: ChatMarkdownRenderProps) =>
+      hostMarkdown(props.text, { streaming: props.streaming });
+  }, [hostMarkdown]);
+
+  const renderAssistantBody = useCallback(
+    (message: ChatMessage): ReactNode | undefined => {
+      const turn = findTurnByMessageId(message.id);
+      if (!turn) return undefined;
+
+      const isRunning = turn.status === "streaming";
+      const isError = turn.status === "error";
+      const sourceText = normalizeAnswer ? normalizeAnswer(turn) : message.text;
+
+      if (isError) {
+        return (
+          <div className="space-y-1">
+            <div className="w-full min-w-0 whitespace-pre-wrap break-words rounded-lg bg-destructive/10 px-3 py-2 text-[length:var(--text-chat-body)] leading-[var(--text-chat-body--line-height)] text-destructive">
+              {sourceText}
+            </div>
+            {turn.errorHint ? (
+              <p className="text-[length:var(--text-chat-meta)] leading-[var(--text-chat-meta--line-height)] text-muted-foreground">
+                {turn.errorHint}
+              </p>
+            ) : null}
+          </div>
+        );
+      }
+
+      if (!isRunning && turn.status === "done" && renderStructuredAnswer) {
+        const structuredNode = renderStructuredAnswer(turn, sourceText);
+        if (structuredNode) return structuredNode;
+      }
+
+      const structured = sourceText
+        ? parseAssistantBlocksText(sourceText, { streaming: isRunning })
+        : null;
+      const richBlocks = structured?.blocks ?? [];
+      if (richBlocks.length > 0) {
+        return (
+          <RichBlockRenderer
+            blocks={richBlocks}
+            onAction={onAssistantAction}
+            renderMarkdown={(markdown, opts) =>
+              hostMarkdown ? (
+                hostMarkdown(markdown, {
+                  streaming: opts?.streaming ?? isRunning,
+                })
+              ) : (
+                <span className="whitespace-pre-wrap break-words">{markdown}</span>
+              )
+            }
+          />
+        );
+      }
+
+      if (looksLikeStructuredJson(sourceText)) {
+        return (
+          <p className="text-[length:var(--text-chat-body)] text-muted-foreground">
+            正在整理结构化结果…
+          </p>
+        );
+      }
+
+      if (!sourceText.trim()) {
+        return isRunning ? (
+          <LoadingStateView label={waitingLabel(turn.activities)} />
+        ) : (
+          <></>
+        );
+      }
+
+      if (sourceText !== message.text) {
+        return hostMarkdown ? (
+          hostMarkdown(sourceText, { streaming: isRunning })
+        ) : (
+          <span className="whitespace-pre-wrap break-words">{sourceText}</span>
+        );
+      }
+
+      return undefined;
+    },
+    [
+      findTurnByMessageId,
+      normalizeAnswer,
+      renderStructuredAnswer,
+      onAssistantAction,
+      hostMarkdown,
+    ],
+  );
+
+  const getCopyText = useCallback(
+    (message: ChatMessage): string => {
+      const turn = findTurnByMessageId(message.id);
+      if (!turn) return message.text;
+      if (turn.status === "error" || turn.status === "streaming") return "";
+      const sourceText = normalizeAnswer ? normalizeAnswer(turn) : message.text;
+      if (!sourceText.trim()) return "";
+      const structured = parseAssistantBlocksText(sourceText, { streaming: false });
+      const richBlocks = structured?.blocks ?? [];
+      return richBlocks.length ? blocksToPlainText(richBlocks) : sourceText;
+    },
+    [findTurnByMessageId, normalizeAnswer],
+  );
+
+  const renderMessageExtras = useCallback(
+    (message: ChatMessage): ReactNode => {
+      const turn = findTurnByMessageId(message.id);
+      if (!turn) return null;
+      if (message.role === "user") {
+        return turn.anchorMs != null ? (renderAnchorChip?.(turn.anchorMs) ?? null) : null;
+      }
+      if (message.role === "agent") {
+        if (turn.annotationProposalSaved) {
+          return (
+            <div className="mt-2 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-[length:var(--text-chat-meta)] leading-[var(--text-chat-meta--line-height)] text-success-foreground">
+              批注已写入笔记库
+            </div>
+          );
+        }
+        if (turn.annotationProposal && renderAnnotationProposal) {
+          return renderAnnotationProposal(turn);
+        }
+      }
+      return null;
+    },
+    [findTurnByMessageId, renderAnchorChip, renderAnnotationProposal],
+  );
+
+  const renderMessageFooter = useCallback(
+    (message: ChatMessage): ReactNode => {
+      if (message.role !== "agent" || !renderMessageFooterExtra) return null;
+      const turn = findTurnByMessageId(message.id);
+      if (!turn || turn.status !== "done" || !turn.answer.trim()) return null;
+      return renderMessageFooterExtra(turn);
+    },
+    [findTurnByMessageId, renderMessageFooterExtra],
+  );
+
+  const renderPlanCard = useCallback(
+    (message: ChatMessage): ReactNode => (
+      <ThoughtTraceView
+        title={message.toolTitle ?? "处理计划"}
+        text={message.text}
+        live={Boolean(message.streaming)}
+      />
+    ),
+    [],
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      data-slot="dawnsight-chat-thread"
+      className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", className)}
+    >
+      {sessionBanner ? <div className="shrink-0">{sessionBanner}</div> : null}
+
+      <ChatMessageList
+        ref={listRef}
+        messages={messages}
+        threadId={threadId}
+        prompting={isPrompting}
+        theme={theme}
+        initialScroll={initialScroll}
+        onScrollSnapshot={onScrollSnapshot}
+        emptyState={welcome}
+        renderMarkdown={renderMarkdown}
+        renderAssistantBody={renderAssistantBody}
+        getCopyText={getCopyText}
+        renderMessageExtras={renderMessageExtras}
+        renderMessageFooter={renderMessageFooter}
+        renderPlanCard={renderPlanCard}
+      />
+
+      {composer ? (
+        <div
+          data-slot="dawnsight-chat-composer"
+          className="shrink-0 px-3 pb-3 pt-1"
+        >
+          <div className="mx-auto w-full max-w-[52rem]">{composer}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+});

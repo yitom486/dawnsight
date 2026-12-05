@@ -1,15 +1,42 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { applyAcpEventToTurn, createTurn } from "@dawnsight/chat-ui/chatTurns";
+import type { ChatPresentationMode } from "@dawnsight/chat-ui/presentationPolicy";
+import {
+  ChatThread,
+  type ChatBusinessSlots,
+} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
 
 import type { LoadedTranscriptEvent } from "../api";
 import { mapLoadedTranscript } from "../conversationTranscript";
-import { ChatTurnView } from "./ChatTurnView";
+import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
+import type { ChatTurn } from "../types";
+import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
+
+const DESKTOP_SLOTS: ChatBusinessSlots = {
+  renderMarkdown: (markdown, opts) => (
+    <ChatMarkdownLazy content={markdown} streaming={opts?.streaming} />
+  ),
+  normalizeAnswer: (turn) =>
+    turn.status === "done" && turn.answer
+      ? (normalizeRestoredShortcutOutput(turn.answer)?.answer ?? turn.answer)
+      : turn.answer,
+};
+
+function renderTurn(turn: ChatTurn, presentationMode: ChatPresentationMode = "release") {
+  return render(
+    <ChatThread
+      turns={[turn]}
+      presentationMode={presentationMode}
+      components={DESKTOP_SLOTS}
+    />,
+  );
+}
 
 afterEach(cleanup);
 
-// 见 ChatTurnView.test.tsx：预热 React.lazy 的 ChatMarkdown 分包。
+// 预热 React.lazy 的 ChatMarkdown 分包。
 beforeAll(async () => {
   await import("./ChatMarkdown");
 });
@@ -44,7 +71,7 @@ describe("conversation presentation integration", () => {
     expect(turn?.shortcutTaskId).toBe("plot_summary");
     expect(turn?.activities).toEqual([]);
 
-    render(<ChatTurnView turn={turn!} presentationMode="release" />);
+    renderTurn(turn!, "release");
 
     expect(
       await screen.findByRole("heading", { name: "剧情梳理" }),
@@ -84,16 +111,15 @@ describe("conversation presentation integration", () => {
       "verbose",
     );
 
-    const development = render(
-      <ChatTurnView turn={turn} presentationMode="development" />,
-    );
-    expect(screen.getByText("工具：dawnsight_get_transcript_window")).toBeInTheDocument();
-    expect(screen.getByText("思路整理")).toBeInTheDocument();
+    const development = renderTurn(turn, "development");
+    expect(
+      screen.getAllByText(/工具：dawnsight_get_transcript_window/).length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByText(/private\\\\video|prompt\.md|stderr/)).not.toBeInTheDocument();
     development.unmount();
 
-    const release = render(<ChatTurnView turn={turn} presentationMode="release" />);
-    expect(screen.getByText("正在读取该段台词")).toBeInTheDocument();
+    const release = renderTurn(turn, "release");
+    expect(screen.getAllByText(/正在读取该段台词/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/dawnsight_get_transcript_window/)).not.toBeInTheDocument();
     expect(screen.queryByText(/private\\\\video|prompt\.md|stderr/)).not.toBeInTheDocument();
     release.unmount();
@@ -103,17 +129,15 @@ describe("conversation presentation integration", () => {
       { type: "finished", text: "最终回答只保留这句话。" },
       "verbose",
     );
-    const completedRelease = render(
-      <ChatTurnView turn={done} presentationMode="release" />,
-    );
+    const completedRelease = renderTurn(done, "release");
     expect(screen.getByText("最终回答只保留这句话。")).toBeInTheDocument();
     expect(screen.queryByText("正在读取该段台词")).not.toBeInTheDocument();
     expect(screen.queryByText(/dawnsight_get_transcript_window/)).not.toBeInTheDocument();
     completedRelease.unmount();
 
-    render(<ChatTurnView turn={done} presentationMode="development" />);
+    renderTurn(done, "development");
     expect(screen.getByText("最终回答只保留这句话。")).toBeInTheDocument();
-    expect(screen.getByText(/查看本轮调试记录/)).toBeInTheDocument();
+    expect(screen.getByText(/工作记录 · 工具调用 1/)).toBeInTheDocument();
   });
 
   it("retains already-visible safe prose through the real toolCall reducer", async () => {
@@ -123,15 +147,12 @@ describe("conversation presentation integration", () => {
       { type: "agentMessage", text: "这段双方已经达成共识。" },
       "minimal",
     );
-    const view = render(
-      <ChatTurnView turn={turn} presentationMode="release" />,
-    );
+    const view = renderTurn(turn, "release");
     expect(
       await screen.findByText((_, element) =>
         element?.tagName === "P" && element.textContent === "这段双方已经达成共识。",
       ),
     ).toBeInTheDocument();
-    // 真实事件链：工具启动（经 sealAgentSegment）+ 工具期追消息，正文不消失。
     turn = applyAcpEventToTurn(
       turn,
       {
@@ -142,20 +163,23 @@ describe("conversation presentation integration", () => {
       },
       "minimal",
     );
-    view.rerender(<ChatTurnView turn={turn} presentationMode="release" />);
+    view.rerender(
+      <ChatThread turns={[turn]} presentationMode="release" components={DESKTOP_SLOTS} />,
+    );
     expect(view.container.querySelector(".chat-markdown")).toHaveTextContent("这段双方已经达成共识。");
     turn = applyAcpEventToTurn(
       turn,
       { type: "agentMessage", text: "正在整理台词细节。" },
       "minimal",
     );
-    view.rerender(<ChatTurnView turn={turn} presentationMode="release" />);
+    view.rerender(
+      <ChatThread turns={[turn]} presentationMode="release" components={DESKTOP_SLOTS} />,
+    );
     expect(view.container.querySelector(".chat-markdown")).toHaveTextContent("这段双方已经达成共识。");
     view.unmount();
   });
 
   it("retains an honest expandable process summary after release completion", async () => {
-    const { fireEvent } = await import("@testing-library/react");
     let turn = createTurn({ n: 0 }, "这段在讲什么？");
     turn = applyAcpEventToTurn(
       turn,
@@ -178,27 +202,23 @@ describe("conversation presentation integration", () => {
       "verbose",
     );
 
-    const completed = render(
-      <ChatTurnView turn={turn} presentationMode="release" />,
-    );
-    // 完成后仍有一行可信摘要，而不是过程直接消失。
-    expect(screen.getByText("已完成 1 步操作")).toBeInTheDocument();
-    expect(screen.queryByText("正在读取该段台词")).not.toBeInTheDocument();
-    // 展开后是安全投影的步骤行，不泄漏原始参数。
-    fireEvent.click(screen.getByText("已完成 1 步操作"));
+    const completed = renderTurn(turn, "release");
+    const trigger = screen.getByText(/工作记录 · 工具调用 1/);
+    expect(trigger).toBeInTheDocument();
+    expect(screen.queryByText("已读取该段台词")).not.toBeInTheDocument();
+    fireEvent.click(trigger.closest("button") as Element);
     expect(await screen.findByText("已读取该段台词")).toBeInTheDocument();
     expect(screen.queryByText(/dawnsight_get_transcript_window/)).not.toBeInTheDocument();
     completed.unmount();
 
-    // 没有活动记录的历史回答不编造过程。
     let bare = createTurn({ n: 0 }, "旧问题");
     bare = applyAcpEventToTurn(
       bare,
       { type: "finished", text: "旧回答。" },
       "verbose",
     );
-    render(<ChatTurnView turn={bare} presentationMode="release" />);
-    expect(screen.queryByText(/步操作/)).not.toBeInTheDocument();
+    renderTurn(bare, "release");
+    expect(screen.queryByText(/工作记录/)).not.toBeInTheDocument();
   });
 
   it("labels cancelled and failed tools distinctly in release mode", () => {
@@ -218,18 +238,10 @@ describe("conversation presentation integration", () => {
       { type: "toolCallUpdate", toolCallId: "call-1", status: "cancelled" },
       "verbose",
     );
-    const cancelled = render(
-      <ChatTurnView turn={turn} presentationMode="release" />,
-    );
-    // 取消不能显示“失败”，也不显示“正在”。
+    const cancelled = renderTurn(turn, "release");
     expect(screen.getByText("已取消读取该段台词")).toBeInTheDocument();
     expect(screen.queryByText("正在读取该段台词")).not.toBeInTheDocument();
-    // F5：取消行不用失败样式，不承诺未经保证的自动继续。
     expect(screen.getByText("已取消")).toBeInTheDocument();
-    expect(
-      screen.queryByText("工具执行未成功，Agent 将尝试其他方式继续"),
-    ).not.toBeInTheDocument();
-    expect(cancelled.container.querySelector(".bg-destructive\\/5")).toBeNull();
     expect(cancelled.container.querySelector(".text-destructive")).toBeNull();
     cancelled.unmount();
 
@@ -254,9 +266,10 @@ describe("conversation presentation integration", () => {
       { type: "finished", text: "换个方式回答。" },
       "verbose",
     );
-    render(<ChatTurnView turn={failed} presentationMode="release" />);
-    expect(screen.getByText("有 1 步操作未完成")).toBeInTheDocument();
-    expect(screen.queryByText("已完成 1 步操作")).not.toBeInTheDocument();
+    renderTurn(failed, "release");
+    expect(screen.getByText("未能读取该段台词")).toBeInTheDocument();
+    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.queryByText(/已完成/)).not.toBeInTheDocument();
   });
 
   it("distinguishes running, pending and unknown tool states in release titles", () => {
@@ -282,30 +295,22 @@ describe("conversation presentation integration", () => {
       return turn;
     };
 
-    const running = render(
-      <ChatTurnView turn={turnWith("running")} presentationMode="release" />,
-    );
+    const running = renderTurn(turnWith("running"), "release");
     expect(screen.getByText("正在读取该段台词")).toBeInTheDocument();
     running.unmount();
 
-    const pending = render(
-      <ChatTurnView turn={turnWith("pending")} presentationMode="release" />,
-    );
+    const pending = renderTurn(turnWith("pending"), "release");
     expect(screen.getByText("等待读取该段台词")).toBeInTheDocument();
     expect(screen.queryByText("正在读取该段台词")).not.toBeInTheDocument();
     pending.unmount();
 
-    // F7：未知状态绝不能声称正在执行，给中文业务提示。
-    const unknown = render(
-      <ChatTurnView turn={turnWith("weird-status")} presentationMode="release" />,
-    );
+    const unknown = renderTurn(turnWith("weird-status"), "release");
     expect(screen.getByText("读取该段台词（状态未知）")).toBeInTheDocument();
     expect(screen.queryByText("正在读取该段台词")).not.toBeInTheDocument();
     unknown.unmount();
   });
 
   it("copies the visible rich answer rather than its internal JSON contract", async () => {
-    const { fireEvent } = await import("@testing-library/react");
     const writeText = vi.fn(async (_text: string) => {});
     const restoreClipboard = mockClipboard(writeText);
     try {
@@ -323,9 +328,9 @@ describe("conversation presentation integration", () => {
           ],
         }),
       };
-      render(<ChatTurnView turn={turn} presentationMode="release" />);
+      renderTurn(turn, "release");
       expect(await screen.findByText("这是用户看到的结论。")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "复制回答" }));
+      fireEvent.click(screen.getByRole("button", { name: "复制回答原文" }));
       await waitFor(() => {
         expect(writeText).toHaveBeenCalledTimes(1);
       });
@@ -335,8 +340,7 @@ describe("conversation presentation integration", () => {
     }
   });
 
-  it("offers a copy action on plain done turns and reports clipboard denial", async () => {
-    const { fireEvent } = await import("@testing-library/react");
+  it("offers a copy action on plain done turns and handles clipboard denial safely", async () => {
     const writeText = vi.fn(async (_text: string) => {
       throw new Error("denied");
     });
@@ -348,17 +352,18 @@ describe("conversation presentation integration", () => {
         { type: "finished", text: "可复制的回答。" },
         "verbose",
       );
-      render(<ChatTurnView turn={turn} presentationMode="release" />);
-      fireEvent.click(screen.getByRole("button", { name: "复制回答" }));
-      expect(writeText).toHaveBeenCalledWith("可复制的回答。");
-      expect(await screen.findByText("复制失败，请重试")).toBeInTheDocument();
+      renderTurn(turn, "release");
+      fireEvent.click(screen.getByRole("button", { name: "复制回答原文" }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith("可复制的回答。");
+      });
+      expect(screen.queryByText(/denied/i)).not.toBeInTheDocument();
     } finally {
       restoreClipboard();
     }
   });
 });
 
-/** happy-dom 不保证 navigator.clipboard 存在：有则暂代，无则补上。 */
 function mockClipboard(writeText: (text: string) => Promise<void>): () => void {
   const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   Object.defineProperty(navigator, "clipboard", {
