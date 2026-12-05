@@ -15,14 +15,15 @@ alwaysApply: false
 - 禁止 `<video>`、canvas 逐帧拷贝。画面区域只是 native surface 的占位，React 只做控件：Open / Play / Pause / Seek / Volume / Rate / time / duration。
 - 错误按 `{ code, message, details? }` 展示，不要把原始 FFI 字符串丢给用户。
 
-## 目录（Phase 1）
+## 目录（Monorepo）
 
 ```
-src/App.tsx                 # 组装，不写业务细节
-src/layouts/                # 桌面壳（标题栏等）
-src/features/player/        # 播放器特性：types / api / store / hooks / components
-packages/ui/src/            # shared shadcn/Base UI primitives
-src/lib/                    # 纯工具
+apps/desktop/src/App.tsx          # 组装，不写业务细节
+apps/desktop/src/layouts/         # 桌面壳（标题栏等）
+apps/desktop/src/features/player/ # 播放器特性：types / api / store / hooks / components
+packages/ui/src/                  # shared shadcn/Base UI primitives（只读上游拷贝）
+packages/chat-ui/src/             # 共享 AI 会话 / 富组件 UI
+apps/desktop/src/lib/             # 纯工具
 ```
 
-新增播放相关逻辑放进 `features/player/`，不要继续堆进 `App.tsx`。
+新增播放相关逻辑放进 `apps/desktop/src/features/player/`，不要继续堆进 `App.tsx`。UI 原语、主题色与 AI 富组件规范见 `.agents/skills/dawnsight-ui-ai-conventions/SKILL.md`。
