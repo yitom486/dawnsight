@@ -13,7 +13,7 @@ import type { AssistantAction } from "@dawnsight/chat-ui/assistantBlocks";
 import {
   ChatThread,
   type ChatBusinessSlots,
-} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
+} from "@dawnsight/chat-ui/components/chat/ChatThread";
 
 import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
 import type { ChatTurn } from "../types";

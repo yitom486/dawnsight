@@ -33,7 +33,7 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.7.2",
     "@tauri-apps/plugin-opener": "^2",
-    "@yitom/chat-ui": "0.2.2",
+    "@yitom/chat-ui": "0.2.3",
     "katex": "^0.16.27",
     "lucide-react": "^1.37.0",
     "react": "^19.1.0",

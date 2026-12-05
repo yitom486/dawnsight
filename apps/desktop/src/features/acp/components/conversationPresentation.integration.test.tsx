@@ -6,7 +6,7 @@ import type { ChatPresentationMode } from "@dawnsight/chat-ui/presentationPolicy
 import {
   ChatThread,
   type ChatBusinessSlots,
-} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
+} from "@dawnsight/chat-ui/components/chat/ChatThread";
 
 import type { LoadedTranscriptEvent } from "../api";
 import { mapLoadedTranscript } from "../conversationTranscript";

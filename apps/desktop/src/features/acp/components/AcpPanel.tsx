@@ -124,9 +124,9 @@ import {
   type ChatBusinessSlots,
   type ChatMessageListHandle,
   type ChatScrollSnapshot,
-} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
-import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat-ui/components/assistant-ui/Composer";
-import { ContextView } from "@dawnsight/chat-ui/components/assistant-ui/ToolViews";
+} from "@dawnsight/chat-ui/components/chat/ChatThread";
+import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat-ui/components/chat/Composer";
+import { ContextView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 import { ChatEmptyState } from "@yitom/chat-ui";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
 import { SaveAnswerNote } from "./SaveAnswerNote";
@@ -231,7 +231,7 @@ export function AcpPanel() {
 
   const idSeq = useState(() => ({ n: 0 }))[0];
   const listKey = useId();
-  // 唯一的滚动跟随机制：assistant-ui Thread viewport（ChatThread 内）。
+  // 唯一的滚动跟随机制：@yitom/chat-ui ChatMessageList viewport（ChatThread 内）。
   // 底部时新内容自动跟随，上滚即停留；无第二套滚动驱动。历史装载等
   // scope 替换由各入口显式 scrollTo 定位（历史读头、发送滚底）。
   const viewportRef = useRef<HTMLDivElement | null>(null);

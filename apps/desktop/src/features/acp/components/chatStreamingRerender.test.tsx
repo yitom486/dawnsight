@@ -6,7 +6,7 @@ import type { ChatTurn } from "../types";
 import {
   ChatThread,
   type ChatBusinessSlots,
-} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
+} from "@dawnsight/chat-ui/components/chat/ChatThread";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(() => Promise.resolve(null)),

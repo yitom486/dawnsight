@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   ChatThread,
   type ChatBusinessSlots,
-} from "@dawnsight/chat-ui/components/assistant-ui/ChatThread";
+} from "@dawnsight/chat-ui/components/chat/ChatThread";
 import type { ChatTurn } from "../types";
 
 function makeTurn(

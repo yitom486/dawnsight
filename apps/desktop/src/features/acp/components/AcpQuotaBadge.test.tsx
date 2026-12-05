@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("AcpQuotaBadge", () => {
-  it("does not probe until chat is idle, then shows the lowest remaining window", async () => {
+  it("does not probe until chat is idle, then renders ChatQuotaBadge details on hover and refreshes on click", async () => {
     mocks.invoke.mockResolvedValue({
       status: "warning",
       windows: [
@@ -35,15 +35,28 @@ describe("AcpQuotaBadge", () => {
     });
     const { rerender } = renderBadge(true);
     expect(mocks.invoke).not.toHaveBeenCalled();
+
     rerender(false);
-    const badge = await screen.findByRole("button", { name: "Agent 使用额度：10%" });
+    const badge = await screen.findByTestId("chat-quota-badge");
+    expect(badge).toHaveTextContent("周 10%");
+    expect(badge).toHaveAttribute("aria-label", "配额告警");
     expect(mocks.invoke).toHaveBeenCalledWith("acp_session_quota", {
-      profileId: "codex-native", sessionId: "thread-1",
+      profileId: "codex-native",
+      sessionId: "thread-1",
     });
-    await userEvent.setup().click(badge);
-    expect(await screen.findByText("Gemini Models · 周限额")).toBeInTheDocument();
-    expect(screen.getByText("18:05 重置")).toBeInTheDocument();
-    expect(screen.getByText("5 小时")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.hover(badge);
+    expect(await screen.findByTestId("chat-quota-popover")).toBeInTheDocument();
+    expect(screen.getByText("5 小时额度")).toBeInTheDocument();
+    expect(screen.getByText("周限额")).toBeInTheDocument();
+    expect(screen.getByText("剩余 10%")).toBeInTheDocument();
+    expect(screen.getByText("重置时间：18:05")).toBeInTheDocument();
+
+    await user.click(badge);
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("stays quiet when the SDK has no quota information or the provider errors", async () => {
@@ -52,7 +65,7 @@ describe("AcpQuotaBadge", () => {
       else mocks.invoke.mockResolvedValueOnce(outcome);
       renderBadge(false);
       await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
-      expect(screen.queryByRole("button", { name: /Agent 使用额度/ })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-quota-badge")).not.toBeInTheDocument();
       expect(screen.queryByText("provider details")).not.toBeInTheDocument();
       cleanup();
       mocks.invoke.mockClear();
