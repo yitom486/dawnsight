@@ -1,0 +1,200 @@
+/// The latest migration included in this crate.
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+
+pub(super) const MIGRATION_1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS series (
+    id INTEGER PRIMARY KEY,
+    stable_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS episodes (
+    id INTEGER PRIMARY KEY,
+    series_id INTEGER NOT NULL,
+    stable_id TEXT NOT NULL,
+    season_number INTEGER,
+    episode_number INTEGER,
+    title TEXT,
+    duration_ms INTEGER,
+    source TEXT NOT NULL,
+    watch_position_ms INTEGER NOT NULL DEFAULT 0 CHECK (watch_position_ms >= 0),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE,
+    UNIQUE (series_id, stable_id)
+);
+
+CREATE TABLE IF NOT EXISTS episode_chapters (
+    id INTEGER PRIMARY KEY,
+    episode_id INTEGER NOT NULL,
+    stable_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    start_ms INTEGER NOT NULL CHECK (start_ms >= 0),
+    end_ms INTEGER NOT NULL CHECK (end_ms > start_ms),
+    spoiler_level TEXT NOT NULL,
+    title TEXT,
+    mainline TEXT,
+    status TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (episode_id) REFERENCES episodes(id) ON DELETE CASCADE,
+    UNIQUE (episode_id, stable_id)
+);
+
+CREATE TABLE IF NOT EXISTS chapter_assets (
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL,
+    asset_type TEXT NOT NULL,
+    path TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    captured_at_ms INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    source TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (chapter_id) REFERENCES episode_chapters(id) ON DELETE CASCADE,
+    UNIQUE (chapter_id, content_hash)
+);
+
+CREATE TABLE IF NOT EXISTS chapter_revisions (
+    id INTEGER PRIMARY KEY,
+    chapter_id INTEGER NOT NULL,
+    revision_number INTEGER NOT NULL CHECK (revision_number > 0),
+    revision_type TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    validation_report TEXT,
+    status TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (chapter_id) REFERENCES episode_chapters(id) ON DELETE CASCADE,
+    UNIQUE (chapter_id, revision_number)
+);
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id INTEGER PRIMARY KEY,
+    task_key TEXT NOT NULL UNIQUE,
+    task_type TEXT NOT NULL,
+    episode_id INTEGER,
+    chapter_id INTEGER,
+    status TEXT NOT NULL,
+    session_id TEXT,
+    prompt_version TEXT NOT NULL,
+    output_contract_version TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
+    validation_report TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (episode_id) REFERENCES episodes(id) ON DELETE CASCADE,
+    FOREIGN KEY (chapter_id) REFERENCES episode_chapters(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS agent_attempts (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL,
+    attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+    attempt_kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    validation_report TEXT,
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES agent_tasks(id) ON DELETE CASCADE,
+    UNIQUE (task_id, attempt_number)
+);
+
+CREATE TABLE IF NOT EXISTS question_candidates (
+    id INTEGER PRIMARY KEY,
+    episode_id INTEGER,
+    chapter_id INTEGER,
+    task_id INTEGER,
+    question TEXT NOT NULL,
+    source TEXT NOT NULL,
+    spoiler_level TEXT NOT NULL,
+    batch_key TEXT,
+    dedupe_fingerprint TEXT NOT NULL UNIQUE,
+    is_user_defined INTEGER NOT NULL DEFAULT 0 CHECK (is_user_defined IN (0, 1)),
+    selected_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (episode_id) REFERENCES episodes(id) ON DELETE CASCADE,
+    FOREIGN KEY (chapter_id) REFERENCES episode_chapters(id) ON DELETE CASCADE,
+    FOREIGN KEY (task_id) REFERENCES agent_tasks(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS watch_feed_items (
+    id INTEGER PRIMARY KEY,
+    episode_id INTEGER,
+    chapter_id INTEGER,
+    revision_id INTEGER,
+    task_id INTEGER,
+    item_type TEXT NOT NULL,
+    source TEXT NOT NULL,
+    content TEXT NOT NULL,
+    spoiler_level TEXT NOT NULL,
+    content_version TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    published_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (episode_id) REFERENCES episodes(id) ON DELETE CASCADE,
+    FOREIGN KEY (chapter_id) REFERENCES episode_chapters(id) ON DELETE CASCADE,
+    FOREIGN KEY (revision_id) REFERENCES chapter_revisions(id) ON DELETE SET NULL,
+    FOREIGN KEY (task_id) REFERENCES agent_tasks(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_episodes_series ON episodes(series_id);
+CREATE INDEX IF NOT EXISTS idx_chapters_episode_time ON episode_chapters(episode_id, start_ms, end_ms);
+CREATE INDEX IF NOT EXISTS idx_assets_chapter ON chapter_assets(chapter_id);
+CREATE INDEX IF NOT EXISTS idx_revisions_chapter ON chapter_revisions(chapter_id, revision_number);
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_status ON agent_tasks(status, updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_agent_attempts_task ON agent_attempts(task_id, attempt_number);
+CREATE INDEX IF NOT EXISTS idx_questions_chapter ON question_candidates(chapter_id, created_at_ms);
+CREATE INDEX IF NOT EXISTS idx_feed_episode_published ON watch_feed_items(episode_id, published_at_ms);
+"#;
+
+pub(super) const MIGRATION_3_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_task_chapters (
+    task_id INTEGER NOT NULL,
+    chapter_id INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (task_id, chapter_id),
+    FOREIGN KEY (task_id) REFERENCES agent_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (chapter_id) REFERENCES episode_chapters(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_task_chapters_chapter
+    ON agent_task_chapters(chapter_id, task_id);
+"#;
+
+pub(super) const MIGRATION_4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS chat_snapshots (
+    profile_id TEXT NOT NULL,
+    session_id TEXT NOT NULL DEFAULT '',
+    cwd TEXT,
+    draft TEXT NOT NULL DEFAULT '',
+    turns_json TEXT NOT NULL DEFAULT '[]',
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_snapshots_profile_updated
+    ON chat_snapshots(profile_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS acp_session_hints (
+    profile_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    cwd TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL
+);
+"#;
