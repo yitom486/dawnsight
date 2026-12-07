@@ -88,9 +88,9 @@
   "dependencies": {
     "@dawnsight/contracts": "workspace:*",
     "@dawnsight/ui": "workspace:*",
-    "@yitom/chat-core": "0.3.2",
-    "@yitom/chat-session": "0.3.2",
-    "@yitom/chat-ui": "0.3.2",
+    "@yitom/chat-core": "0.3.3",
+    "@yitom/chat-session": "0.3.3",
+    "@yitom/chat-ui": "0.3.3",
     "lucide-react": "^1.37.0"
   },
   "peerDependencies": {

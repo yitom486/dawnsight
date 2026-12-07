@@ -12,12 +12,14 @@ import {
 } from "react";
 import {
   ChatMessageList,
+  InlineGenUiCard,
   type ChatMarkdownRenderProps,
   type ChatMarkdownTheme,
   type ChatMessageListHandle,
   type ChatScrollSnapshot,
+  type InlineGenUiRenderProps,
 } from "@yitom/chat-ui";
-import type { ChatMessage } from "@yitom/chat-core";
+import { stripInlineGenUiForCopy, type ChatMessage } from "@yitom/chat-core";
 import { cn } from "@dawnsight/ui";
 
 import { waitingLabel } from "../../activityStatus";
@@ -33,6 +35,11 @@ import {
   type ChatNotice,
 } from "../../toChatMessages";
 import type { ChatTurn } from "../../types";
+import {
+  DAWNSIGHT_GEN_UI_CATALOG,
+  DawnsightGenUiProvider,
+  parseTimestampMs,
+} from "../genUiCatalog";
 import { RichBlockRenderer } from "../RichBlockRenderer";
 import { LoadingStateView, ThoughtTraceView } from "./ToolViews";
 
@@ -303,9 +310,87 @@ export const ChatThread = memo(function ChatThread({
       if (!sourceText.trim()) return "";
       const structured = parseAssistantBlocksText(sourceText, { streaming: false });
       const richBlocks = structured?.blocks ?? [];
-      return richBlocks.length ? blocksToPlainText(richBlocks) : sourceText;
+      return richBlocks.length
+        ? blocksToPlainText(richBlocks)
+        : stripInlineGenUiForCopy(sourceText);
     },
     [findTurnByMessageId, normalizeAnswer],
+  );
+
+  const handleInlineGenUiAction = useCallback(
+    (action: string, payload?: Record<string, unknown>) => {
+      if (!onAssistantAction) return;
+      if (action === "seek") {
+        const startMs = parseTimestampMs(
+          payload?.startMs ?? payload?.positionMs ?? payload?.time,
+          payload?.startSec,
+        );
+        if (startMs !== null) {
+          const endMs = parseTimestampMs(payload?.endMs, payload?.endSec);
+          onAssistantAction({
+            type: "seek",
+            anchor: {
+              startMs,
+              ...(endMs !== null && endMs > startMs ? { endMs } : {}),
+            },
+          });
+        }
+        return;
+      }
+      if (action === "save-note") {
+        const content =
+          typeof payload?.content === "string" ? payload.content.trim() : "";
+        const startMs = parseTimestampMs(
+          payload?.startMs ?? payload?.positionMs ?? payload?.time,
+          payload?.startSec,
+        );
+        if (content && startMs !== null) {
+          onAssistantAction({
+            type: "save-note",
+            anchor: { startMs },
+            content,
+          });
+        }
+        return;
+      }
+      if (action === "ask") {
+        const prompt =
+          typeof payload?.prompt === "string" ? payload.prompt.trim() : "";
+        if (prompt) {
+          const startMs = parseTimestampMs(
+            payload?.startMs ?? payload?.positionMs ?? payload?.time,
+            payload?.startSec,
+          );
+          onAssistantAction({
+            type: "ask",
+            ...(startMs !== null ? { anchor: { startMs } } : {}),
+            prompt,
+          });
+        }
+      }
+    },
+    [onAssistantAction],
+  );
+
+  const renderInlineGenUi = useCallback(
+    (props: InlineGenUiRenderProps) => (
+      <DawnsightGenUiProvider
+        onAction={onAssistantAction}
+        renderMarkdown={
+          hostMarkdown
+            ? (markdown) => hostMarkdown(markdown, { streaming: props.streaming })
+            : undefined
+        }
+      >
+        <InlineGenUiCard
+          {...props}
+          catalog={DAWNSIGHT_GEN_UI_CATALOG}
+          zoomable={false}
+          onAction={handleInlineGenUiAction}
+        />
+      </DawnsightGenUiProvider>
+    ),
+    [handleInlineGenUiAction, hostMarkdown, onAssistantAction],
   );
 
   const renderMessageExtras = useCallback(
@@ -372,6 +457,7 @@ export const ChatThread = memo(function ChatThread({
         emptyState={welcome}
         renderMarkdown={renderMarkdown}
         renderAssistantBody={renderAssistantBody}
+        renderInlineGenUi={renderInlineGenUi}
         getCopyText={getCopyText}
         renderMessageExtras={renderMessageExtras}
         renderMessageFooter={renderMessageFooter}

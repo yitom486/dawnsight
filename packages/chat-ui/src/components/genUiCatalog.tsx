@@ -1,17 +1,21 @@
-import { cn } from "@dawnsight/ui";
+import { Button, cn } from "@dawnsight/ui";
 import {
   DEFAULT_GEN_UI_CATALOG,
   GenUiCard,
+  resolveGenUiValue,
   type GenUiCatalog,
   type GenUiComponentProps,
 } from "@yitom/chat-ui/gen-ui";
 import {
   Bookmark,
+  BookmarkPlus,
   Check,
   CircleAlert,
   CircleDot,
   Clock3,
+  Film,
   HelpCircle,
+  Play,
   X,
 } from "lucide-react";
 import {
@@ -27,7 +31,10 @@ import type {
   SpoilerLevel,
 } from "../assistantBlocks";
 import { ActionChip } from "./ActionChip";
-import type { GenUiBlockResult } from "./assistantBlocksToGenUi";
+import {
+  formatBlockTime,
+  type GenUiBlockResult,
+} from "./assistantBlocksToGenUi";
 import { SpoilerGuard } from "./SpoilerGuard";
 
 type DawnsightGenUiContextValue = {
@@ -278,6 +285,305 @@ function DawnsightMetaNote({ props }: GenUiComponentProps) {
   );
 }
 
+function resolveText(value: unknown, scope: Record<string, unknown>): string {
+  const resolved = resolveGenUiValue(value, scope);
+  if (typeof resolved === "string") return resolved.trim();
+  if (typeof resolved === "number" || typeof resolved === "boolean") {
+    return String(resolved);
+  }
+  return "";
+}
+
+/** 解析毫秒、秒或 `[mm:ss]` / `h:mm:ss` 时间戳为合法非负毫秒。 */
+export function parseTimestampMs(raw: unknown, fallbackSec?: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Math.round(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().replace(/^\[|\]$/g, "");
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n >= 0) return Math.round(n);
+    }
+    const clock = trimmed.match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$/);
+    if (clock) {
+      const h = clock[1] ? Number(clock[1]) : 0;
+      const m = Number(clock[2]);
+      const s = Number(clock[3]);
+      const ms = clock[4] ? Number(clock[4].padEnd(3, "0")) : 0;
+      return ((h * 60 + m) * 60 + s) * 1000 + ms;
+    }
+  }
+  if (typeof fallbackSec === "number" && Number.isFinite(fallbackSec) && fallbackSec >= 0) {
+    return Math.round(fallbackSec * 1000);
+  }
+  return null;
+}
+
+function isSafeFrameUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith("asset://") ||
+    trimmed.startsWith("https://asset.localhost/") ||
+    trimmed.startsWith("http://asset.localhost/") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("data:image/")
+  );
+}
+
+function resolveSpoilerLevel(raw: unknown): SpoilerLevel {
+  return raw === "current" || raw === "future" ? raw : "none";
+}
+
+/**
+ * 影视宿主扩展组件 `VideoMoment`：时间点 + 台词/镜头摘录 + 可选剧照 + 一键跳播/记笔记（内置防剧透支持）。
+ */
+function VideoMoment({ props, runtime }: GenUiComponentProps) {
+  const { onAction } = useContext(DawnsightGenUiContext);
+  const scope = runtime.resolvedState;
+  const startMs =
+    parseTimestampMs(resolveGenUiValue(props.startMs ?? props.atMs ?? props.time, scope), resolveGenUiValue(props.startSec, scope));
+  const endMs =
+    parseTimestampMs(resolveGenUiValue(props.endMs ?? props.endTime, scope), resolveGenUiValue(props.endSec, scope));
+  const label = resolveText(props.label ?? props.title, scope);
+  const speaker = resolveText(props.speaker, scope);
+  const quote = resolveText(props.quote ?? props.excerpt ?? props.text, scope);
+  const note = resolveText(props.note ?? props.summary, scope);
+  const frameUrl = resolveText(props.frameUrl ?? props.imageUrl, scope);
+  const actionLabel = resolveText(props.actionLabel, scope) || "跳播";
+  const spoilerLevel = resolveSpoilerLevel(props.spoilerLevel);
+
+  if (startMs === null && !quote && !label) return null;
+
+  const timeLabel =
+    startMs !== null
+      ? endMs !== null && endMs > startMs
+        ? `${formatBlockTime(startMs)}–${formatBlockTime(endMs)}`
+        : formatBlockTime(startMs)
+      : "";
+
+  const anchor =
+    startMs !== null
+      ? { startMs, ...(endMs !== null && endMs > startMs ? { endMs } : {}) }
+      : null;
+
+  const saveContent = [
+    timeLabel ? `[${timeLabel}]` : "",
+    label,
+    quote ? `「${quote}」` : "",
+    note,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const cardBody = (
+    <div
+      className="min-w-0 space-y-2 rounded-lg border border-border bg-card/80 p-2.5"
+      data-testid="dawnsight-gen-ui-video-moment"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {timeLabel ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary">
+              <Clock3 className="size-3 shrink-0" aria-hidden />
+              <span>{timeLabel}</span>
+            </span>
+          ) : null}
+          {label ? (
+            <span className="truncate text-xs font-semibold text-foreground">
+              {label}
+            </span>
+          ) : null}
+          {speaker ? (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              {speaker}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {anchor && onAction ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={runtime.streaming}
+              className="h-6.5 gap-1 px-2 text-[11px]"
+              onClick={() => onAction({ type: "seek", anchor })}
+            >
+              <Play className="size-3" aria-hidden />
+              <span>{actionLabel}</span>
+            </Button>
+          ) : null}
+          {anchor && onAction && saveContent ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={runtime.streaming}
+              className="h-6.5 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() =>
+                onAction({
+                  type: "save-note",
+                  anchor,
+                  content: saveContent,
+                })
+              }
+            >
+              <BookmarkPlus className="size-3" aria-hidden />
+              <span>记笔记</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {frameUrl && isSafeFrameUrl(frameUrl) ? (
+        <div className="overflow-hidden rounded-md border border-border/70 bg-muted/30">
+          <img
+            src={frameUrl}
+            alt={label || timeLabel || "视频帧"}
+            loading="lazy"
+            className="max-h-44 w-full object-cover"
+          />
+        </div>
+      ) : null}
+
+      {quote ? (
+        <blockquote className="border-l-2 border-primary/50 pl-2.5 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words">
+          {quote}
+        </blockquote>
+      ) : null}
+
+      {note ? (
+        <p className="text-[11px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
+          {note}
+        </p>
+      ) : null}
+    </div>
+  );
+
+  return spoilerLevel === "none" ? (
+    cardBody
+  ) : (
+    <SpoilerGuard level={spoilerLevel}>{cardBody}</SpoilerGuard>
+  );
+}
+
+/**
+ * 影视宿主扩展组件 `FrameStrip`：多帧/关键节点横排分镜条，点击任意节点跳播。
+ */
+function FrameStrip({ props, runtime }: GenUiComponentProps) {
+  const { onAction } = useContext(DawnsightGenUiContext);
+  const scope = runtime.resolvedState;
+  const title = resolveText(props.title, scope);
+  const spoilerLevel = resolveSpoilerLevel(props.spoilerLevel);
+  const rawFrames = Array.isArray(props.frames)
+    ? props.frames
+    : Array.isArray(props.items)
+      ? props.items
+      : [];
+
+  const frames = rawFrames
+    .slice(0, 12)
+    .map((item, idx) => {
+      if (!item || typeof item !== "object") return null;
+      const row = item as Record<string, unknown>;
+      const startMs = parseTimestampMs(
+        resolveGenUiValue(row.startMs ?? row.atMs ?? row.time, scope),
+        resolveGenUiValue(row.startSec, scope),
+      );
+      const label = resolveText(row.label ?? row.title, scope);
+      const caption = resolveText(row.caption ?? row.note ?? row.summary, scope);
+      const frameUrl = resolveText(row.frameUrl ?? row.imageUrl, scope);
+      if (startMs === null && !label && !caption) return null;
+      return {
+        key: `${startMs ?? idx}-${idx}`,
+        startMs,
+        timeLabel: startMs !== null ? formatBlockTime(startMs) : "",
+        label,
+        caption,
+        frameUrl: frameUrl && isSafeFrameUrl(frameUrl) ? frameUrl : "",
+      };
+    })
+    .filter((f): f is NonNullable<typeof f> => f !== null);
+
+  if (frames.length === 0) return null;
+
+  const stripBody = (
+    <div className="min-w-0 space-y-2" data-testid="dawnsight-gen-ui-frame-strip">
+      {title ? (
+        <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Film className="size-3.5 text-primary" aria-hidden />
+          <span>{title}</span>
+        </p>
+      ) : null}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {frames.map((frame) => {
+          const interactive = frame.startMs !== null && Boolean(onAction) && !runtime.streaming;
+          const content = (
+            <>
+              {frame.frameUrl ? (
+                <div className="overflow-hidden rounded border border-border/60 bg-muted/30">
+                  <img
+                    src={frame.frameUrl}
+                    alt={frame.label || frame.timeLabel || "关键帧"}
+                    loading="lazy"
+                    className="h-24 w-full object-cover"
+                  />
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between gap-1.5">
+                {frame.timeLabel ? (
+                  <span className="inline-flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary">
+                    <Play className="size-2.5" aria-hidden />
+                    <span>{frame.timeLabel}</span>
+                  </span>
+                ) : null}
+                {frame.label ? (
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
+                    {frame.label}
+                  </span>
+                ) : null}
+              </div>
+              {frame.caption ? (
+                <p className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">
+                  {frame.caption}
+                </p>
+              ) : null}
+            </>
+          );
+
+          return interactive ? (
+            <button
+              key={frame.key}
+              type="button"
+              onClick={() =>
+                onAction?.({ type: "seek", anchor: { startMs: frame.startMs! } })
+              }
+              className="flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border border-border bg-card/70 p-2 text-left transition-colors hover:border-primary/50 hover:bg-card focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {content}
+            </button>
+          ) : (
+            <div
+              key={frame.key}
+              className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card/70 p-2"
+            >
+              {content}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  return spoilerLevel === "none" ? (
+    stripBody
+  ) : (
+    <SpoilerGuard level={spoilerLevel}>{stripBody}</SpoilerGuard>
+  );
+}
+
 export const DAWNSIGHT_GEN_UI_CATALOG: GenUiCatalog = {
   DawnsightSurface,
   DawnsightHeading,
@@ -285,8 +591,27 @@ export const DAWNSIGHT_GEN_UI_CATALOG: GenUiCatalog = {
   DawnsightSpoilerGuard,
   DawnsightActionRow,
   DawnsightMetaNote,
+  VideoMoment,
+  FrameStrip,
   Progress: DawnsightProgress,
 };
+
+export function DawnsightGenUiProvider({
+  actions,
+  onAction,
+  renderMarkdown,
+  children,
+}: DawnsightGenUiContextValue & { children: ReactNode }) {
+  const ctxValue = useMemo<DawnsightGenUiContextValue>(
+    () => ({ actions, onAction, renderMarkdown }),
+    [actions, onAction, renderMarkdown],
+  );
+  return (
+    <DawnsightGenUiContext.Provider value={ctxValue}>
+      {children}
+    </DawnsightGenUiContext.Provider>
+  );
+}
 
 type BlockProps = DawnsightGenUiContextValue & {
   result: GenUiBlockResult;
@@ -299,19 +624,18 @@ export function DawnsightGenUiBlock({
   onAction,
   renderMarkdown,
 }: BlockProps) {
-  const ctxValue = useMemo<DawnsightGenUiContextValue>(
-    () => ({ actions, onAction, renderMarkdown }),
-    [actions, onAction, renderMarkdown],
-  );
-
   return (
-    <DawnsightGenUiContext.Provider value={ctxValue}>
+    <DawnsightGenUiProvider
+      actions={actions}
+      onAction={onAction}
+      renderMarkdown={renderMarkdown}
+    >
       <GenUiCard
         result={result}
         catalog={DAWNSIGHT_GEN_UI_CATALOG}
         bare
         zoomable={false}
       />
-    </DawnsightGenUiContext.Provider>
+    </DawnsightGenUiProvider>
   );
 }
