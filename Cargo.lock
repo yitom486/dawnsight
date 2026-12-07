@@ -11,14 +11,12 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "agentpools"
 version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1473c4989af421ca6e3177034186f23af5116f7c2c808e7c69b3b6c840d912d7"
+source = "git+https://github.com/yitom486/agentpools.git?rev=a00002e4a431f6e3732647de88b9d239489c2c23#a00002e4a431f6e3732647de88b9d239489c2c23"
 
 [[package]]
-name = "agentpools-acp"
+name = "agentpools-acp-engine"
 version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "361ca2886a361a52e638e4c7ad56d5e4b874001b99a56212bb65a88548314228"
+source = "git+https://github.com/yitom486/agentpools.git?rev=a00002e4a431f6e3732647de88b9d239489c2c23#a00002e4a431f6e3732647de88b9d239489c2c23"
 dependencies = [
  "agentpools",
  "agentpools-transport",
@@ -29,11 +27,9 @@ dependencies = [
 [[package]]
 name = "agentpools-transport"
 version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df4ae9b4dc14766f8620faf9e8585cdae6f5fc96eb1093ecb61019d54ba232c7"
+source = "git+https://github.com/yitom486/agentpools.git?rev=a00002e4a431f6e3732647de88b9d239489c2c23#a00002e4a431f6e3732647de88b9d239489c2c23"
 dependencies = [
  "agentpools",
- "serde",
  "serde_json",
 ]
 
@@ -799,7 +795,7 @@ name = "dawnsight-app"
 version = "0.4.4"
 dependencies = [
  "agentpools",
- "agentpools-acp",
+ "agentpools-acp-engine",
  "base64 0.22.1",
  "cocoa",
  "dawnsight-ai",

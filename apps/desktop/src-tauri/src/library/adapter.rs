@@ -1,7 +1,7 @@
 //! App-side library adapters (M7).
 //!
-//! Agent-backed resolver/discovery orchestration over agentpools (ACP
-//! transport, per-call pools). Direct-API providers never touch the agent.
+//! Agent-backed resolver/discovery orchestration over agentpools (`acp-engine`
+//! sidecar transport, per-call pools). Direct-API providers never touch the agent.
 
 use crate::agent_pool::workshop_invoker;
 use crate::agent_stub::{AgentProfilesHint, OfflineAgentInvoker};
@@ -66,12 +66,18 @@ pub fn resolver_invoker_for_provider(
             profile_id,
             profiles,
             model_id,
-            ..
+            reasoning_effort,
         } => {
             let hint = require_agent_profiles(profiles)?;
-            workshop_invoker(&hint, profile_id, model_id.as_deref(), None)
-                .map(LibraryAgentInvoker::Pool)
-                .map_err(|details| LibraryError::resolver_not_configured(Some(&details)))
+            workshop_invoker(
+                &hint,
+                profile_id,
+                model_id.as_deref(),
+                reasoning_effort.as_deref(),
+                None,
+            )
+            .map(LibraryAgentInvoker::Pool)
+            .map_err(|details| LibraryError::resolver_not_configured(Some(&details)))
         }
         ResolverProviderConfig::DirectApi { .. } => {
             Ok(LibraryAgentInvoker::Offline(OfflineAgentInvoker))

@@ -492,8 +492,14 @@ fn translate_cached_track(
         .ok_or_else(|| SubtitleError::extract_failed(Some("invalid cached subtitle choice")))?;
     let target_lang = translate::normalize_translation_language(target_lang)?;
     let token = write::normalize_lang_token(&target_lang)?;
-    let invoker = crate::agent_pool::workshop_invoker(&profiles, profile_id, model_id, None)
-        .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
+    let invoker = crate::agent_pool::workshop_invoker(
+        &profiles,
+        profile_id,
+        model_id,
+        reasoning_effort,
+        None,
+    )
+    .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
     let progress = |update: translate::ProgressUpdate| {
         let done = update.done;
         let total = update.total;
@@ -813,9 +819,14 @@ pub async fn subtitle_proofread_track(
             finish_translate(&app, &on_event, &job_id, &result);
             return result;
         }
-        let invoker =
-            crate::agent_pool::workshop_invoker(&profiles, &profile_id, model_id.as_deref(), None)
-                .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
+        let invoker = crate::agent_pool::workshop_invoker(
+            &profiles,
+            &profile_id,
+            model_id.as_deref(),
+            reasoning_effort.as_deref(),
+            None,
+        )
+        .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
         let context = app
             .try_state::<AppState>()
             .and_then(|state| translation_context_for_media(&state, &path));
@@ -913,8 +924,14 @@ fn proofread_cached_track(
         &source.cues,
     );
     let context = translation_context_for_media(state, path);
-    let invoker = crate::agent_pool::workshop_invoker(&profiles, profile_id, model_id, None)
-        .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
+    let invoker = crate::agent_pool::workshop_invoker(
+        &profiles,
+        profile_id,
+        model_id,
+        reasoning_effort,
+        None,
+    )
+    .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
     let mut progress = |update: translate::ProgressUpdate| {
         let done = update.done;
         let total = update.total;
@@ -1009,9 +1026,14 @@ pub async fn subtitle_translate_track(
             finish_translate(&app, &on_event, &job_id, &result);
             return result;
         }
-        let invoker =
-            crate::agent_pool::workshop_invoker(&profiles, &profile_id, model_id.as_deref(), None)
-                .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
+        let invoker = crate::agent_pool::workshop_invoker(
+            &profiles,
+            &profile_id,
+            model_id.as_deref(),
+            reasoning_effort.as_deref(),
+            None,
+        )
+        .map_err(|details| SubtitleError::translate_not_configured(Some(&details)))?;
         let context = app
             .try_state::<AppState>()
             .and_then(|state| translation_context_for_media(&state, &path));
