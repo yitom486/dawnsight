@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,9 +24,23 @@ describe("ChatMarkdown", () => {
   it("animates live text and renders completed content without animation spans", () => {
     const { container, rerender } = render(<ChatMarkdown content="Live text" streaming />);
     expect(container.querySelector("[data-sd-animate]")).toBeTruthy();
+    rerender(<ChatMarkdown content="Live text appended" streaming />);
+    expect(container.textContent).toContain("Live text appended");
+    expect(container.querySelector("[data-sd-animate]")).toBeTruthy();
     rerender(<ChatMarkdown content="Live text completed." />);
     expect(container.querySelector("[data-sd-animate]")).toBeNull();
     expect(container.textContent).toContain("Live text completed.");
+  });
+
+  it("imports streamdown/styles.css in main.tsx before index.css", () => {
+    const mainSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../../../main.tsx"),
+      "utf8",
+    );
+    const streamdownIdx = mainSource.indexOf('import "streamdown/styles.css";');
+    const indexIdx = mainSource.indexOf('import "./index.css";');
+    expect(streamdownIdx).toBeGreaterThanOrEqual(0);
+    expect(indexIdx).toBeGreaterThan(streamdownIdx);
   });
 
   it("renders headings and inline code", () => {

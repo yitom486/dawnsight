@@ -44,6 +44,8 @@ export type { ChatMessageListHandle, ChatScrollSnapshot };
  * re-renders during active token streaming.
  */
 export type ChatBusinessSlots = {
+  /** Look up a turn directly by a `ChatMessage.id` (`@yitom/chat-session` native path). */
+  resolveMessageTurn?: (messageId: string) => ChatTurn | undefined;
   /** Look up a turn by its stable id (fallback when not in current `turns`). */
   resolveTurn?: (turnId: string) => ChatTurn | undefined;
   /** Render markdown via the host's lazy markdown boundary. */
@@ -66,7 +68,10 @@ export type ChatBusinessSlots = {
 };
 
 export type ChatThreadProps = {
-  turns: readonly ChatTurn[];
+  /** Native `@yitom/chat-session` feed messages (skips `turnsToChatMessages` projection). */
+  messages?: ChatMessage[];
+  /** Legacy turn array path (still used by standalone component tests). */
+  turns?: readonly ChatTurn[];
   threadId?: string;
   prompting?: boolean;
   notices?: readonly ChatNotice[];
@@ -119,6 +124,7 @@ function useDocumentTheme(override?: ChatMarkdownTheme): ChatMarkdownTheme {
  * `@yitom/chat-ui`.
  */
 export const ChatThread = memo(function ChatThread({
+  messages: nativeMessages,
   turns,
   threadId = "default",
   prompting,
@@ -137,19 +143,33 @@ export const ChatThread = memo(function ChatThread({
 }: ChatThreadProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const theme = useDocumentTheme(themeOverride);
-  const isPrompting = prompting ?? turns.some((turn) => turn.status === "streaming");
+  const isPrompting =
+    prompting ??
+    (nativeMessages
+      ? nativeMessages.some((msg) => Boolean(msg.streaming))
+      : (turns ?? []).some((turn) => turn.status === "streaming"));
 
   const messages = useMemo(
-    () => turnsToChatMessages(turns, { notices, presentationMode }),
-    [turns, notices, presentationMode],
+    () =>
+      nativeMessages
+        ? nativeMessages
+        : turnsToChatMessages(turns ?? [], { notices, presentationMode }),
+    [nativeMessages, turns, notices, presentationMode],
   );
 
   const turnById = useMemo(
-    () => new Map(turns.map((turn) => [turn.id, turn])),
+    () => new Map((turns ?? []).map((turn) => [turn.id, turn])),
     [turns],
   );
+  const turnByIdRef = useRef<Map<string, ChatTurn>>(turnById);
+  turnByIdRef.current = turnById;
 
+  const resolveMessageTurn = components?.resolveMessageTurn;
+  const resolveMessageTurnRef = useRef(resolveMessageTurn);
+  resolveMessageTurnRef.current = resolveMessageTurn;
   const resolveTurn = components?.resolveTurn;
+  const resolveTurnRef = useRef(resolveTurn);
+  resolveTurnRef.current = resolveTurn;
   const hostMarkdown = components?.renderMarkdown;
   const normalizeAnswer = components?.normalizeAnswer;
   const renderStructuredAnswer = components?.renderStructuredAnswer;
@@ -160,11 +180,13 @@ export const ChatThread = memo(function ChatThread({
 
   const findTurnByMessageId = useCallback(
     (messageId: string): ChatTurn | undefined => {
+      const direct = resolveMessageTurnRef.current?.(messageId);
+      if (direct) return direct;
       const turnId = turnIdFromMessageId(messageId);
       if (!turnId) return undefined;
-      return turnById.get(turnId) ?? resolveTurn?.(turnId);
+      return turnByIdRef.current.get(turnId) ?? resolveTurnRef.current?.(turnId);
     },
-    [turnById, resolveTurn],
+    [],
   );
 
   // Keep external `viewportRef` synced to `@yitom/chat-ui`'s internal

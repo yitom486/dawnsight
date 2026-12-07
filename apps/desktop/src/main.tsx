@@ -7,6 +7,7 @@ import ReactDOM from "react-dom/client";
 import { AppErrorBoundary } from "@/components/PanelErrorBoundary";
 
 import App from "./App";
+import "streamdown/styles.css";
 import "./index.css";
 
 const queryClient = new QueryClient({

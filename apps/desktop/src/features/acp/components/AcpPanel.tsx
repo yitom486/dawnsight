@@ -1,5 +1,5 @@
-import { lazy, Suspense } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, useSyncExternalStore } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type SetStateAction,
 } from "react";
 
 import {
@@ -15,15 +16,6 @@ import {
   dismissAnnotationProposal,
 } from "@/features/notes/api";
 import {
-  shouldFetchAnnotationProposal,
-  shouldRescanTurnForProposal,
-  shouldTrackProposeToolCall,
-  turnNeedsProposalFetch,
-} from "@/features/notes/annotationProposal";
-import {
-  applyAttachAnnotationProposal,
-  applyClearTurnAnnotation,
-  applySaveAnnotation,
   attachProposalBinding,
   canAttachProposalToTurn,
   createProposalBindings,
@@ -44,6 +36,8 @@ import {
   useAcpSettingsStore,
 } from "@dawnsight/chat-ui/acpSettingsStore";
 import { useAcpSessionStore } from "@dawnsight/chat-ui/acpSessionStore";
+import { createDawnsightChatSession } from "@dawnsight/chat-ui/dawnsightSession";
+import type { SystemNotice } from "@dawnsight/chat-ui/chatTurns";
 import {
   acpCancel,
   acpPrompt,
@@ -63,12 +57,6 @@ import {
   useSyncTaskContracts,
 } from "../queries";
 import { profilesHintFromStore } from "@dawnsight/chat-ui/defaultAgentProfiles";
-import {
-  applyAcpEventToTurn,
-  createTurn,
-  pushNotice,
-  type SystemNotice,
-} from "@dawnsight/chat-ui/chatTurns";
 import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
 import type { AssistantAction } from "@dawnsight/chat-ui/assistantBlocks";
 import { buildAnchoredVideoPromptContext } from "../context";
@@ -200,7 +188,6 @@ export async function handleAssistantAction(
 export function AcpPanel() {
   const queryClient = useQueryClient();
   const currentFile = usePlayerStore((s) => s.currentFile);
-  const thinkingLevel = useAcpSettingsStore((s) => s.thinkingLevel);
   const activeProfileId = useAcpProfilesStore((s) => s.activeProfileId);
   const profilesSig = useAcpProfilesStore((s) => profilesSignature(s.profiles));
   // 会话 hint 按 agent 分键：当前 profile 只读自家键。切到 claude/cursor
@@ -245,19 +232,35 @@ export function AcpPanel() {
     setViewportEpoch((value) => value + 1);
   }, []);
   const composerRef = useRef<AssistantComposerHandle | null>(null);
-  // 秒开恢复（第 1 层）：首渲染直接摆内存镜像里的 turns + 草稿，零网络、
-  // 无 effect 闪帧（冷启动时镜像为空则先空白，随后 hydrate 从 SQLite 回填
+  // 秒开恢复（第 1 层）：首渲染直接把内存镜像里的 turns 装入 `@yitom/chat-session`，
+  // 零网络、无 effect 闪帧（冷启动时镜像为空则先空白，随后 hydrate 从 SQLite 回填
   // reseeding，绝不闪别的世界的旧内容）。只认当前 profile 自家键的快照；对账信息进 restoreRef，
   // 由 sessionSaved 与 resume 尝试做一次新旧会话对账（第 2 层）。
-  const [initialRestore] = useState(() => {
+  const [{ session, initialRestore }] = useState(() => {
     const mountProfileId = useAcpProfilesStore.getState().activeProfileId;
-    return readChatRestore(mountProfileId);
+    const restored = readChatRestore(mountProfileId);
+    return {
+      initialRestore: restored,
+      session: createDawnsightChatSession({
+        initialProfileId: mountProfileId,
+        initialTurns: restored?.turns,
+      }),
+    };
   });
+  const sessionSnapshot = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+    session.getSnapshot,
+  );
+  const activeProfileIdRef = useRef(activeProfileId);
+  activeProfileIdRef.current = activeProfileId;
+  const activeTurnIdRef = useRef<string | null>(null);
+  const activeMessages = session.getMessages(activeProfileId);
+  const pendingPermission = session.getPendingPermission();
+
   const [draft, setDraft] = useState(initialRestore?.draft ?? "");
   // 粘贴图片附件：随下一条发送（或排队），发送/建新/切换即清空，不落盘。
   const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
-  const [turns, setTurns] = useState<ChatTurn[]>(() => initialRestore?.turns ?? []);
-  const [notices, setNotices] = useState<SystemNotice[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [steeringToken, setSteeringToken] = useState<string | null>(null);
@@ -271,8 +274,6 @@ export function AcpPanel() {
   const drainLockRef = useRef(false);
   const [promptQueue, setPromptQueue] = useState<QueuedPrompt[]>([]);
   const promptQueueRef = useRef<QueuedPrompt[]>([]);
-  const [pendingPermission, setPendingPermission] =
-    useState<PendingPermission | null>(null);
   const [questions, setQuestions] = useState<AcpQuestion[]>([]);
   const dismissQuestion = useCallback((requestId: string) => {
     setQuestions((current) => current.filter((question) => question.requestId !== requestId));
@@ -289,7 +290,6 @@ export function AcpPanel() {
 
   const handledProposalIdsRef = useRef<Set<string>>(new Set());
   const proposalTurnByIdRef = useRef<Map<string, string>>(new Map());
-  const proposeToolCallIdsRef = useRef<Set<string>>(new Set());
   const proposalBindingsRef = useRef<ProposalBindings>(createProposalBindings());
 
   // 只碰 refs：身份稳定，供批注回调与历史 hook 复用。
@@ -299,15 +299,51 @@ export function AcpPanel() {
       proposalTurnById: proposalTurnByIdRef.current,
     };
   }, []);
-  const seedHandledProposals = (nextTurns: ChatTurn[]) => {
+  const seedHandledProposals = useCallback((nextTurns: ChatTurn[]) => {
     const bindings = seedProposalBindingsFromTurns(nextTurns);
     handledProposalIdsRef.current = bindings.handledProposalIds;
     proposalTurnByIdRef.current = bindings.proposalTurnById;
     proposalBindingsRef.current = bindings;
-  };
+  }, []);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
-  const turnsRef = useRef<ChatTurn[]>([]);
-  turnsRef.current = turns;
+  const turnsRef = useMemo(
+    () => ({
+      get current(): ChatTurn[] {
+        return session.exportTurns(activeProfileIdRef.current);
+      },
+    }),
+    [session],
+  );
+  const setTurns = useCallback(
+    (updater: SetStateAction<ChatTurn[]>) => {
+      const profile = activeProfileIdRef.current;
+      const next =
+        typeof updater === "function"
+          ? updater(session.exportTurns(profile))
+          : updater;
+      session.hydrateTurns(profile, next, { clearNotices: false });
+    },
+    [session],
+  );
+  const setNotices = useCallback(
+    (updater: SetStateAction<SystemNotice[]>) => {
+      const next = typeof updater === "function" ? updater([]) : updater;
+      if (next.length === 0) {
+        session.clearNotices(activeProfileIdRef.current);
+      }
+    },
+    [session],
+  );
+  const setPendingPermission = useCallback(
+    (value: PendingPermission | null) => {
+      if (value === null) {
+        session.clearPermission();
+      } else {
+        session.requestPermission(value, activeProfileIdRef.current);
+      }
+    },
+    [session],
+  );
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
@@ -331,9 +367,9 @@ export function AcpPanel() {
 
   const pushSystem = useCallback(
     (content: string) => {
-      setNotices((prev) => pushNotice(prev, idSeq, content));
+      session.appendNotice(activeProfileIdRef.current, content);
     },
-    [idSeq],
+    [session],
   );
 
   const syncPromptQueue = (next: QueuedPrompt[]) => {
@@ -361,7 +397,6 @@ export function AcpPanel() {
     clearProposals: () => {
       handledProposalIdsRef.current.clear();
       proposalTurnByIdRef.current.clear();
-      proposeToolCallIdsRef.current.clear();
       proposalBindingsRef.current = createProposalBindings();
     },
     setPendingPermission,
@@ -370,6 +405,18 @@ export function AcpPanel() {
     initialRestore,
     stopScroll: stopChatFollow,
   });
+
+  useEffect(() => {
+    if (connection.connectionState === "error") {
+      session.setConnectionStatus("error");
+    } else if (connection.connectionState === "unavailable") {
+      session.setConnectionStatus("disconnected");
+    } else if (connection.connectionState === "connecting") {
+      session.setConnectionStatus("connecting");
+    } else if (connection.connectionState === "connected") {
+      session.setConnectionStatus("connected");
+    }
+  }, [connection.connectionState, session]);
 
   const composerBusy =
     busy || connection.newChatPending || connection.switchingSession;
@@ -424,7 +471,7 @@ export function AcpPanel() {
     }
     // Viewport's onAtBottomChange now persists the actual reading intent;
     // explicit send/shortcut actions request bottom after the DOM update.
-  }, [history, scrollViewportToBottom]);
+  }, [scrollViewportToBottom]);
 
   // B3：dawnsight-acp-session（acpSessionStore persist）保留作纯离线备，
   // 以 SQLite 为准，挂载时只清已下线的旧历史键，绝不动会话 hint 备层。
@@ -440,20 +487,26 @@ export function AcpPanel() {
   // 无可存内容（新建对话清空后）则清自家键的快照，避免僵尸恢复。卸载时 flush。
   // 落盘按 profile 分键分槽：快切 profile 时旧世界的 trailing 写照样落回
   // 旧 DB 行，不会被顶掉也不会串键。sessionId 显式传入，与 DB 复合主键对齐。
+  const persistTurns = useMemo(
+    () => session.exportTurns(activeProfileId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session, activeProfileId, sessionSnapshot],
+  );
+
   useEffect(() => {
     const input = {
       profileId: activeProfileId,
       sessionId: savedSession?.sessionId ?? "",
       cwd: sessionCwd ?? null,
       draft,
-      turns,
+      turns: persistTurns,
     };
     if (isRestorable(input)) {
       schedulePersistChatRestore(input);
     } else {
       scheduleClearChatRestore(activeProfileId, savedSession?.sessionId ?? "");
     }
-  }, [turns, draft, activeProfileId, sessionCwd, savedSession?.sessionId]);
+  }, [persistTurns, draft, activeProfileId, sessionCwd, savedSession?.sessionId]);
   // 卸载/切后台/关页面前把 trailing 写完：flush 是异步（先内存后 DB），
   // 这里一律 void 调用，不阻塞卸载路径；DB 失败回队，下次启动迁移重试。
   useEffect(() => {
@@ -478,31 +531,41 @@ export function AcpPanel() {
     profileId: activeProfileId,
     sessionId: savedSession?.sessionId ?? null,
     onSnapshotHydrated: (snapshot) => {
-      if (turnsRef.current.length > 0 || draftRef.current.trim().length > 0) {
+      if (
+        session.getTurnCount(activeProfileIdRef.current) > 0 ||
+        draftRef.current.trim().length > 0
+      ) {
         return;
       }
       connection.seedRestoreBaseline(snapshot);
       seedHandledProposals(snapshot.turns);
-      setTurns([...snapshot.turns]);
+      session.hydrateTurns(activeProfileIdRef.current, snapshot.turns, {
+        clearNotices: false,
+      });
       setDraft(snapshot.draft);
     },
   });
 
-  // 换 Agent = 换世界。面板私有对话态（turns/草稿/notices/标题覆盖）在
-  // **渲染期同步**重置并摆上目标世界的快照（React "adjust state during
-  // render" 模式，无 effect 时序、无旧内容闪帧）；各世界的 hint 与快照按
-  // profile 分键保留，切回即 resume——本路径不删任何落盘记忆。
-  // 跨组件共享的 ref 记账留给下方 effect（外部 store 的写不能放渲染期，
-  // 但这里本来就没有 store 写：hint 的读写全在各 mutations 里显式带 profile）。
+  // 换 Agent = 换世界。本地草稿与标题覆盖在渲染期同步重置，
+  // 对话线程由 `@yitom/chat-session` 按 profileId/runtimeId 分桶持久化，
+  // 不在渲染期写外部 store。
   const [renderedProfileId, setRenderedProfileId] = useState(activeProfileId);
   if (renderedProfileId !== activeProfileId) {
     setRenderedProfileId(activeProfileId);
     const snapshot = readChatRestore(activeProfileId);
-    setTurns(snapshot?.turns ?? []);
     setDraft(snapshot?.draft ?? "");
-    setNotices([]);
     connection.setTitleOverrides({});
   }
+
+  useEffect(() => {
+    session.ensureProfile(activeProfileId, true);
+    if (session.getTurnCount(activeProfileId) === 0) {
+      const snapshot = readChatRestore(activeProfileId);
+      if (snapshot?.turns.length) {
+        session.hydrateTurns(activeProfileId, snapshot.turns);
+      }
+    }
+  }, [activeProfileId, session]);
 
   const handlePasteImages = (files: File[]) => {
     const { accepted, rejected } = pickAcceptableFiles(files, attachments.length);
@@ -555,28 +618,19 @@ export function AcpPanel() {
   );
   const agentLabel = activeProfile?.name ?? "Agent";
 
-  const chatTitle = useMemo(() => {
-    const first = turns.find((turn) => turn.userText.trim());
-    return first?.userText.trim().slice(0, 72) ?? null;
-  }, [turns]);
+  const chatTitle = useMemo(
+    () => session.firstUserText(activeProfileId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session, activeProfileId, sessionSnapshot],
+  );
 
   // 本框内实际发起过的 Dawnsight 工具调用（按 toolCallId 去重）。
-  // 从 turns 派生：换框/新建/载入会自动清零，无需手动维护。
-  const dawnsightToolCalls = useMemo(() => {
-    const ids = new Set<string>();
-    for (const turn of turns) {
-      for (const activity of turn.activities ?? []) {
-        if (
-          activity.kind === "tool" &&
-          typeof activity.toolCallId === "string" &&
-          /dawnsight/i.test(activity.title ?? "")
-        ) {
-          ids.add(activity.toolCallId);
-        }
-      }
-    }
-    return ids.size;
-  }, [turns]);
+  // 从 ChatSessionStore 派生：换框/新建/载入会自动清零，无需手动维护。
+  const dawnsightToolCalls = useMemo(
+    () => session.countDawnsightToolCalls(activeProfileId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session, activeProfileId, sessionSnapshot],
+  );
 
   useEffect(() => {
     setAcpResponding(composerBusy);
@@ -593,8 +647,10 @@ export function AcpPanel() {
     // promptQueue 非空即隐含 busy，本清队列只是防竞态的兜底。
     if (id === activeProfileId || composerBusy) return;
     // 切换三清（对标隔壁 99-101 行清空旧家遗留）：旧世界的瞬态绝不漏进新世界。
-    // permission 弹窗、progress 行先清；progressOwner 做 seal（迟到事件随后即废）。
-    setPendingPermission(null);
+    // 取消 in-flight turn controller、清 permission 弹窗、清 progress 行与 seal。
+    session.turnController.invalidateSend();
+    activeTurnIdRef.current = null;
+    session.clearPermission();
     connection.setProgress(null);
     if (connection.progressOwnerRef.current) {
       connection.progressOwnerRef.current = sealProgressOwner(
@@ -602,15 +658,22 @@ export function AcpPanel() {
         connection.progressOwnerRef.current.turnId,
       );
     }
-    // 排队与打断锁、proposal 三本账、粘贴附件全部清空。
+    // 排队与打断锁、proposal 账本、粘贴附件全部清空。
     drainLockRef.current = false;
     syncPromptQueue([]);
     handledProposalIdsRef.current.clear();
     proposalTurnByIdRef.current.clear();
-    proposeToolCallIdsRef.current.clear();
     proposalBindingsRef.current = createProposalBindings();
     setAttachments([]);
-    // F2：切 profile 进新世界前同样停 hook（各家 turns 随后水合替换内容）。
+    // 立即确保并按需水合目标 profile 的 ChatSessionStore 线程。
+    session.ensureProfile(id, true);
+    if (session.getTurnCount(id) === 0) {
+      const targetSnapshot = readChatRestore(id);
+      if (targetSnapshot?.turns.length) {
+        session.hydrateTurns(id, targetSnapshot.turns);
+      }
+    }
+    // F2：切 profile 进新世界前同样停 hook（各家消息随后水合替换内容）。
     stopChatFollow();
     useAcpProfilesStore.getState().switchActiveProfileId(id);
     // switchActiveProfileId restores this profile's own model/effort selection.
@@ -619,7 +682,7 @@ export function AcpPanel() {
     void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
   };
 
-  const tryLoadAnnotationProposal = async (turnId: string) => {
+  const tryLoadAnnotationProposal = useCallback(async (turnId: string) => {
     if (!sessionCwd) return;
     try {
       const proposal = await loadLatestAnnotationProposal(sessionCwd);
@@ -643,17 +706,15 @@ export function AcpPanel() {
         proposalBindingsRef.current.handledProposalIds;
       proposalTurnByIdRef.current =
         proposalBindingsRef.current.proposalTurnById;
-      setTurns((prev) =>
-        applyAttachAnnotationProposal(prev, turnId, proposal),
-      );
+      session.attachAnnotationProposal(turnId, proposal);
     } catch (error) {
       pushSystem(errorMessage(error));
     }
-  };
+  }, [sessionCwd, session, syncProposalBindings, pushSystem]);
 
   const clearTurnAnnotation = useCallback((turnId: string) => {
-    setTurns((prev) => applyClearTurnAnnotation(prev, turnId));
-  }, []);
+    session.clearAnnotationProposal(turnId);
+  }, [session]);
 
   // 列表回调身份稳定：旧 turn 不在每次 token 更新时跟随重渲染
   //（见 chatStreamingRerender 回归）。
@@ -671,7 +732,7 @@ export function AcpPanel() {
 
   const handleSaveAnnotation = useCallback(
     (turnId: string, proposalId?: string) => {
-      setTurns((prev) => applySaveAnnotation(prev, turnId, proposalId));
+      session.markAnnotationSaved(turnId, proposalId);
       if (proposalId) {
         syncProposalBindings();
         attachProposalBinding(
@@ -686,17 +747,15 @@ export function AcpPanel() {
       }
       pushSystem("批注已写入笔记库");
     },
-    [syncProposalBindings, pushSystem],
+    [session, syncProposalBindings, pushSystem],
   );
 
   useEffect(() => {
     if (!sessionCwd) return;
-    const pendingTurn = [...turns]
-      .reverse()
-      .find((turn) => shouldRescanTurnForProposal(turn, turns));
-    if (!pendingTurn) return;
-    void tryLoadAnnotationProposal(pendingTurn.id);
-  }, [sessionCwd, turns]);
+    const pendingTurnId = session.latestTurnNeedingProposalFetch(activeProfileId);
+    if (!pendingTurnId) return;
+    void tryLoadAnnotationProposal(pendingTurnId);
+  }, [sessionCwd, activeProfileId, session, sessionSnapshot, tryLoadAnnotationProposal]);
 
   const handleEvent = (
     event: AcpEvent,
@@ -733,15 +792,10 @@ export function AcpPanel() {
         if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) onInteraction(event);
         break;
       case "permissionRequest":
-        setPendingPermission({
-          requestId: event.requestId,
-          toolCallId: event.toolCallId,
-          title: event.title,
-          options: event.options,
-        });
+        session.requestPermission(event, activeProfileIdRef.current);
         break;
       case "permissionResolved":
-        setPendingPermission(null);
+        session.clearPermission();
         // auto 决议是系统代批，没有用户动作，静默即可；
         // 只有用户真正批准/拒绝时才值得一条系统提示。
         if (event.decision === "auto" || event.decision === "cancelled") break;
@@ -759,34 +813,7 @@ export function AcpPanel() {
       case "toolCall":
       case "toolCallUpdate":
       case "plan": {
-        if (event.type === "toolCall" && shouldTrackProposeToolCall(event)) {
-          proposeToolCallIdsRef.current.add(event.toolCallId);
-        }
-        let fetchProposal = false;
-        setTurns((prev) => {
-          const current = prev.find((turn) => turn.id === turnId);
-          const activities = current?.activities;
-          if (
-            event.type === "toolCallUpdate" &&
-            shouldFetchAnnotationProposal(event, {
-              trackedProposeToolCallIds: proposeToolCallIdsRef.current,
-              activities,
-            })
-          ) {
-            proposeToolCallIdsRef.current.delete(event.toolCallId);
-            fetchProposal = true;
-          }
-          const next = prev.map((turn) =>
-            turn.id === turnId ? applyAcpEventToTurn(turn, event, level) : turn,
-          );
-          if (event.type === "finished") {
-            const updated = next.find((turn) => turn.id === turnId);
-            if (updated && turnNeedsProposalFetch(updated)) {
-              fetchProposal = true;
-            }
-          }
-          return next;
-        });
+        const { fetchProposal } = session.ingestAcpEvent(turnId, event, level);
         if (fetchProposal) {
           void tryLoadAnnotationProposal(turnId);
         }
@@ -809,108 +836,163 @@ export function AcpPanel() {
     }
   };
 
-  const runMutation = useMutation({
-    mutationFn: async ({
-      text,
-      anchorPositionMs,
-      images,
-      taskId,
-    }: {
-      text: string;
-      anchorPositionMs: number;
-      images: ChatImageAttachment[];
-      taskId?: AcpTaskId;
-    }) => {
-      busyRef.current = true;
-      setBusy(true);
-      clearSteering();
-      setQuestions([]);
-      connection.setProgress(null);
-      setPendingPermission(null);
+  type ActiveTurnTarget = {
+    profileId: string;
+    turnId: string;
+    text: string;
+    taskId?: AcpTaskId;
+    frozenContext: ReturnType<typeof buildAnchoredVideoPromptContext>;
+    promptImages: PromptImageInput[];
+    savedSessionHint: ReturnType<
+      ReturnType<typeof useAcpSessionStore.getState>["savedSessionFor"]
+    >;
+    clientSettings: ReturnType<typeof clientSettingsFromStore>;
+    profilesHint: ReturnType<typeof profilesHintFromStore>;
+    thinkingLevel: ThinkingLevel;
+    streamBuffer: ReturnType<typeof createTextStreamBuffer>;
+  };
 
-      const player = usePlayerStore.getState();
-      const frozenContext = buildAnchoredVideoPromptContext({
-        base: videoContext,
-        anchorPositionMs,
-        durationMs: player.durationMs,
-      });
-      const evidenceMediaPath = localEvidenceSource(frozenContext?.mediaPath);
-      const turn: ChatTurn = {
-        ...createTurn(idSeq, text, anchorPositionMs),
-        ...(images.length > 0 ? { images: [...images] } : null),
-        ...(taskId ? { shortcutTaskId: taskId } : null),
-        ...(evidenceMediaPath ? { evidenceMediaPath } : null),
-      };
-      // 本轮拥有进度行：此后的 started/progress/finished 才配写行清行。
-      connection.progressOwnerRef.current = claimProgressOwner(turn.id);
-      setTurns((prev) => [...prev, turn]);
+  const settleTurn = () => {
+    activeTurnIdRef.current = null;
+    busyRef.current = false;
+    clearSteering();
+    drainLockRef.current = false;
+    setBusy(false);
+    setQuestions([]);
+    connection.setProgress(null);
+    connection.progressOwnerRef.current = null;
+    void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+    window.setTimeout(() => composerRef.current?.focusInput(), 0);
+    window.setTimeout(() => composerRef.current?.focusInput(), 120);
+  };
 
-      const profileState = useAcpProfilesStore.getState();
-      const settings = clientSettingsFromStore(useAcpSettingsStore.getState());
-      const session = useAcpSessionStore.getState();
-      const promptImages: PromptImageInput[] = images.flatMap((image) => {
-        const input = toPromptImageInput(image);
-        return input ? [input] : [];
-      });
+  const launchTurn = ({
+    text,
+    anchorPositionMs,
+    images,
+    taskId,
+  }: {
+    text: string;
+    anchorPositionMs: number;
+    images: ChatImageAttachment[];
+    taskId?: AcpTaskId;
+  }) => {
+    let preparedTurnId: string | null = null;
+    void session.turnController
+      .send<ActiveTurnTarget, unknown>({
+        prepare: () => {
+          busyRef.current = true;
+          setBusy(true);
+          clearSteering();
+          setQuestions([]);
+          connection.setProgress(null);
+          session.clearPermission();
 
-      const streamBuffer = createTextStreamBuffer((event) =>
-        handleEvent(event, turn.id, thinkingLevel),
-      );
-      try {
-        const result = await acpPrompt(
-          text,
-          streamBuffer.push,
-          {
-            profileId: profileState.activeProfileId,
-            cwd: sessionCwd,
-            context: frozenContext,
-            images: promptImages,
-            savedSession: session.savedSessionFor(profileState.activeProfileId),
-            clientSettings: settings,
+          const player = usePlayerStore.getState();
+          const frozenContext = buildAnchoredVideoPromptContext({
+            base: videoContext,
+            anchorPositionMs,
+            durationMs: player.durationMs,
+          });
+          const evidenceMediaPath = localEvidenceSource(frozenContext?.mediaPath);
+          const profileState = useAcpProfilesStore.getState();
+          const profileId = profileState.activeProfileId;
+          const level = useAcpSettingsStore.getState().thinkingLevel;
+          const turnId = session.beginTurn(profileId, {
+            text,
+            images,
+            anchorMs: anchorPositionMs,
+            shortcutTaskId: taskId,
+            evidenceMediaPath,
+            thinkingLevel: level,
+            idSeq,
+          });
+          preparedTurnId = turnId;
+          activeTurnIdRef.current = turnId;
+          // 本轮拥有进度行：此后的 started/progress/finished 才配写行清行。
+          connection.progressOwnerRef.current = claimProgressOwner(turnId);
+
+          const streamBuffer = createTextStreamBuffer((event) =>
+            handleEvent(event, turnId, level),
+          );
+          const promptImages: PromptImageInput[] = images.flatMap((image) => {
+            const input = toPromptImageInput(image);
+            return input ? [input] : [];
+          });
+
+          return {
+            profileId,
+            turnId,
+            text,
             taskId,
-            profiles: profilesHintFromStore(
-              profileState.activeProfileId,
+            frozenContext,
+            promptImages,
+            savedSessionHint: useAcpSessionStore
+              .getState()
+              .savedSessionFor(profileId),
+            clientSettings: clientSettingsFromStore(
+              useAcpSettingsStore.getState(),
+            ),
+            profilesHint: profilesHintFromStore(
+              profileId,
               profileState.profiles,
             ),
-          },
-        );
-        return result;
-      } catch (error) {
-        streamBuffer.close();
-        const message = errorMessage(error);
-        const code =
-          typeof error === "object" && error && "code" in error
-            ? String((error as { code: string }).code)
-            : "Error";
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.id === turn.id
-              ? applyAcpEventToTurn(
-                  t,
-                  { type: "failed", code, message },
-                  thinkingLevel,
-                )
-              : t,
-          ),
-        );
-        throw error;
-      } finally {
-        streamBuffer.close();
-      }
-    },
-    onSettled: () => {
-      busyRef.current = false;
-      clearSteering();
-      drainLockRef.current = false;
-      setBusy(false);
-      setQuestions([]);
-      connection.setProgress(null);
-      connection.progressOwnerRef.current = null;
-      void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
-      window.setTimeout(() => composerRef.current?.focusInput(), 0);
-      window.setTimeout(() => composerRef.current?.focusInput(), 120);
-    },
-  });
+            thinkingLevel: level,
+            streamBuffer,
+          };
+        },
+        isCurrent: (target) =>
+          activeProfileIdRef.current === target.profileId &&
+          activeTurnIdRef.current === target.turnId,
+        execute: async (target) => {
+          try {
+            return await acpPrompt(target.text, target.streamBuffer.push, {
+              profileId: target.profileId,
+              cwd: sessionCwd,
+              context: target.frozenContext,
+              images: target.promptImages,
+              savedSession: target.savedSessionHint,
+              clientSettings: target.clientSettings,
+              taskId: target.taskId,
+              profiles: target.profilesHint,
+            });
+          } finally {
+            target.streamBuffer.close();
+          }
+        },
+        onResult: () => {
+          settleTurn();
+        },
+        onError: (target, error) => {
+          if (target) {
+            target.streamBuffer.close();
+            const message = errorMessage(error);
+            const code =
+              typeof error === "object" && error && "code" in error
+                ? String((error as { code: string }).code)
+                : "Error";
+            session.ingestAcpEvent(
+              target.turnId,
+              { type: "failed", code, message },
+              target.thinkingLevel,
+            );
+          }
+          settleTurn();
+        },
+        onBusy: () => {
+          drainLockRef.current = false;
+        },
+      })
+      .then((ran) => {
+        if (
+          !ran &&
+          preparedTurnId !== null &&
+          activeTurnIdRef.current === preparedTurnId
+        ) {
+          settleTurn();
+        }
+      });
+  };
 
   const selectCompanionTask = (taskId: CompanionTaskId) => {
     if (
@@ -918,8 +1000,7 @@ export function AcpPanel() {
       !available ||
       connection.connectionState !== "connected" ||
       composerBusy ||
-      busyRef.current ||
-      runMutation.isPending
+      busyRef.current
     ) {
       return;
     }
@@ -927,7 +1008,7 @@ export function AcpPanel() {
     const anchorPositionMs = consumeAnchorPositionMs();
     history.setStickToEnd(true);
     scrollViewportToBottom();
-    runMutation.mutate({
+    launchTurn({
       text: COMPANION_TASK_LABELS[taskId],
       taskId,
       anchorPositionMs,
@@ -966,7 +1047,6 @@ export function AcpPanel() {
     if (
       drainLockRef.current ||
       busyRef.current ||
-      runMutation.isPending ||
       connection.newChatPending
     ) {
       return;
@@ -977,7 +1057,7 @@ export function AcpPanel() {
     drainLockRef.current = true;
     busyRef.current = true;
     syncPromptQueue(rest);
-    runMutation.mutate({
+    launchTurn({
       text: next.text,
       anchorPositionMs: next.anchorPositionMs,
       images: next.images ?? [],
@@ -1008,7 +1088,7 @@ export function AcpPanel() {
     const anchorPositionMs = consumeAnchorPositionMs();
     history.setStickToEnd(true);
     scrollViewportToBottom();
-    if (busy || busyRef.current || runMutation.isPending) {
+    if (busy || busyRef.current) {
       syncPromptQueue(
         enqueuePrompt(
           promptQueueRef.current,
@@ -1021,7 +1101,7 @@ export function AcpPanel() {
     }
     setDraft("");
     setAttachments([]);
-    runMutation.mutate({ text, anchorPositionMs, images });
+    launchTurn({ text, anchorPositionMs, images });
   };
 
   const send = () => {
@@ -1061,7 +1141,7 @@ export function AcpPanel() {
     ) {
       return;
     }
-    if (!(busy || busyRef.current || runMutation.isPending)) {
+    if (!(busy || busyRef.current)) {
       send();
       return;
     }
@@ -1074,7 +1154,19 @@ export function AcpPanel() {
     );
     setDraft("");
     setAttachments([]);
-    void acpCancel();
+    session.cancelActiveTurn(activeProfileId);
+    void session.turnController.cancel({
+      prepare: () => ({
+        profileId: activeProfileIdRef.current,
+        turnId: activeTurnIdRef.current,
+      }),
+      isCurrent: (target) =>
+        activeProfileIdRef.current === target.profileId &&
+        activeTurnIdRef.current === target.turnId,
+      execute: () => acpCancel(),
+      onResult: () => {},
+      onError: () => {},
+    });
   };
 
   const cancelCurrentTurn = () => {
@@ -1082,7 +1174,19 @@ export function AcpPanel() {
     // 取消要经过后端（等在跑的工具返回＋最多 8 秒优雅期），先给即时反馈，
     // 否则这段时间 UI 没有任何变化，看起来像"取消没传达过去"。
     connection.setProgress("正在取消…");
-    void acpCancel();
+    session.cancelActiveTurn(activeProfileId);
+    void session.turnController.cancel({
+      prepare: () => ({
+        profileId: activeProfileIdRef.current,
+        turnId: activeTurnIdRef.current,
+      }),
+      isCurrent: (target) =>
+        activeProfileIdRef.current === target.profileId &&
+        activeTurnIdRef.current === target.turnId,
+      execute: () => acpCancel(),
+      onResult: () => {},
+      onError: () => {},
+    });
     if (queued > 0) {
       pushSystem(`已取消当前回合，将继续发送排队中的 ${queued} 条`);
     }
@@ -1095,13 +1199,12 @@ export function AcpPanel() {
     history.setStickToEnd(false);
     stopChatFollow();
     if (!available) {
-      setTurns([]);
-      setNotices([]);
+      session.clearProfileThread(activeProfileId);
       connection.setSessionBanner(null);
       setDraftEmpty();
       connection.setProgress(null);
       connection.progressOwnerRef.current = null;
-      setPendingPermission(null);
+      session.clearPermission();
       syncPromptQueue([]);
       // 后端不可用只清当前 agent 自家键，别家的续聊不受影响。
       // 内存清完后 void 删 DB hint（失败留队重试，内存保留）。
@@ -1154,7 +1257,7 @@ export function AcpPanel() {
   const setStickToEnd = history.setStickToEnd;
   const handleScrollSnapshot = useCallback(
     (_threadId: string, snapshot: ChatScrollSnapshot) => {
-      setStickToEnd(snapshot.pinned);
+      setStickToEnd((prev) => (prev === snapshot.pinned ? prev : snapshot.pinned));
     },
     [setStickToEnd],
   );
@@ -1168,8 +1271,9 @@ export function AcpPanel() {
 
   const slots = useMemo<ChatBusinessSlots>(
     () => ({
-      resolveTurn: (turnId: string) =>
-        turnsRef.current.find((turn) => turn.id === turnId),
+      resolveMessageTurn: (messageId: string) =>
+        session.getTurnForMessage(messageId),
+      resolveTurn: (turnId: string) => session.getTurnById(turnId),
       renderMarkdown: (markdown: string, opts?: { streaming?: boolean }) => (
         <ChatMarkdownLazy content={markdown} streaming={opts?.streaming} />
       ),
@@ -1212,6 +1316,7 @@ export function AcpPanel() {
       ),
     }),
     [
+      session,
       onAssistantAction,
       sessionCwd,
       handleDismissAnnotation,
@@ -1377,10 +1482,9 @@ export function AcpPanel() {
       >
         <ChatThread
           key={JSON.stringify([activeProfileId, sessionCwd, viewportEpoch])}
-          threadId={`${activeProfileId}:${sessionCwd ?? ""}`}
-          turns={turns}
+          threadId={`${listKey}:${activeProfileId}:${viewportEpoch}`}
+          messages={activeMessages}
           prompting={busy}
-          notices={notices}
           listRef={listRef}
           viewportRef={viewportRef}
           initialScroll={initialScroll}

@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ChatMarkdown as YitomChatMarkdown,
@@ -117,14 +117,12 @@ function useDawnsightMarkdownTheme(): ChatMarkdownTheme {
 }
 
 export function ChatMarkdown({ content, className, streaming = false }: Props) {
-  const deferredContent = useDeferredValue(content);
-  const renderedContent = streaming ? deferredContent : content;
   const theme = useDawnsightMarkdownTheme();
 
   return (
     <div className={cn("chat-markdown", className)}>
       <YitomChatMarkdown
-        text={renderedContent}
+        text={content}
         streaming={streaming}
         theme={theme}
         urlTransform={chatUrlTransform}

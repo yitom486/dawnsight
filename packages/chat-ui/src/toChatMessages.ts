@@ -2,10 +2,13 @@ import type { AcpMessageAttachment, ChatMessage } from "@yitom/chat-core";
 
 import { isToolRunning } from "./activityStatus";
 import {
+  normalizeToolStatus,
   presentChatActivities,
   type ChatPresentationMode,
 } from "./presentationPolicy";
 import type { ChatTurn } from "./types";
+
+export { normalizeToolStatus };
 
 export interface ChatNotice {
   id: string;
@@ -19,26 +22,6 @@ export interface TurnsToChatMessagesOptions {
 
 const DEFAULT_PRESENTATION_MODE: ChatPresentationMode =
   import.meta.env?.DEV ? "development" : "release";
-
-export function normalizeToolStatus(status?: string): string {
-  switch (status) {
-    case "running":
-    case "in_progress":
-      return "in_progress";
-    case "pending":
-      return "pending";
-    case "completed":
-    case "success":
-      return "completed";
-    case "failed":
-    case "error":
-      return "failed";
-    case "cancelled":
-      return "cancelled";
-    default:
-      return status?.trim() || "unknown";
-  }
-}
 
 /** Extract the originating Dawnsight `ChatTurn.id` from a projected `ChatMessage.id`. */
 export function turnIdFromMessageId(messageId: string): string | null {

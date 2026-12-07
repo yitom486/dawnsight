@@ -1,6 +1,7 @@
 /** Pure chat types, turns, queues, helpers and UI-state stores (no Tauri, no ACP invoke). */
 
 export * from "./types";
+export * from "./dawnsightSession";
 export * from "./toChatMessages";
 export * from "./activityStatus";
 export * from "./assistantAnswer";

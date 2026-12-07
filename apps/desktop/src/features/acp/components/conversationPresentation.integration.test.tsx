@@ -261,14 +261,23 @@ describe("conversation presentation integration", () => {
       { type: "toolCallUpdate", toolCallId: "call-2", status: "failed" },
       "verbose",
     );
+    const blockingFailed = renderTurn(failed, "release");
+    expect(screen.getByText("未能读取该段台词")).toBeInTheDocument();
+    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.queryByText(/已完成/)).not.toBeInTheDocument();
+    blockingFailed.unmount();
+
     failed = applyAcpEventToTurn(
       failed,
       { type: "finished", text: "换个方式回答。" },
       "verbose",
     );
     renderTurn(failed, "release");
+    expect(screen.getByText("换个方式回答。")).toBeInTheDocument();
+    expect(screen.getByText(/未完成 1/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/工作记录 · 工具调用 1/).closest("button")!);
     expect(screen.getByText("未能读取该段台词")).toBeInTheDocument();
-    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.getByText("未完成")).toBeInTheDocument();
     expect(screen.queryByText(/已完成/)).not.toBeInTheDocument();
   });
 

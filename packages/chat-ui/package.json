@@ -16,6 +16,10 @@
       "types": "./src/toChatMessages.ts",
       "default": "./src/toChatMessages.ts"
     },
+    "./dawnsightSession": {
+      "types": "./src/dawnsightSession.ts",
+      "default": "./src/dawnsightSession.ts"
+    },
     "./components/ChatShell": {
       "types": "./src/components/ChatShell.tsx",
       "default": "./src/components/ChatShell.tsx"
@@ -84,9 +88,9 @@
   "dependencies": {
     "@dawnsight/contracts": "workspace:*",
     "@dawnsight/ui": "workspace:*",
-    "@yitom/chat-core": "0.2.6",
-    "@yitom/chat-session": "0.2.6",
-    "@yitom/chat-ui": "0.2.6",
+    "@yitom/chat-core": "0.3.2",
+    "@yitom/chat-session": "0.3.2",
+    "@yitom/chat-ui": "0.3.2",
     "lucide-react": "^1.37.0"
   },
   "peerDependencies": {
