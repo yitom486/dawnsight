@@ -9,6 +9,7 @@
 pub mod agent_invoker;
 pub mod checkpoint;
 pub mod media_source;
+pub mod prompt_contract;
 pub mod tool_contract;
 
 pub use agent_invoker::{AgentConversation, AgentInvoker, AgentTaskError, IsolatedAgentTask};

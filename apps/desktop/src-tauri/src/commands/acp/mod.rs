@@ -541,11 +541,12 @@ fn fold_context_text(context: &Option<VideoPromptContext>, text: String) -> Stri
         return text;
     };
     let mut header = String::from("【当前媒体】");
-    if let Some(title) = context
+    let display_title = context
         .media_title
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(title) = display_title {
         header.push_str(title);
     } else if let Some(path) = context
         .media_path
@@ -553,6 +554,14 @@ fn fold_context_text(context: &Option<VideoPromptContext>, text: String) -> Stri
         .filter(|value| !value.trim().is_empty())
     {
         header.push_str(path);
+    }
+    if let Some(ep_title) = context
+        .episode_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && display_title != Some(*value))
+    {
+        header.push_str(&format!("｜本集：{ep_title}"));
     }
     if let Some(position_ms) = context.position_ms {
         header.push_str(&format!("｜位置{}", format_timestamp_ms(position_ms)));
@@ -566,6 +575,21 @@ fn fold_context_text(context: &Option<VideoPromptContext>, text: String) -> Stri
         .filter(|value| !value.trim().is_empty())
     {
         header.push_str(&format!("｜字幕{choice}"));
+    }
+    if let Some(overview) = context
+        .episode_overview
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let compact = overview
+            .replace(['\r', '\n'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !compact.is_empty() {
+            header.push_str(&format!("\n【本集简介】{compact}"));
+        }
     }
     if text.trim().is_empty() {
         return header;

@@ -33,12 +33,6 @@ type Props = {
   sessionCwd?: string;
 };
 
-const AGENT_MODES = [
-  { id: "default", label: "默认" },
-  { id: "plan", label: "计划优先" },
-  { id: "fast", label: "快速" },
-] as const;
-
 /** Advanced Agent prefs — model/permission live in ChatComposerBar. */
 export function AgentSettingsPanel({
   status,
@@ -54,7 +48,6 @@ export function AgentSettingsPanel({
   // 裸 setActiveProfileId 只留给非切换场景，这里不用。
   const switchActiveProfileId = useAcpProfilesStore((s) => s.switchActiveProfileId);
   const thinkingLevel = useAcpSettingsStore((s) => s.thinkingLevel);
-  const agentMode = useAcpSettingsStore((s) => s.agentMode);
   const visionCapable = useAcpSettingsStore((s) => s.visionCapable);
   const transcriptWindowPreset = useAcpSettingsStore(
     (s) => s.transcriptWindowPreset,
@@ -131,23 +124,6 @@ export function AgentSettingsPanel({
                 {discoverBusy ? "正在检测可用模型…" : "检测可用模型"}
               </Button>
             ) : null}
-
-            <Field label="模式" htmlFor="agent-mode">
-              <NativeSelect
-                id="agent-mode"
-                size="sm"
-                className="w-full"
-                value={agentMode}
-                disabled={controlsDisabled}
-                onChange={(e) => patchSettings({ agentMode: e.target.value })}
-              >
-                {AGENT_MODES.map((mode) => (
-                  <NativeSelectOption key={mode.id} value={mode.id}>
-                    {mode.label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </Field>
 
             <Field label="思考展示" htmlFor="agent-thinking-level">
               <NativeSelect

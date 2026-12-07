@@ -86,6 +86,8 @@ pub struct ChatHintUpsertInput {
     pub session_id: String,
     #[serde(default)]
     pub cwd: String,
+    #[serde(default)]
+    pub prompt_revision: Option<String>,
 }
 
 /// Key for the single resume hint owned by one profile.
@@ -115,6 +117,8 @@ pub struct ChatSessionHintDto {
     pub session_id: String,
     pub cwd: String,
     pub updated_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_revision: Option<String>,
 }
 
 #[tauri::command]
@@ -199,7 +203,12 @@ fn delete_snapshot(input: ChatSnapshotKeyInput) -> Result<bool, ChatStoreError> 
 fn upsert_hint(input: ChatHintUpsertInput) -> Result<ChatSessionHintDto, ChatStoreError> {
     let database = open_database()?;
     database
-        .hint_upsert(&input.profile_id, &input.session_id, &input.cwd)
+        .hint_upsert(
+            &input.profile_id,
+            &input.session_id,
+            &input.cwd,
+            input.prompt_revision.as_deref(),
+        )
         .map(hint_dto)
         .map_err(ChatStoreError::storage)
 }
@@ -236,6 +245,7 @@ fn hint_dto(record: AcpSessionHintRecord) -> ChatSessionHintDto {
         session_id: record.session_id,
         cwd: record.cwd,
         updated_at_ms: record.updated_at_ms,
+        prompt_revision: record.prompt_revision,
     }
 }
 
@@ -279,13 +289,14 @@ mod tests {
             };
         assert_eq!(key.profile_id, "codex");
 
-        let hint: ChatHintUpsertInput =
-            match serde_json::from_str(r#"{"profileId":"codex","sessionId":"s1","cwd":"D:/work"}"#)
-            {
-                Ok(hint) => hint,
-                Err(error) => panic!("hint input should deserialize: {error}"),
-            };
+        let hint: ChatHintUpsertInput = match serde_json::from_str(
+            r#"{"profileId":"codex","sessionId":"s1","cwd":"D:/work","promptRevision":"v1.1-abc"}"#,
+        ) {
+            Ok(hint) => hint,
+            Err(error) => panic!("hint input should deserialize: {error}"),
+        };
         assert_eq!(hint.session_id, "s1");
+        assert_eq!(hint.prompt_revision.as_deref(), Some("v1.1-abc"));
 
         let dto = ChatSnapshotDto {
             profile_id: "codex".to_string(),
@@ -311,10 +322,17 @@ mod tests {
             session_id: "s1".to_string(),
             cwd: String::new(),
             updated_at_ms: 9,
+            prompt_revision: Some("v1.1-abc".to_string()),
         }) {
             Ok(value) => value,
             Err(error) => panic!("hint dto should serialize: {error}"),
         };
+        assert_eq!(
+            hint_dto_value
+                .get("promptRevision")
+                .and_then(|v| v.as_str()),
+            Some("v1.1-abc")
+        );
         assert_eq!(
             hint_dto_value.get("sessionId").and_then(|v| v.as_str()),
             Some("s1")

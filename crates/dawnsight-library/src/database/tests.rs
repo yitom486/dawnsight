@@ -1523,13 +1523,16 @@ fn chat_snapshot_rejects_empty_draft_and_malformed_turns() {
 fn chat_session_hint_keeps_single_row_per_profile() {
     let database = value_or_panic(Database::open_in_memory());
 
-    let first = value_or_panic(database.hint_upsert("codex", "session-1", "D:/work/a"));
+    let first =
+        value_or_panic(database.hint_upsert("codex", "session-1", "D:/work/a", Some("v1.1-abc")));
     assert_eq!(first.session_id, "session-1");
+    assert_eq!(first.prompt_revision.as_deref(), Some("v1.1-abc"));
 
-    let second = value_or_panic(database.hint_upsert("codex", "session-2", "D:/work/b"));
+    let second = value_or_panic(database.hint_upsert("codex", "session-2", "D:/work/b", None));
     assert_eq!(second.profile_id, "codex");
     assert_eq!(second.session_id, "session-2");
     assert_eq!(second.cwd, "D:/work/b");
+    assert_eq!(second.prompt_revision, None);
 
     let loaded = value_or_panic(database.hint_get("codex"));
     let loaded = match loaded {
@@ -1537,12 +1540,17 @@ fn chat_session_hint_keeps_single_row_per_profile() {
         None => panic!("hint was not persisted"),
     };
     assert_eq!(loaded.session_id, "session-2");
+    assert_eq!(loaded.prompt_revision, None);
 
     // Other profiles are independent rows.
-    let _ = value_or_panic(database.hint_upsert("claude", "session-9", ""));
+    let _ = value_or_panic(database.hint_upsert("claude", "session-9", "", Some("v1.1-xyz")));
     assert_eq!(
         value_or_panic(database.hint_get("codex")).map(|hint| hint.session_id),
         Some("session-2".to_string())
+    );
+    assert_eq!(
+        value_or_panic(database.hint_get("claude")).and_then(|hint| hint.prompt_revision),
+        Some("v1.1-xyz".to_string())
     );
 
     assert!(value_or_panic(database.hint_delete("codex")));
@@ -1553,9 +1561,41 @@ fn chat_session_hint_keeps_single_row_per_profile() {
         "other profile hint must survive"
     );
 
-    let empty_session = database.hint_upsert("codex", "  ", "");
+    let empty_session = database.hint_upsert("codex", "  ", "", None);
     assert_eq!(
         empty_session.err().map(|error| error.message).as_deref(),
         Some("Agent 会话标识不能为空")
     );
+}
+
+#[test]
+fn v4_session_hints_survive_prompt_revision_migration_with_none() {
+    let connection = sqlite_or_panic(Connection::open_in_memory());
+    sqlite_or_panic(connection.execute_batch(MIGRATION_1_SQL));
+    sqlite_or_panic(
+        connection.execute_batch("ALTER TABLE agent_tasks ADD COLUMN output_json TEXT;"),
+    );
+    sqlite_or_panic(connection.execute_batch(MIGRATION_3_SQL));
+    sqlite_or_panic(connection.execute_batch(MIGRATION_4_SQL));
+    sqlite_or_panic(connection.execute_batch(
+        "CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at_ms INTEGER NOT NULL
+        );
+        INSERT INTO schema_migrations(version, applied_at_ms) VALUES (1, 1), (2, 1), (3, 1), (4, 1);",
+    ));
+    sqlite_or_panic(connection.execute(
+        "INSERT INTO acp_session_hints(profile_id, session_id, cwd, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4)",
+        params!["codex", "legacy-session", "D:/work", 100_i64],
+    ));
+
+    let mut database = Database { connection };
+    value_or_panic(database.migrate());
+    assert_eq!(value_or_panic(database.schema_version()), 5);
+
+    let hint = value_or_panic(database.hint_get("codex")).expect("legacy hint should survive");
+    assert_eq!(hint.session_id, "legacy-session");
+    assert_eq!(hint.cwd, "D:/work");
+    assert_eq!(hint.prompt_revision, None);
 }

@@ -53,7 +53,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   {
     id: "automation",
     label: "AI 与自动化",
-    description: "模型、提示词与工作流",
+    description: "模型配置与自动化工作流",
     icon: Sparkles,
   },
 ];

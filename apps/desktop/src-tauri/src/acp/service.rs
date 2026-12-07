@@ -427,11 +427,13 @@ impl AcpService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_session(
         &self,
         workspace: &std::path::Path,
         profile: &super::model::AgentProfileInput,
         resume_session_id: Option<&str>,
+        resumed_prompt_revision: Option<&str>,
         mcp_servers: Value,
         model_selection: Option<super::model::AcpSessionModelSelection>,
         on_event: &mut dyn FnMut(AcpEvent),
@@ -517,6 +519,11 @@ impl AcpService {
             }
         }
         let resume = session_restore_outcome(&result, resume_session_id);
+        let saved_prompt_revision = if resume == Some(ResumeOutcome::Resumed) {
+            resumed_prompt_revision.map(str::to_string)
+        } else {
+            Some(super::prompt_revision::current_system_prompt_revision().to_string())
+        };
         let session = LiveSession {
             session_id: session_id.clone(),
             profile_id: profile.id.clone(),
@@ -537,6 +544,7 @@ impl AcpService {
             session_id,
             profile_id: profile.id.clone(),
             cwd: workspace.to_string_lossy().into_owned(),
+            prompt_revision: saved_prompt_revision,
             resume,
         });
         on_event(AcpEvent::Progress {
@@ -645,11 +653,23 @@ impl AcpService {
         self.drop_live_session();
         self.ensure_runtime_connected(&runtime, &workspace, profile, &mut on_event)?;
         let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
-        let resume_id = Self::resume_id_for(saved_session.as_ref(), &profile.id, &workspace);
+        let expected_prompt_revision = super::prompt_revision::current_system_prompt_revision();
+        let resume_id = Self::resume_id_for(
+            saved_session.as_ref(),
+            &profile.id,
+            &workspace,
+            Some(expected_prompt_revision),
+        );
+        let resumed_prompt_revision = resume_id.as_ref().and(
+            saved_session
+                .as_ref()
+                .and_then(|h| h.prompt_revision.as_deref()),
+        );
         let _session = self.open_session(
             &workspace,
             profile,
             resume_id.as_deref(),
+            resumed_prompt_revision,
             mcp_servers,
             client_settings.model_selection(),
             &mut on_event,
@@ -694,6 +714,7 @@ impl AcpService {
             &workspace,
             &profile,
             None,
+            None,
             mcp_servers,
             client_settings.model_selection(),
             &mut on_event,
@@ -728,14 +749,15 @@ impl AcpService {
         )
     }
 
-    /// Honor a saved-session hint only when it belongs to this profile and
-    /// resolves to this workspace. Cross-profile/cross-directory hints are
-    /// silently dropped: resuming a foreign session id is meaningless across
-    /// agent runtimes and is the classic broken-resume loop.
+    /// Honor a saved-session hint only when it belongs to this profile,
+    /// resolves to this workspace, and (when enforced on auto-resume) matches
+    /// the current system prompt revision. Cross-profile/cross-directory or
+    /// stale-prompt hints are silently dropped so upgrades open fresh sessions.
     fn resume_id_for(
         hint: Option<&SavedSessionHint>,
         profile_id: &str,
         workspace: &std::path::Path,
+        expected_prompt_revision: Option<&str>,
     ) -> Option<String> {
         let hint = hint?;
         if hint.profile_id != profile_id || hint.session_id.trim().is_empty() {
@@ -744,6 +766,17 @@ impl AcpService {
         let hint_workspace = resolve_agent_workspace(Some(&hint.cwd)).ok()?;
         if hint_workspace != workspace {
             return None;
+        }
+        if let Some(expected) = expected_prompt_revision {
+            if hint.prompt_revision.as_deref() != Some(expected) {
+                tracing::info!(
+                    profile_id,
+                    expected_prompt_revision = expected,
+                    saved_prompt_revision = ?hint.prompt_revision,
+                    "skipping ACP auto-resume due to system prompt revision change"
+                );
+                return None;
+            }
         }
         Some(hint.session_id.clone())
     }
@@ -780,11 +813,17 @@ impl AcpService {
             on_event,
         )?;
         let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
-        let resume_id = Self::resume_id_for(saved_session.as_ref(), &profile.id, &workspace);
+        let resume_id = Self::resume_id_for(saved_session.as_ref(), &profile.id, &workspace, None);
+        let resumed_prompt_revision = resume_id.as_ref().and(
+            saved_session
+                .as_ref()
+                .and_then(|h| h.prompt_revision.as_deref()),
+        );
         let _session = self.open_session(
             &workspace,
             &profile,
             resume_id.as_deref(),
+            resumed_prompt_revision,
             mcp_servers,
             client_settings.model_selection(),
             on_event,
@@ -845,12 +884,24 @@ impl AcpService {
                 self.drop_live_session();
                 self.ensure_runtime_connected(&runtime, &workspace, &profile, &mut on_event)?;
                 let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
-                let resume_id =
-                    Self::resume_id_for(saved_session.as_ref(), &profile.id, &workspace);
+                let expected_prompt_revision =
+                    super::prompt_revision::current_system_prompt_revision();
+                let resume_id = Self::resume_id_for(
+                    saved_session.as_ref(),
+                    &profile.id,
+                    &workspace,
+                    Some(expected_prompt_revision),
+                );
+                let resumed_prompt_revision = resume_id.as_ref().and(
+                    saved_session
+                        .as_ref()
+                        .and_then(|h| h.prompt_revision.as_deref()),
+                );
                 self.open_session(
                     &workspace,
                     &profile,
                     resume_id.as_deref(),
+                    resumed_prompt_revision,
                     mcp_servers,
                     client_settings.model_selection(),
                     &mut on_event,
@@ -1723,37 +1774,81 @@ mod tests {
     }
 
     #[test]
-    fn resume_hint_is_namespaced_by_profile_and_workspace() {
+    fn resume_hint_is_namespaced_by_profile_workspace_and_prompt_revision() {
         let media_dir = std::env::temp_dir().join("dawnsight-acp-hint-test");
         std::fs::create_dir_all(&media_dir).expect("mkdir");
         let media_hint = media_dir.to_str().expect("utf8").to_string();
         let workspace = resolve_agent_workspace(Some(&media_hint)).expect("workspace");
+        let current_rev = super::super::prompt_revision::current_system_prompt_revision();
         let hint = SavedSessionHint {
             session_id: "ses_1".to_string(),
             profile_id: "codex".to_string(),
             cwd: media_hint,
+            prompt_revision: Some(current_rev.to_string()),
         };
-        // Matching profile + directory: honored.
+        // Matching profile + directory + current prompt revision: honored.
         assert_eq!(
-            AcpService::resume_id_for(Some(&hint), "codex", &workspace),
+            AcpService::resume_id_for(Some(&hint), "codex", &workspace, Some(current_rev)),
             Some("ses_1".to_string())
         );
         // Foreign profile: dropped.
-        assert!(AcpService::resume_id_for(Some(&hint), "opencode", &workspace).is_none());
+        assert!(
+            AcpService::resume_id_for(Some(&hint), "opencode", &workspace, Some(current_rev))
+                .is_none()
+        );
         // Same profile but foreign directory: dropped.
         let other = resolve_agent_workspace(None).expect("default root");
         if other != workspace {
-            assert!(AcpService::resume_id_for(Some(&hint), "codex", &other).is_none());
+            assert!(
+                AcpService::resume_id_for(Some(&hint), "codex", &other, Some(current_rev))
+                    .is_none()
+            );
         }
+        // Pre-upgrade hint (missing prompt_revision) or stale prompt_revision: dropped on auto-resume.
+        let legacy_hint = SavedSessionHint {
+            prompt_revision: None,
+            ..hint.clone()
+        };
+        assert!(AcpService::resume_id_for(
+            Some(&legacy_hint),
+            "codex",
+            &workspace,
+            Some(current_rev)
+        )
+        .is_none());
+        let stale_hint = SavedSessionHint {
+            prompt_revision: Some("v1.0-oldrev".to_string()),
+            ..hint.clone()
+        };
+        assert!(AcpService::resume_id_for(
+            Some(&stale_hint),
+            "codex",
+            &workspace,
+            Some(current_rev)
+        )
+        .is_none());
+        // Explicit user history selection (`expected_prompt_revision = None`): allowed for viewing/switching.
+        assert_eq!(
+            AcpService::resume_id_for(Some(&legacy_hint), "codex", &workspace, None),
+            Some("ses_1".to_string())
+        );
+        assert_eq!(
+            AcpService::resume_id_for(Some(&stale_hint), "codex", &workspace, None),
+            Some("ses_1".to_string())
+        );
         // Empty id: dropped.
         let empty = SavedSessionHint {
             session_id: "  ".to_string(),
             profile_id: "codex".to_string(),
             cwd: hint.cwd.clone(),
+            prompt_revision: Some(current_rev.to_string()),
         };
-        assert!(AcpService::resume_id_for(Some(&empty), "codex", &workspace).is_none());
+        assert!(
+            AcpService::resume_id_for(Some(&empty), "codex", &workspace, Some(current_rev))
+                .is_none()
+        );
         // Missing hint: dropped.
-        assert!(AcpService::resume_id_for(None, "codex", &workspace).is_none());
+        assert!(AcpService::resume_id_for(None, "codex", &workspace, Some(current_rev)).is_none());
         let _ = std::fs::remove_dir_all(&media_dir);
     }
 

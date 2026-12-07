@@ -43,6 +43,7 @@ export type SavedSessionHint = {
   sessionId: string;
   profileId: string;
   cwd: string;
+  promptRevision?: string | null;
 };
 
 /**
@@ -272,6 +273,7 @@ export type AcpEvent =
       sessionId: string;
       profileId: string;
       cwd: string;
+      promptRevision?: string | null;
       /** 缺省表示本次没有尝试恢复，即一条全新对话。 */
       resume?: ResumeOutcome | null;
     }

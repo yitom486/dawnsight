@@ -562,10 +562,16 @@ export async function fetchHintFromStore(
   }
   if (!isValidStoredHint(dto, key)) return null;
   const record = dto as Record<string, unknown>;
+  const promptRevision =
+    typeof record.promptRevision === "string" &&
+    record.promptRevision.trim().length > 0
+      ? record.promptRevision.trim()
+      : undefined;
   return {
     sessionId: record.sessionId as string,
     profileId: key,
     cwd: record.cwd as string,
+    ...(promptRevision ? { promptRevision } : {}),
   };
 }
 
@@ -578,6 +584,7 @@ async function flushHintOp(profileKey: string): Promise<boolean> {
         profileId: profileKey,
         sessionId: op.hint.sessionId,
         cwd: op.hint.cwd,
+        ...(op.hint.promptRevision ? { promptRevision: op.hint.promptRevision } : {}),
       });
     } else {
       await chatHintDelete({ profileId: profileKey });
@@ -615,9 +622,19 @@ export function persistSessionHintFor(
   if (!key) return;
   if (typeof hint.sessionId !== "string" || !hint.sessionId) return;
   if (typeof hint.cwd !== "string") return;
+  const promptRevision =
+    typeof hint.promptRevision === "string" &&
+    hint.promptRevision.trim().length > 0
+      ? hint.promptRevision.trim()
+      : undefined;
   pendingHintOps.set(key, {
     kind: "upsert",
-    hint: { sessionId: hint.sessionId, profileId: key, cwd: hint.cwd },
+    hint: {
+      sessionId: hint.sessionId,
+      profileId: key,
+      cwd: hint.cwd,
+      ...(promptRevision ? { promptRevision } : {}),
+    },
   });
   void flushHintOp(key);
 }

@@ -12,6 +12,7 @@ const PLAYBACK_MARKER = "【当前播放】";
  * 旧 `【当前播放】` 多行明细仍保留兼容。
  */
 const MEDIA_HEADER_MARKER = "【当前媒体】";
+const EPISODE_OVERVIEW_MARKER = "【本集简介】";
 const ASSEMBLED_TASK_PREFIX = "Dawnsight task:";
 const ASSEMBLED_TASK_FIRST_LINE_PATTERN = /^(?:Dawnsight|Lumina) task:\s*([A-Za-z0-9_-]+)/;
 const ASSEMBLED_TASK_FALLBACK_LABEL = "快捷 AI 操作";
@@ -101,6 +102,7 @@ export function stripTranscriptScaffolding(text: string): string {
     if (trimmed.startsWith(TOOL_PRIORITY_MARKER)) continue;
     if (trimmed.startsWith(PLAYBACK_MARKER)) continue;
     if (trimmed.startsWith(MEDIA_HEADER_MARKER)) continue;
+    if (trimmed.startsWith(EPISODE_OVERVIEW_MARKER)) continue;
     if (
       PLAYBACK_DETAIL_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
     ) {

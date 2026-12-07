@@ -144,6 +144,8 @@ pub struct SavedSessionHint {
     pub session_id: String,
     pub profile_id: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_revision: Option<String>,
 }
 
 /// User-pasted image riding a prompt (`session/prompt` image block).
@@ -423,6 +425,8 @@ pub enum AcpEvent {
         session_id: String,
         profile_id: String,
         cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_revision: Option<String>,
         /// `None` when no restore was attempted (a plain new conversation).
         resume: Option<ResumeOutcome>,
     },

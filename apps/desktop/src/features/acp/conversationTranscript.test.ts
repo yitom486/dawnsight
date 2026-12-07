@@ -257,4 +257,21 @@ describe("mapLoadedTranscript", () => {
       stripTranscriptScaffolding("【当前播放】\n媒体：demo.mp4\n你好"),
     ).toBe("你好");
   });
+
+  it("strips folded media header and episode overview markers added on media switch", () => {
+    const foldedPrompt = [
+      "【当前媒体】第一集｜本集：开端｜位置0:42 / 时长10:00",
+      "【本集简介】主角刚到达这座城市，危机即将开始。",
+      "这一集男主为什么躲起来？",
+    ].join("\n");
+    expect(stripTranscriptScaffolding(foldedPrompt)).toBe(
+      "这一集男主为什么躲起来？",
+    );
+    const turns = mapLoadedTranscript([
+      { role: "user", text: foldedPrompt },
+      { role: "agent", text: "因为他发现有人在跟踪他。" },
+    ]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.userText).toBe("这一集男主为什么躲起来？");
+  });
 });

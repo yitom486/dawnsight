@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -197,4 +197,8 @@ CREATE TABLE IF NOT EXISTS acp_session_hints (
     cwd TEXT NOT NULL DEFAULT '',
     updated_at_ms INTEGER NOT NULL
 );
+"#;
+
+pub(super) const MIGRATION_5_SQL: &str = r#"
+ALTER TABLE acp_session_hints ADD COLUMN prompt_revision TEXT;
 "#;

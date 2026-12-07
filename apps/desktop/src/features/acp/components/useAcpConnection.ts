@@ -252,16 +252,14 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     // 落键即真相：hint 按事件自带的 profileId 分键存放。
     // B3：内存落键后 void 写穿 DB（失败仅日志 + 留队重试，内存保留，
     // 下次 trailing 重试），热路径不 await。
-    setSavedSessionFor(event.profileId, {
+    const nextHint = {
       sessionId: event.sessionId,
       profileId: event.profileId,
       cwd: event.cwd,
-    });
-    persistSessionHintFor(event.profileId, {
-      sessionId: event.sessionId,
-      profileId: event.profileId,
-      cwd: event.cwd,
-    });
+      ...(event.promptRevision ? { promptRevision: event.promptRevision } : {}),
+    };
+    setSavedSessionFor(event.profileId, nextHint);
+    persistSessionHintFor(event.profileId, nextHint);
     // 新线程要出现在历史列表里：通知列表缓存失效。
     void queryClient.invalidateQueries({ queryKey: ["acp-session-list"] });
     // 本轮见过的用户首句覆盖原生垃圾标题（只记一次，不覆盖已有）。

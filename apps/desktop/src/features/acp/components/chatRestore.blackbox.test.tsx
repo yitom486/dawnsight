@@ -51,6 +51,7 @@ type MockHintRow = {
   sessionId: string;
   cwd: string;
   updatedAtMs: number;
+  promptRevision?: string | null;
 };
 
 const mockSnapshotTable = new Map<string, MockSnapshotRow>();
@@ -213,6 +214,9 @@ beforeEach(() => {
             sessionId: asString(input.sessionId),
             cwd: asString(input.cwd),
             updatedAtMs: Date.now(),
+            ...(typeof input.promptRevision === "string" && input.promptRevision
+              ? { promptRevision: input.promptRevision }
+              : {}),
           };
           mockHintTable.set(row.profileId, row);
           return Promise.resolve(row);
@@ -1012,6 +1016,51 @@ describe("useChatStoreHydrate epoch guard", () => {
       expect(mockSnapshotTable.get(snapshotDbKey("codex", ""))?.draft).toBe(
         "备层草稿",
       );
+    });
+  });
+
+  it("persists promptRevision and resets stale auto-resumed turns after prompt upgrade", async () => {
+    mockHintTable.set("codex", {
+      profileId: "codex",
+      sessionId: "old-pre-upgrade-session",
+      cwd: "",
+      updatedAtMs: 1,
+    });
+    seedDbSnapshot("codex", "old-pre-upgrade-session", "升级前问题", "升级前回答");
+
+    renderPanel();
+
+    expect((await screen.findAllByText("升级前问题")).length).toBeGreaterThanOrEqual(1);
+    await waitForConnect();
+    expect(await fetchHintFromStore("codex")).toEqual({
+      sessionId: "old-pre-upgrade-session",
+      profileId: "codex",
+      cwd: "",
+    });
+
+    await act(async () => {
+      channels[0]?.onmessage?.({
+        type: "sessionSaved",
+        sessionId: "fresh-upgraded-session",
+        profileId: "codex",
+        cwd: "",
+        promptRevision: "v1.1-upgraded",
+        resume: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("升级前问题")).toBeNull();
+    });
+    expect(useAcpSessionStore.getState().savedSessionFor("codex")).toEqual({
+      sessionId: "fresh-upgraded-session",
+      profileId: "codex",
+      cwd: "",
+      promptRevision: "v1.1-upgraded",
+    });
+    await waitFor(() => {
+      expect(mockHintTable.get("codex")?.sessionId).toBe("fresh-upgraded-session");
+      expect(mockHintTable.get("codex")?.promptRevision).toBe("v1.1-upgraded");
     });
   });
 });

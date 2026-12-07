@@ -440,3 +440,21 @@ fn empty_watch_feed_response_is_safe_and_explicit() {
     assert_eq!(response.source, AcpWatchFeedSource::Empty);
     assert!(response.items.is_empty());
 }
+
+#[test]
+fn fold_context_text_includes_episode_metadata_when_populated() {
+    let mut context = video_context();
+    context.episode_overview = Some("第一line\n第二line".to_string());
+    let folded = fold_context_text(&Some(context), "这里发生了什么？".to_string());
+    assert!(folded.contains("【当前媒体】第一集｜本集：开端｜位置0:42 / 时长10:00"));
+    assert!(folded.contains("【本集简介】第一line 第二line"));
+    assert!(folded.ends_with("\n这里发生了什么？"));
+
+    // Subsequent turns without media switch omit episode_title / episode_overview.
+    let mut steady = video_context();
+    steady.episode_title = None;
+    steady.episode_overview = None;
+    let steady_folded = fold_context_text(&Some(steady), "继续".to_string());
+    assert!(!steady_folded.contains("｜本集："));
+    assert!(!steady_folded.contains("【本集简介】"));
+}

@@ -35,7 +35,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::model::{GroupResolution, LibraryIndex, MediaGroupKind, MetadataMediaType};
 use migration::validate_episode_migration;
 use models::*;
-use schema::{MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL};
+use schema::{MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -299,6 +299,33 @@ impl Database {
                         DatabaseErrorCode::MigrationFailed,
                         "应用数据存储初始化失败，请重试",
                         "record chat snapshot storage migration",
+                        error,
+                    )
+                })?;
+        }
+
+        if current_version < 5 {
+            transaction
+                .execute_batch(MIGRATION_5_SQL)
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "add session hint prompt revision migration",
+                        error,
+                    )
+                })?;
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+                     VALUES (?1, ?2)",
+                    params![5_i64, now_ms()],
+                )
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "record session hint prompt revision migration",
                         error,
                     )
                 })?;
@@ -608,22 +635,28 @@ impl Database {
         profile_id: &str,
         session_id: &str,
         cwd: &str,
+        prompt_revision: Option<&str>,
     ) -> DatabaseResult<AcpSessionHintRecord> {
         require_text(profile_id, "Agent 配置标识不能为空")?;
         require_text(session_id, "Agent 会话标识不能为空")?;
         require_key_length(profile_id, "Agent 配置标识过长，无法保存")?;
         require_key_length(session_id, "Agent 会话标识过长，无法保存")?;
         require_cwd_length(cwd)?;
+        let prompt_revision = normalize_optional_text(prompt_revision);
+        if let Some(revision) = prompt_revision.as_deref() {
+            require_key_length(revision, "提示词版本标识过长，无法保存")?;
+        }
         self.connection
             .execute(
                 "INSERT INTO acp_session_hints(
-                    profile_id, session_id, cwd, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4)
+                    profile_id, session_id, cwd, updated_at_ms, prompt_revision
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(profile_id) DO UPDATE SET
                     session_id = excluded.session_id,
                     cwd = excluded.cwd,
-                    updated_at_ms = excluded.updated_at_ms",
-                params![profile_id, session_id, cwd, now_ms()],
+                    updated_at_ms = excluded.updated_at_ms,
+                    prompt_revision = excluded.prompt_revision",
+                params![profile_id, session_id, cwd, now_ms(), prompt_revision],
             )
             .map_err(|error| map_write_error("upsert session hint", error))?;
         self.hint_get(profile_id)?.ok_or_else(|| {
@@ -640,7 +673,7 @@ impl Database {
         require_text(profile_id, "Agent 配置标识不能为空")?;
         self.connection
             .query_row(
-                "SELECT profile_id, session_id, cwd, updated_at_ms
+                "SELECT profile_id, session_id, cwd, updated_at_ms, prompt_revision
                  FROM acp_session_hints WHERE profile_id = ?1",
                 params![profile_id],
                 map_session_hint_row,

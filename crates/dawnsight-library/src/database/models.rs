@@ -446,6 +446,7 @@ pub struct AcpSessionHintRecord {
     pub session_id: String,
     pub cwd: String,
     pub updated_at_ms: i64,
+    pub prompt_revision: Option<String>,
 }
 
 pub(super) fn map_series_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SeriesRecord> {
@@ -624,5 +625,6 @@ pub(super) fn map_session_hint_row(
         session_id: row.get(1)?,
         cwd: row.get(2)?,
         updated_at_ms: row.get(3)?,
+        prompt_revision: row.get(4)?,
     })
 }

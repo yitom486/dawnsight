@@ -38,6 +38,19 @@ function isValidHint(value: unknown): value is SavedSessionHint {
   );
 }
 
+function sanitizeHint(hint: SavedSessionHint, profileKey: string): SavedSessionHint {
+  const promptRevision =
+    typeof hint.promptRevision === "string" && hint.promptRevision.trim().length > 0
+      ? hint.promptRevision.trim()
+      : undefined;
+  return {
+    sessionId: hint.sessionId,
+    profileId: profileKey,
+    cwd: hint.cwd,
+    ...(promptRevision ? { promptRevision } : {}),
+  };
+}
+
 function normalizeSessions(value: unknown): SavedSessionsByProfile {
   if (typeof value !== "object" || value === null) return {};
   const next: SavedSessionsByProfile = {};
@@ -45,7 +58,7 @@ function normalizeSessions(value: unknown): SavedSessionsByProfile {
     const profileKey = normalizeProfileKey(key);
     if (!profileKey || !isValidHint(hint)) continue;
     // 键即真相：hint 里的 profileId 强制与键一致，调用方传错也串不了台。
-    next[profileKey] = { ...hint, profileId: profileKey };
+    next[profileKey] = sanitizeHint(hint, profileKey);
   }
   return next;
 }
@@ -61,7 +74,7 @@ function migratePersisted(persisted: unknown): {
   // v0 单槽：按 hint 自带的 profileId 落键；无合法 hint 就空 map。
   if (Object.keys(migrated).length === 0 && isValidHint(record.savedSession)) {
     const key = normalizeProfileKey(record.savedSession.profileId);
-    if (key) migrated[key] = { ...record.savedSession, profileId: key };
+    if (key) migrated[key] = sanitizeHint(record.savedSession, key);
   }
   return { savedSessions: migrated };
 }
@@ -90,7 +103,7 @@ export const useAcpSessionStore = create<AcpSessionStore>()(
           return {
             savedSessions: {
               ...state.savedSessions,
-              [key]: { ...session, profileId: key },
+              [key]: sanitizeHint(session, key),
             },
           };
         }),

@@ -29,6 +29,7 @@ export type ChatSessionHintDto = {
   sessionId: string;
   cwd: string;
   updatedAtMs: number;
+  promptRevision?: string | null;
 };
 
 export type ChatSnapshotUpsertInput = {
@@ -48,6 +49,7 @@ export type ChatHintUpsertInput = {
   profileId: string;
   sessionId: string;
   cwd: string;
+  promptRevision?: string | null;
 };
 
 export type ChatHintKeyInput = {

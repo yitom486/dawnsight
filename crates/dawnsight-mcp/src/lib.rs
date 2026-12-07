@@ -13,6 +13,7 @@ mod tools;
 
 pub use build::{McpPromptContext, PromptSnapshotState, SnapshotBuildResult};
 pub use policy::{tool_profile_from_env, McpToolProfile, ToolPolicy, TOOL_PROFILE_ENV};
+pub use server::mcp_instructions_for_scope;
 pub use snapshot::{
     read_chapter_task_context, read_snapshot, snapshot_path_for_cwd, sync_snapshot_capabilities,
     write_chapter_task_snapshot, write_snapshot, AgentCapabilities, ChapterTaskContext,
