@@ -96,6 +96,7 @@ use commands::subtitle::{
 use commands::system::{
     mark_clean_shutdown, set_crash_phase, system_log_dir, system_startup_notice,
 };
+use commands::updater::{updater_check, updater_download_and_install, updater_restart};
 use commands::ytdl::{
     ytdl_cached_resolve, ytdl_cookie_status, ytdl_install, ytdl_list_browser_profiles,
     ytdl_resolve, ytdl_set_cookies, ytdl_status, ytdl_test_cookies,
@@ -124,7 +125,9 @@ pub fn run() {
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
     #[cfg(not(test))]
-    let builder = builder.plugin(tauri_plugin_dialog::init());
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     let app = match builder
         .on_page_load(|_webview, payload| {
@@ -157,6 +160,9 @@ pub fn run() {
             media_tool_status,
             system_log_dir,
             system_startup_notice,
+            updater_check,
+            updater_download_and_install,
+            updater_restart,
             subtitle_list_choices,
             subtitle_load_choice,
             subtitle_export_sidecar,
@@ -261,6 +267,10 @@ pub fn run() {
             crate::player::mpv::native_library::ensure_libmpv_loaded(app.handle())?;
             attach_native_surface(app)?;
             crate::acp::mcp_control::start_control_watcher(app.handle().clone());
+            let cache_app = app.handle().clone();
+            let _ = thread::Builder::new()
+                .name("dawnsight-updater-prune".into())
+                .spawn(move || commands::updater::prune_cache_on_startup(cache_app));
             tracing::info!(elapsed_ms = startup_ms(), "startup: setup done");
             Ok(())
         })
@@ -293,6 +303,13 @@ struct ForceExitConfig {
 const FORCE_EXIT: ForceExitConfig = ForceExitConfig { grace_ms: 1_500 };
 
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn shutdown_backend_for_update(app: &tauri::AppHandle) {
+    if SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    shutdown_backend(app);
+}
 
 fn handle_app_exit(app: &tauri::AppHandle) {
     if SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {

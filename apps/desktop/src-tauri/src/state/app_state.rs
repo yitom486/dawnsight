@@ -115,6 +115,19 @@ pub struct AppState {
     pub provider: Arc<ProviderService>,
     ticker_started: AtomicBool,
     shutdown: AtomicBool,
+    updater_busy: AtomicBool,
+    pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
+    installed_update_version: Mutex<Option<String>>,
+}
+
+pub struct UpdaterOpGuard<'a> {
+    busy: &'a AtomicBool,
+}
+
+impl Drop for UpdaterOpGuard<'_> {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
 }
 
 impl AppState {
@@ -134,6 +147,9 @@ impl AppState {
             provider: Arc::new(ProviderService::new()),
             ticker_started: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            updater_busy: AtomicBool::new(false),
+            pending_update: Mutex::new(None),
+            installed_update_version: Mutex::new(None),
         }
     }
 
@@ -316,6 +332,52 @@ impl AppState {
         if let Ok(mut slot) = self.events.lock() {
             *slot = None;
         }
+    }
+
+    pub fn try_begin_updater_op(&self) -> Option<UpdaterOpGuard<'_>> {
+        if self
+            .updater_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(UpdaterOpGuard {
+                busy: &self.updater_busy,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn set_pending_update(&self, update: Option<tauri_plugin_updater::Update>) {
+        if let Ok(mut slot) = self.pending_update.lock() {
+            *slot = update;
+        } else {
+            tracing::warn!("pending_update mutex poisoned");
+        }
+    }
+
+    pub fn clone_pending_update(&self) -> Option<tauri_plugin_updater::Update> {
+        let Ok(slot) = self.pending_update.lock() else {
+            tracing::warn!("pending_update mutex poisoned");
+            return None;
+        };
+        slot.clone()
+    }
+
+    pub fn set_installed_update_version(&self, version: Option<String>) {
+        if let Ok(mut slot) = self.installed_update_version.lock() {
+            *slot = version;
+        } else {
+            tracing::warn!("installed_update_version mutex poisoned");
+        }
+    }
+
+    pub fn installed_update_version(&self) -> Option<String> {
+        let Ok(slot) = self.installed_update_version.lock() else {
+            tracing::warn!("installed_update_version mutex poisoned");
+            return None;
+        };
+        slot.clone()
     }
 }
 

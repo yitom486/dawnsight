@@ -27,6 +27,7 @@ dawnsight-mcp.workspace = true
 dawnsight-media.workspace = true
 dawnsight-subtitle.workspace = true
 dawnsight-asr.workspace = true
+dawnsight-updater.workspace = true
 tauri = { version = "2", default-features = false, features = ["wry", "compression", "dynamic-acl", "x11", "dbus"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"

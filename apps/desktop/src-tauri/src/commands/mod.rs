@@ -9,4 +9,5 @@ pub mod notes;
 pub mod player;
 pub mod subtitle;
 pub mod system;
+pub mod updater;
 pub mod ytdl;

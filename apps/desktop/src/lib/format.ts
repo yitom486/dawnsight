@@ -59,6 +59,12 @@ const ERROR_FALLBACK: Record<string, string> = {
   IoError: "笔记读写失败",
   NotFound: "找不到该笔记",
   InvalidNote: "笔记无效",
+  // Updater
+  CheckFailed: "无法检查应用更新，请检查网络后重试",
+  NoUpdateAvailable: "当前已是最新版本，或请先重新检查更新",
+  VerificationFailed: "更新包安全校验未通过，请重试或前往发布页下载",
+  InstallFailed: "安装更新失败，请关闭占用后重试或前往发布页下载",
+  NotSupported: "当前运行环境不支持应用内自动更新，请前往发布页下载",
 };
 
 function hasCjk(text: string): boolean {

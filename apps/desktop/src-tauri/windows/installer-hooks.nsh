@@ -65,6 +65,16 @@
       DeleteRegKey HKCU "${LEGACY_UNINSTKEY}"
     ${EndIf}
   ${EndIf}
+
+  ; Seed the local baseline copy on fresh/manual installs ($UpdateMode = 0)
+  ; so the very first in-app update can download a FastCDC .blockmap delta.
+  ${If} $UpdateMode = 0
+    ClearErrors
+    CreateDirectory "$LOCALAPPDATA\${BUNDLEID}\updater-cache"
+    CopyFiles /SILENT "$EXEPATH" "$LOCALAPPDATA\${BUNDLEID}\updater-cache\base-${VERSION}.exe"
+    ClearErrors
+  ${EndIf}
+
   Pop $R4
   Pop $R3
   Pop $R2

@@ -142,6 +142,32 @@ jobs:
           releaseDraft: true
           prerelease: false
 
+      - name: Repack macOS updater tarball with rsyncable gzip
+        if: matrix.platform == 'macos'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install gnu-tar pigz
+          MACOS_BUNDLE_DIR="target/release/bundle/macos"
+          if [ ! -d "$MACOS_BUNDLE_DIR/Dawnsight.app" ]; then
+            echo "::error::Missing $MACOS_BUNDLE_DIR/Dawnsight.app"
+            exit 1
+          fi
+          rm -f "$MACOS_BUNDLE_DIR"/*.app.tar.gz "$MACOS_BUNDLE_DIR"/*.app.tar.gz.sig
+          COPYFILE_DISABLE=1 gtar --sort=name --no-xattrs -C "$MACOS_BUNDLE_DIR" -cf - Dawnsight.app \
+            | pigz -R > "$MACOS_BUNDLE_DIR/Dawnsight.app.tar.gz"
+          bun run tauri signer sign "$MACOS_BUNDLE_DIR/Dawnsight.app.tar.gz" </dev/null
+          cargo run --release -p dawnsight-updater --bin dawnsight-blockmap -- \
+            verify-sig \
+            "$MACOS_BUNDLE_DIR/Dawnsight.app.tar.gz" \
+            "$MACOS_BUNDLE_DIR/Dawnsight.app.tar.gz.sig" \
+            apps/desktop/src-tauri/tauri.conf.json
+          cp "$MACOS_BUNDLE_DIR/Dawnsight.app.tar.gz" "$MACOS_BUNDLE_DIR/Dawnsight_aarch64.app.tar.gz"
+          cp "$MACOS_BUNDLE_DIR/Dawnsight.app.tar.gz.sig" "$MACOS_BUNDLE_DIR/Dawnsight_aarch64.app.tar.gz.sig"
+
       - name: Upload built installers as workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -178,10 +204,41 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-release-blockmap
+
       - uses: actions/download-artifact@v4
         with:
           pattern: lumina-*
           path: public-assets
+
+      - name: Generate and verify FastCDC blockmaps
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p dawnsight-updater --bin dawnsight-blockmap
+          BLOCKMAP_BIN="target/release/dawnsight-blockmap"
+
+          generate_blockmap() {
+            local asset="$1"
+            local out="${asset}.blockmap"
+            "$BLOCKMAP_BIN" generate "$asset" "$out"
+            "$BLOCKMAP_BIN" verify "$asset" "$out"
+          }
+
+          shopt -s nullglob
+          for f in public-assets/lumina-windows/*-setup.exe public-assets/lumina-macos/*.app.tar.gz; do
+            generate_blockmap "$f"
+          done
+          if [ "$SKIP_LINUX" != "true" ]; then
+            for f in public-assets/lumina-linux/*.AppImage; do
+              generate_blockmap "$f"
+            done
+          fi
 
       - name: Verify complete three-platform asset set and stage draft
         shell: bash
@@ -221,13 +278,16 @@ jobs:
           require_asset public-assets/lumina-windows '*.exe'
           require_asset public-assets/lumina-windows '*.msi'
           require_asset public-assets/lumina-windows '*-setup.exe.sig'
+          require_asset public-assets/lumina-windows '*-setup.exe.blockmap'
           require_asset public-assets/lumina-macos '*.dmg'
           require_asset public-assets/lumina-macos '*.app.tar.gz'
           require_asset public-assets/lumina-macos '*.app.tar.gz.sig'
+          require_asset public-assets/lumina-macos '*.app.tar.gz.blockmap'
           if [ "$SKIP_LINUX" != "true" ]; then
             require_asset public-assets/lumina-linux '*.AppImage'
             require_asset public-assets/lumina-linux '*.deb'
             require_asset public-assets/lumina-linux '*.AppImage.sig'
+            require_asset public-assets/lumina-linux '*.AppImage.blockmap'
           fi
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
@@ -322,6 +382,17 @@ jobs:
           for platform in $REQUIRED; do
             if ! jq -e --arg p "$platform" '.[$p] | (.signature | length > 0) and (.url | length > 0)' "$PLATFORMS" >/dev/null; then
               echo "::error::missing updater metadata for ${platform}"
+              exit 1
+            fi
+          done
+
+          RELEASE_ASSET_NAMES="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
+          for platform in $REQUIRED; do
+            bundle_url="$(jq -r --arg p "$platform" '.[$p].url' "$PLATFORMS")"
+            bundle_name="${bundle_url##*/}"
+            blockmap_name="${bundle_name}.blockmap"
+            if ! grep -Fxq "$blockmap_name" <<<"$RELEASE_ASSET_NAMES"; then
+              echo "::error::missing blockmap asset ${blockmap_name} for ${platform}"
               exit 1
             fi
           done

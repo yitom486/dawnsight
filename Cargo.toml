@@ -11,6 +11,7 @@ members = [
     "crates/dawnsight-media",
     "crates/dawnsight-subtitle",
     "crates/dawnsight-asr",
+    "crates/dawnsight-updater",
 ]
 resolver = "2"
 
@@ -25,4 +26,5 @@ dawnsight-mcp = { path = "crates/dawnsight-mcp" }
 dawnsight-media = { path = "crates/dawnsight-media" }
 dawnsight-subtitle = { path = "crates/dawnsight-subtitle" }
 dawnsight-asr = { path = "crates/dawnsight-asr" }
+dawnsight-updater = { path = "crates/dawnsight-updater" }
 rusqlite = { version = "0.32", features = ["bundled"] }

@@ -50,6 +50,12 @@ describe("formatPlayerError", () => {
     expect(formatPlayerError({ code: "NoAgentOutput" })).toBe(
       "字幕任务未返回有效结果，请重试",
     );
+    expect(formatPlayerError({ code: "CheckFailed" })).toBe(
+      "无法检查应用更新，请检查网络后重试",
+    );
+    expect(formatPlayerError({ code: "VerificationFailed" })).toBe(
+      "更新包安全校验未通过，请重试或前往发布页下载",
+    );
   });
 
   it("never surfaces details even when present", () => {
