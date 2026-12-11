@@ -3,6 +3,7 @@
 ## Unreleased — 应用内自动更新与增量更新
 
 - 聊天组件更新至 Montree Chat `0.5.0`，改善流式回复尾部显示、多行 GenUI 解析和配额徽章状态。
+- 内置 ACP Client 更新至 `0.4.5`，修复 OpenCode 额度查询选中失效凭据时的回退。
 - **应用内自动更新**：启动后静默检查一次（标题栏非打扰提示，不遮挡原生视频画面），支持在「关于 Dawnsight」中手动检查、查看更新说明、实时查看下载进度并一键安装/重启。
 - **跨平台 FastCDC `.blockmap` 增量更新**：新增 `dawnsight-updater` 与 `dawnsight-blockmap`，通过 HTTP Range 仅拉取变动数据块并复用本地基线，经 SHA-256 与官方 Ed25519 minisign 签名双重校验后安装；遇冷缓存、网络代理不支持 Range 或校验异常时自动回退全量下载。
 - **三端增量打包适配**：Windows NSIS 改为非固实压缩模板并在首次手动安装时写入基线缓存；macOS 发布包改用确定性 `gtar` + `pigz -R` 重压并重签；Linux AppImage 直接复用当前运行镜像作为基线。
