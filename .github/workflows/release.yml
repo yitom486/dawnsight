@@ -141,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install gnu-tar pigz
-          MACOS_BUNDLE_DIR="target/release/bundle/macos"
+          MACOS_BUNDLE_DIR="$GITHUB_WORKSPACE/target/release/bundle/macos"
           if [ ! -d "$MACOS_BUNDLE_DIR/Dawnsight.app" ]; then
             echo "::error::Missing $MACOS_BUNDLE_DIR/Dawnsight.app"
             exit 1
