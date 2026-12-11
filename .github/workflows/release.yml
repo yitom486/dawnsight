@@ -143,7 +143,6 @@ jobs:
 
       - name: Compile release dependencies without bundles
         if: env.WARM_RELEASE_CACHE == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
-        shell: bash
         run: bun run tauri build --no-bundle --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
 
       - name: Run release quality gates
