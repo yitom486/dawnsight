@@ -50,6 +50,13 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Restore Windows validation dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-ci-windows
+          shared-key: validate
+          save-if: 'false'
+
       - name: Setup native tools
         uses: ./.github/actions/setup-native-tools
         with:
@@ -328,6 +335,8 @@ jobs:
           if [ "$SKIP_LINUX" != "true" ]; then
             require_asset public-assets/lumina-linux '*.AppImage'
             require_asset public-assets/lumina-linux '*.deb'
+            require_asset public-assets/lumina-linux '*.rpm'
+            require_asset public-assets/lumina-linux '*.rpm.sig'
             require_asset public-assets/lumina-linux '*.AppImage.sig'
             require_asset public-assets/lumina-linux '*.AppImage.blockmap'
           fi

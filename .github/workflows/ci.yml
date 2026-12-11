@@ -186,13 +186,14 @@ jobs:
 
       - name: Build Windows debug installers
         if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
-        run: bun run tauri build --debug
+        run: bun run tauri build --debug --config '{"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}'
 
       - name: Upload Windows installers
         if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Dawnsight-windows-x64-debug
+          compression-level: 0
           path: |
             target/debug/bundle/msi/*.msi
             target/debug/bundle/nsis/*.exe
@@ -216,6 +217,13 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Restore Windows validation dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-ci-windows
+          shared-key: validate
+          save-if: 'false'
+
       - name: Setup native tools
         uses: ./.github/actions/setup-native-tools
         with:
@@ -231,8 +239,17 @@ jobs:
           }
           & "$dir/yt-dlp.exe" --version
 
+      - name: Restore Bun packages from CI
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: ci-${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ci-${{ runner.os }}-bun-
+
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
       # tauri.conf.json bundles bin/acp-engine as an externalBin; the app's
       # build script fails without it. Compiled from @yitom/acp-client.

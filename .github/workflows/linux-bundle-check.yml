@@ -1,6 +1,6 @@
 name: Linux bundle check
 
-# Builds only the Linux AppImage + deb (no signing, no publishing) and checks
+# Builds the Linux AppImage, deb, and RPM without signing or publishing and checks
 # that the bundled acp-engine sidecar survives packaging: present, executable,
 # resolvable by ldd and able to start. v0.4.2 shipped without Linux because
 # linuxdeploy rewrote the sidecar's rpath and broke it; this catches that class
@@ -16,6 +16,7 @@ on:
       - "apps/desktop/src-tauri/tauri*.conf.json"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "scripts/build-acp-engine.mjs"
+      - "package.json"
   push:
     branches: [master]
     paths:
@@ -24,9 +25,14 @@ on:
       - "apps/desktop/src-tauri/tauri*.conf.json"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "scripts/build-acp-engine.mjs"
+      - "package.json"
 
 permissions:
   contents: read
+
+concurrency:
+  group: dawnsight-linux-bundle-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bundle:
@@ -55,15 +61,27 @@ jobs:
         with:
           platform: linux
 
+      - name: Restore Bun packages from CI
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: ci-${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ci-${{ runner.os }}-bun-
+
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
       - name: Build ACP engine sidecar
         run: node scripts/build-acp-engine.mjs
 
       - name: Build Linux bundles
         working-directory: apps/desktop
-        run: bun run tauri build --bundles appimage,deb --verbose
+        run: bun run tauri build --bundles appimage,deb,rpm --verbose
+
+      - name: Install RPM inspection tools
+        run: sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
 
       - name: Check bundled acp-engine
         shell: bash
@@ -72,7 +90,8 @@ jobs:
           bundle="$GITHUB_WORKSPACE/target/release/bundle"
           appimage="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
           deb="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' -print -quit)"
-          test -n "$appimage" && test -n "$deb"
+          rpm_bundle="$(find "$bundle/rpm" -maxdepth 1 -name '*.rpm' -print -quit)"
+          test -n "$appimage" && test -n "$deb" && test -n "$rpm_bundle"
 
           check_engine() {
             local label="$1" root="$2"
@@ -103,3 +122,9 @@ jobs:
           debroot="$(mktemp -d)"
           dpkg-deb -x "$deb" "$debroot"
           check_engine "deb" "$debroot"
+
+          test "$(rpm -qp --queryformat '%{PAYLOADCOMPRESSOR}' "$rpm_bundle")" = zstd
+          ls -lh "$rpm_bundle"
+          rpmroot="$(mktemp -d)"
+          (cd "$rpmroot" && rpm2cpio "$rpm_bundle" | cpio -id --quiet --no-absolute-filenames)
+          check_engine "RPM" "$rpmroot"
