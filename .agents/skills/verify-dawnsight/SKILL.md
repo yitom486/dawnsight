@@ -52,5 +52,5 @@ node scripts/test-playback-fixture.mjs
 
 - `Validate (frontend)`（Ubuntu）：Bun 依赖缓存、`fetch-pinned-archive.test.mjs`、`bun run lint:all`、`bun run test`、`bun run build`。
 - `Validate (linux|windows|macos)`：原生工具安装（`.github/actions/setup-native-tools`）、ACP sidecar 构建与冒烟、Rust 测试与 `clippy`。仅 Linux 运行 `cargo fmt --all --check` 与 `chapter_blackbox_stdio`。
-- `Build Windows debug installers`：仅在 `master` push、`workflow_dispatch`、或 PR 改动打包/原生/CI 相关路径时执行；普通 PR 仍保留 `test-playback-fixture.mjs` 确定性播放验证。
+- `Build Windows debug installers`：手动运行时构建。推送或 PR 涉及打包、依赖、原生工具或发布配置时构建，无法比对变更时也构建。Windows 的 `test-playback-fixture.mjs` 在每次 CI 都执行。
 - `Linux bundle check`（`.github/workflows/linux-bundle-check.yml`）：涉及 Linux 打包或 `acp-engine` 改动时解包 AppImage / deb 校验 `/usr/share/dawnsight/acp-engine` 可启动。

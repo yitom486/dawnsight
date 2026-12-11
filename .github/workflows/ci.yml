@@ -72,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ matrix.platform == 'windows' && github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: ${{ matrix.platform == 'windows' && '0' || '1' }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -139,46 +139,50 @@ jobs:
       - name: Determine whether to build Windows debug installers
         id: win-bundle
         if: matrix.platform == 'windows'
-        shell: pwsh
+        shell: bash
+        env:
+          PUSH_BASE: ${{ github.event.before }}
         run: |
-          if ('${{ github.event_name }}' -ne 'pull_request') {
-            Write-Host "Building Windows debug installers (event: ${{ github.event_name }})."
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
+          case "$GITHUB_EVENT_NAME" in
+            push) base="$PUSH_BASE" ;;
+            pull_request) base='HEAD^1' ;;
+            *)
+              echo "Building Windows debug installers for $GITHUB_EVENT_NAME."
+              echo 'build=true' >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+
+          if [[ -z "$base" ]] || ! git rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
+            echo '::warning::Change base is unavailable. Building Windows debug installers.'
+            echo 'build=true' >> "$GITHUB_OUTPUT"
             exit 0
-          }
-          git rev-parse --verify 'HEAD^1' 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::warning::Base parent HEAD^1 unavailable; falling back to building Windows debug installers."
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
+          fi
+
+          if ! matched=$(git diff --name-only --no-renames "$base" HEAD -- \
+            ':(glob)apps/desktop/src-tauri/tauri*.conf.json' \
+            apps/desktop/src-tauri/build.rs \
+            apps/desktop/src-tauri/windows/ \
+            apps/desktop/src-tauri/native/ \
+            apps/desktop/src-tauri/icons/ \
+            apps/desktop/package.json \
+            package.json bun.lock Cargo.lock ':(glob)**/Cargo.toml' \
+            ':(glob)rust-toolchain*' .cargo/ \
+            scripts/build-acp-engine.mjs scripts/fetch-pinned-archive.mjs scripts/tauri-dev.mjs \
+            .github/workflows/ci.yml .github/workflows/release.yml \
+            .github/actions/setup-native-tools/); then
+            echo '::warning::Could not inspect changes. Building Windows debug installers.'
+            echo 'build=true' >> "$GITHUB_OUTPUT"
             exit 0
-          }
-          $changed = @(git diff --name-only 'HEAD^1' HEAD)
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::warning::git diff failed; falling back to building Windows debug installers."
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
-            exit 0
-          }
-          $patterns = @(
-            '^apps/desktop/src-tauri/tauri.*\.conf\.json$',
-            '^apps/desktop/src-tauri/build\.rs$',
-            '^apps/desktop/src-tauri/windows/',
-            '^apps/desktop/src-tauri/native/',
-            '^apps/desktop/src-tauri/icons/',
-            '^scripts/build-acp-engine\.mjs$',
-            '^\.github/workflows/ci\.yml$',
-            '^\.github/actions/setup-native-tools/'
-          )
-          $matched = @($changed | Where-Object {
-            $file = $_
-            $patterns | Where-Object { $file -match $_ } | Select-Object -First 1
-          })
-          if ($matched.Count -gt 0) {
-            Write-Host ("Building Windows debug installers (matched packaging/native files: {0})." -f ($matched -join ', '))
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=true"
-          } else {
-            Write-Host ("Skipping Windows debug installers for PR (no packaging/native files changed across {0} files; push to master always builds them)." -f $changed.Count)
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "build=false"
-          }
+          fi
+
+          if [[ -n "$matched" ]]; then
+            printf 'Building Windows debug installers for these changes:\n%s\n' "$matched"
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Skipping Windows debug installers for this change.'
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build Windows debug installers
         if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
