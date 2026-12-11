@@ -41,17 +41,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry and build metadata
-        uses: actions/cache@v4
+      - name: Restore release dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: linux-bundle-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            linux-bundle-cargo-
-            release-linux-cargo-
+          prefix-key: v1-release-linux-${{ runner.arch }}
+          shared-key: release-build
+          key: ${{ hashFiles('apps/desktop/src-tauri/native/**/VERSION', '.github/actions/setup-native-tools/action.yml') }}
+          cache-bin: 'false'
+          save-if: 'false'
 
       - name: Setup native tools
         uses: ./.github/actions/setup-native-tools
