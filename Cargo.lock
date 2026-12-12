@@ -10,13 +10,15 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentpools"
-version = "0.1.10"
-source = "git+https://github.com/yitom486/agentpools.git?rev=a00002e4a431f6e3732647de88b9d239489c2c23#a00002e4a431f6e3732647de88b9d239489c2c23"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fd491624e272a6f239230781388a448c237384123915e80c72e5df2e72c4704"
 
 [[package]]
 name = "agentpools-acp-engine"
-version = "0.1.10"
-source = "git+https://github.com/yitom486/agentpools.git?rev=a00002e4a431f6e3732647de88b9d239489c2c23#a00002e4a431f6e3732647de88b9d239489c2c23"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78d8cdaad8777e54552c4b2ea252e047641352c246e4ab7903c5c2e0d57b8e1c"
 dependencies = [
  "agentpools",
  "agentpools-transport",
@@ -26,8 +28,9 @@ dependencies = [
 
 [[package]]
 name = "agentpools-transport"
-version = "0.1.10"
-source = "git+https://github.com/yitom486/agentpools.git?rev=a00002e4a431f6e3732647de88b9d239489c2c23#a00002e4a431f6e3732647de88b9d239489c2c23"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3afec5d81fba17af241e4f0dbb45aaeade1bef9a6a03dca8ea4e950f18a574ad"
 dependencies = [
  "agentpools",
  "serde_json",

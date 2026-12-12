@@ -16,9 +16,8 @@ pkg-config = "0.3"
 [dependencies]
 dawnsight-core.workspace = true
 dawnsight-ai.workspace = true
-# Pinned to agentpools commit containing agentpools-acp-engine sidecar backend.
-agentpools = { git = "https://github.com/yitom486/agentpools.git", rev = "a00002e4a431f6e3732647de88b9d239489c2c23" }
-agentpools-acp-engine = { git = "https://github.com/yitom486/agentpools.git", rev = "a00002e4a431f6e3732647de88b9d239489c2c23" }
+agentpools = "0.1.11"
+agentpools-acp-engine = "0.1.11"
 dawnsight-library.workspace = true
 dawnsight-notes.workspace = true
 dawnsight-player.workspace = true
