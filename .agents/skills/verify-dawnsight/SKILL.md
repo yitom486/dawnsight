@@ -30,6 +30,7 @@ node --test scripts/fetch-pinned-archive.test.mjs
 ```bash
 cargo fmt --all --check
 cargo test --workspace --lib
+cargo test --locked -p dawnsight-updater --test delta_loopback
 cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
 cargo clippy --workspace --all-targets -- -D warnings
 ```
@@ -51,6 +52,6 @@ node scripts/test-playback-fixture.mjs
 ## 5. GitHub Actions CI 分工
 
 - `Validate (frontend)`（Ubuntu）：Bun 依赖缓存、`fetch-pinned-archive.test.mjs`、`bun run lint:all`、`bun run test`、`bun run build`。
-- `Validate (linux|windows|macos)`：原生工具安装（`.github/actions/setup-native-tools`）、ACP sidecar 构建与冒烟、Rust 测试与 `clippy`。仅 Linux 运行 `cargo fmt --all --check` 与 `chapter_blackbox_stdio`。
+- `Validate (linux|windows|macos)`：原生工具安装（`.github/actions/setup-native-tools`）、ACP sidecar 构建与冒烟、Rust 测试与 `clippy`。仅 Linux 运行 `cargo fmt --all --check`、增量更新回环测试 `delta_loopback` 与 `chapter_blackbox_stdio`。
 - `Build Windows debug installers`：手动运行时构建。推送或 PR 涉及打包、依赖、原生工具或发布配置时构建，无法比对变更时也构建。Windows 的 `test-playback-fixture.mjs` 在每次 CI 都执行。
 - `Linux bundle check`（`.github/workflows/linux-bundle-check.yml`）：涉及 Linux 打包或 `acp-engine` 改动时解包 AppImage 和 deb，校验 `/usr/share/dawnsight/acp-engine` 可启动。手动启用 `include_rpm` 可同时验证 RPM 的压缩格式、解包和 sidecar 启动。

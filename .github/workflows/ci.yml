@@ -121,6 +121,10 @@ jobs:
         if: matrix.platform == 'linux'
         run: cargo test --workspace --lib
 
+      - name: Test delta updates and fallback (Linux)
+        if: matrix.platform == 'linux'
+        run: cargo test --locked -p dawnsight-updater --test delta_loopback
+
       - name: Run MCP stdio blackbox tests (Linux)
         if: matrix.platform == 'linux'
         run: cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
