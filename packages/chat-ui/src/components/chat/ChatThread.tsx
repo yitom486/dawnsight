@@ -196,6 +196,31 @@ export const ChatThread = memo(function ChatThread({
     [],
   );
 
+  // One turn can stream multiple ordered `role: "agent"` segments separated by
+  // tool/thought/plan messages. Turn-level projections (final shortcut answer
+  // normalization, structured cards, annotation proposals, save-note footer)
+  // belong strictly to the turn's latest agent message; earlier segments render
+  // and copy only their own `message.text`.
+  const primaryAgentMessageIdByTurnId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const msg of messages) {
+      if (msg.role !== "agent") continue;
+      const turn = findTurnByMessageId(msg.id);
+      if (turn) {
+        map.set(turn.id, msg.id);
+      }
+    }
+    return map;
+  }, [messages, turns, findTurnByMessageId]);
+
+  const isPrimaryAgentMessage = useCallback(
+    (message: ChatMessage, turn: ChatTurn): boolean => {
+      const primaryId = primaryAgentMessageIdByTurnId.get(turn.id);
+      return !primaryId || primaryId === message.id;
+    },
+    [primaryAgentMessageIdByTurnId],
+  );
+
   // Keep external `viewportRef` synced to `@yitom/chat-ui`'s internal
   // `[data-testid="chat-viewport"]` element so history scroll-to-top works.
   useLayoutEffect(() => {
@@ -220,9 +245,41 @@ export const ChatThread = memo(function ChatThread({
       const turn = findTurnByMessageId(message.id);
       if (!turn) return undefined;
 
+      const isPrimary = isPrimaryAgentMessage(message, turn);
+      if (!isPrimary) {
+        const segmentText = message.text;
+        if (!segmentText.trim()) return <></>;
+        const structured = parseAssistantBlocksText(segmentText, {
+          streaming: Boolean(message.streaming),
+        });
+        const richBlocks = structured?.blocks ?? [];
+        if (richBlocks.length > 0) {
+          return (
+            <RichBlockRenderer
+              blocks={richBlocks}
+              onAction={onAssistantAction}
+              renderMarkdown={(markdown, opts) =>
+                hostMarkdown ? (
+                  hostMarkdown(markdown, {
+                    streaming: opts?.streaming ?? Boolean(message.streaming),
+                  })
+                ) : (
+                  <span className="whitespace-pre-wrap break-words">{markdown}</span>
+                )
+              }
+            />
+          );
+        }
+        return undefined;
+      }
+
       const isRunning = turn.status === "streaming";
       const isError = turn.status === "error";
-      const sourceText = normalizeAnswer ? normalizeAnswer(turn) : message.text;
+      const sourceText = isRunning
+        ? message.text
+        : normalizeAnswer
+          ? normalizeAnswer(turn)
+          : message.text;
 
       if (isError) {
         return (
@@ -294,6 +351,7 @@ export const ChatThread = memo(function ChatThread({
     },
     [
       findTurnByMessageId,
+      isPrimaryAgentMessage,
       normalizeAnswer,
       renderStructuredAnswer,
       onAssistantAction,
@@ -306,7 +364,9 @@ export const ChatThread = memo(function ChatThread({
       const turn = findTurnByMessageId(message.id);
       if (!turn) return message.text;
       if (turn.status === "error" || turn.status === "streaming") return "";
-      const sourceText = normalizeAnswer ? normalizeAnswer(turn) : message.text;
+      const isPrimary = isPrimaryAgentMessage(message, turn);
+      const sourceText =
+        isPrimary && normalizeAnswer ? normalizeAnswer(turn) : message.text;
       if (!sourceText.trim()) return "";
       const structured = parseAssistantBlocksText(sourceText, { streaming: false });
       const richBlocks = structured?.blocks ?? [];
@@ -314,7 +374,7 @@ export const ChatThread = memo(function ChatThread({
         ? blocksToPlainText(richBlocks)
         : stripInlineGenUiForCopy(sourceText);
     },
-    [findTurnByMessageId, normalizeAnswer],
+    [findTurnByMessageId, isPrimaryAgentMessage, normalizeAnswer],
   );
 
   const handleInlineGenUiAction = useCallback(
@@ -401,6 +461,7 @@ export const ChatThread = memo(function ChatThread({
         return turn.anchorMs != null ? (renderAnchorChip?.(turn.anchorMs) ?? null) : null;
       }
       if (message.role === "agent") {
+        if (!isPrimaryAgentMessage(message, turn)) return null;
         if (turn.annotationProposalSaved) {
           return (
             <div className="mt-2 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-[length:var(--text-chat-meta)] leading-[var(--text-chat-meta--line-height)] text-success-foreground">
@@ -414,17 +475,29 @@ export const ChatThread = memo(function ChatThread({
       }
       return null;
     },
-    [findTurnByMessageId, renderAnchorChip, renderAnnotationProposal],
+    [
+      findTurnByMessageId,
+      isPrimaryAgentMessage,
+      renderAnchorChip,
+      renderAnnotationProposal,
+    ],
   );
 
   const renderMessageFooter = useCallback(
     (message: ChatMessage): ReactNode => {
       if (message.role !== "agent" || !renderMessageFooterExtra) return null;
       const turn = findTurnByMessageId(message.id);
-      if (!turn || turn.status !== "done" || !turn.answer.trim()) return null;
+      if (
+        !turn ||
+        !isPrimaryAgentMessage(message, turn) ||
+        turn.status !== "done" ||
+        !turn.answer.trim()
+      ) {
+        return null;
+      }
       return renderMessageFooterExtra(turn);
     },
-    [findTurnByMessageId, renderMessageFooterExtra],
+    [findTurnByMessageId, isPrimaryAgentMessage, renderMessageFooterExtra],
   );
 
   const renderPlanCard = useCallback(

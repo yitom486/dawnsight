@@ -923,4 +923,102 @@ describe("ChatThread answer operations", () => {
     fireEvent.click(trigger.closest("button") as Element);
     expect(screen.queryByText("已读取该段台词")).not.toBeInTheDocument();
   });
+
+  it("renders each agent segment independently without overwriting earlier bubbles with turn.answer or duplicating turn extras", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const streamingTurn = makeTurn({
+      id: "multi-seg-1",
+      userText: "分析这一段",
+      answer: "第二段最终回答",
+      status: "streaming",
+      showActivities: true,
+    });
+    const makeMessages = (isStreaming: boolean) => [
+      {
+        id: "m-user",
+        role: "user" as const,
+        text: "分析这一段",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: "m-agent-1",
+        role: "agent" as const,
+        text: "第一段阶段说明",
+        createdAt: 2,
+        updatedAt: 2,
+        streaming: false,
+      },
+      {
+        id: "m-thought",
+        role: "thought" as const,
+        text: "已分析该段内容",
+        createdAt: 3,
+        updatedAt: 3,
+        streaming: false,
+      },
+      {
+        id: "m-agent-2",
+        role: "agent" as const,
+        text: "第二段最终回答",
+        createdAt: 4,
+        updatedAt: 4,
+        streaming: isStreaming,
+      },
+    ];
+    const renderTurn = (turn: ChatTurn) => (
+      <QueryClientProvider client={client}>
+        <ChatThread
+          messages={makeMessages(turn.status === "streaming")}
+          prompting={turn.status === "streaming"}
+          components={{
+            ...makeDesktopSlots(),
+            resolveMessageTurn: () => turn,
+            normalizeAnswer: (t) => t.answer,
+            renderAnnotationProposal: () => (
+              <div data-testid="single-proposal">批注提议卡</div>
+            ),
+          }}
+        />
+      </QueryClientProvider>
+    );
+
+    const { container, rerender } = render(renderTurn(streamingTurn));
+    await waitFor(() => {
+      const first = container.querySelector('[data-message-id="m-agent-1"]');
+      const second = container.querySelector('[data-message-id="m-agent-2"]');
+      expect(first?.textContent).toContain("第一段阶段说明");
+      expect(first?.textContent).not.toContain("第二段最终回答");
+      expect(second?.textContent).toContain("第二段最终回答");
+      expect(second?.textContent).not.toContain("第一段阶段说明");
+    });
+
+    // Once done, turn-level proposal card and save-note footer attach only to the final segment.
+    const doneTurn = makeTurn({
+      ...streamingTurn,
+      status: "done",
+      annotationProposal: {
+        proposalId: "p-1",
+        mediaPath: "D:\\demo.mp4",
+        positionMs: 1000,
+        body: "笔记内容",
+        includeQuotes: false,
+        quotes: [],
+        previewMarkdown: "笔记内容",
+        createdAtMs: 1,
+      },
+    });
+    rerender(renderTurn(doneTurn));
+    await waitFor(() => {
+      const first = container.querySelector('[data-message-id="m-agent-1"]');
+      const second = container.querySelector('[data-message-id="m-agent-2"]');
+      expect(first?.textContent).toContain("第一段阶段说明");
+      expect(first?.textContent).not.toContain("第二段最终回答");
+      expect(second?.textContent).toContain("第二段最终回答");
+      expect(screen.getAllByTestId("single-proposal")).toHaveLength(1);
+      expect(screen.getAllByText("存为批注")).toHaveLength(1);
+    });
+  });
 });

@@ -170,6 +170,65 @@ describe("createDawnsightChatSession", () => {
     expect(exported[1]?.activities).toEqual([]);
   });
 
+  it("seals agentDraft on interleaved agentThought and plan so Codex-style streams never duplicate earlier text", () => {
+    const session = createDawnsightChatSession({
+      initialProfileId: "codex",
+      presentationMode: "release",
+    });
+    const seq = { n: 0 };
+    const turnId = session.beginTurn("codex", {
+      text: "吴贞喜的言行有哪些可疑之处",
+      images: [],
+      anchorMs: 2_951_000,
+      thinkingLevel: "verbose",
+      idSeq: seq,
+    });
+
+    session.ingestAcpEvent(
+      turnId,
+      { type: "agentMessage", text: "1. 她急于安排女儿的未来，却没有了解女儿的过去。" },
+      "verbose",
+    );
+    session.ingestAcpEvent(
+      turnId,
+      { type: "agentThought", text: "double-checking the second motive" },
+      "verbose",
+    );
+    session.ingestAcpEvent(
+      turnId,
+      { type: "agentMessage", text: "2. 恩雅直接戳穿了两种可能的动机。" },
+      "verbose",
+    );
+
+    const agentMessages = session
+      .getMessages("codex")
+      .filter((m) => m.role === "agent");
+    expect(agentMessages).toHaveLength(2);
+    expect(agentMessages[0]?.text).toBe(
+      "1. 她急于安排女儿的未来，却没有了解女儿的过去。",
+    );
+    expect(agentMessages[1]?.text).toBe("2. 恩雅直接戳穿了两种可能的动机。");
+    expect(agentMessages[1]?.text).not.toContain("她急于安排女儿的未来");
+
+    // Plan interruption also starts a clean segment without replaying prior text.
+    session.ingestAcpEvent(
+      turnId,
+      { type: "plan", text: "summarize ending" },
+      "verbose",
+    );
+    session.ingestAcpEvent(
+      turnId,
+      { type: "agentMessage", text: "3. 综上，表面上是补偿，实则是隔离。" },
+      "verbose",
+    );
+    const afterPlanAgents = session
+      .getMessages("codex")
+      .filter((m) => m.role === "agent");
+    expect(afterPlanAgents).toHaveLength(3);
+    expect(afterPlanAgents[2]?.text).toBe("3. 综上，表面上是补偿，实则是隔离。");
+    expect(afterPlanAgents[2]?.text).not.toContain("恩雅直接戳穿");
+  });
+
   it("round-trips SQLite ChatTurn snapshots through hydrateTurns and exportTurns without including notices", () => {
     const initialTurns: ChatTurn[] = [
       {

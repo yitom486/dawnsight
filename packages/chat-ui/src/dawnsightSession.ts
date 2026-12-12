@@ -135,6 +135,14 @@ function titleForProfileTurns(turns: readonly ChatTurn[]): string {
   return first ? first : CHAT_SESSION_NEW_TITLE;
 }
 
+function sealDraftSegment(meta: DawnsightTurnMeta): void {
+  const pending = meta.agentDraft.trim();
+  if (pending) {
+    meta.agentSegments.push(pending);
+  }
+  meta.agentDraft = "";
+}
+
 function lastTurnSegment(meta: DawnsightTurnMeta, fallbackText: string): string {
   const draft = meta.agentDraft.trim();
   if (draft) return draft;
@@ -704,6 +712,7 @@ export function createDawnsightChatSession(
             (m) => m.role === "thought" && Boolean(m.streaming),
           );
           if (!hasStreamingThought) {
+            sealDraftSegment(meta);
             const safeThought =
               presentationMode === "development"
                 ? "正在整理回答思路"
@@ -714,11 +723,7 @@ export function createDawnsightChatSession(
           return { fetchProposal: false };
         }
         case "toolCall": {
-          const pending = meta.agentDraft.trim();
-          if (pending) {
-            meta.agentSegments.push(pending);
-            meta.agentDraft = "";
-          }
+          sealDraftSegment(meta);
           const rawTitle = event.title ?? event.toolCallId;
           const rawStatus = event.status ?? "pending";
           meta.rawToolTitles[event.toolCallId] = rawTitle;
@@ -800,6 +805,7 @@ export function createDawnsightChatSession(
           if (thinkingLevel !== "verbose") {
             return { fetchProposal: false };
           }
+          sealDraftSegment(meta);
           meta.rawActivities = [
             ...meta.rawActivities.filter((a) => a.kind !== "plan"),
             { id: `plan-${meta.turnId}`, kind: "plan", text: event.text },
