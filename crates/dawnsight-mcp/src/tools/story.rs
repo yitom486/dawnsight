@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 
 use super::context::{
-    load_media_context, open_optional_database, resolve_effective_spoiler_scope, resolve_group_key,
-    sync_series_subtitles_in_scope,
+    host_max_spoiler_scope_with_coords, load_media_context, open_optional_database,
+    resolve_effective_spoiler_scope_with_coords, resolve_group_key, sync_series_subtitles_in_scope,
 };
 use super::{require_anchor, resolve_paths, text_result};
 
@@ -259,16 +259,61 @@ struct RecordEvidenceArg {
 struct ResolvedSeriesScope {
     series_stable_id: String,
     series_title: Option<String>,
+    season: u32,
+    episode: u32,
     root: Option<PathBuf>,
     group_key: Option<String>,
     library_index: Option<dawnsight_library::LibraryIndex>,
     metadata_context: Option<MediaMetadataContext>,
 }
 
+fn is_authoritative_series_key(stable_id: &str) -> bool {
+    stable_id.starts_with("tmdb:")
+        || stable_id.starts_with("local:group:")
+        || stable_id.starts_with("online:")
+}
+
+/// Enrich resolved scope with authoritative SQLite `(series, episode)` identity
+/// when executing inside a scoped Chapter Agent task so Chat and Chapter Agent
+/// always share the exact same `series_stable_id` and `(season, episode)` ceiling.
+fn enrich_scope_from_chapter_task(
+    database: &Database,
+    chapter_task: Option<&ChapterTaskContext>,
+    mut resolved: ResolvedSeriesScope,
+) -> ResolvedSeriesScope {
+    let Some(task) = chapter_task else {
+        return resolved;
+    };
+    let repo = database.repository();
+    if let Ok(Some(ep)) = repo.get_episode(task.episode_id) {
+        if let Some(s) = ep.season_number.and_then(|v| u32::try_from(v).ok()) {
+            if s > 0 {
+                resolved.season = s;
+            }
+        }
+        if let Some(e) = ep.episode_number.and_then(|v| u32::try_from(v).ok()) {
+            if e > 0 {
+                resolved.episode = e;
+            }
+        }
+        if let Ok(Some(series)) = repo.get_series(ep.series_id) {
+            if is_authoritative_series_key(&series.stable_id) {
+                resolved.series_stable_id = series.stable_id;
+            }
+            if resolved.series_title.is_none() && !series.title.trim().is_empty() {
+                resolved.series_title = Some(series.title);
+            }
+        }
+    }
+    resolved
+}
+
 fn resolve_series_scope(
     snapshot: &DawnsightMcpSnapshot,
     anchor: &PromptAnchor,
 ) -> ResolvedSeriesScope {
+    let season = anchor.season.unwrap_or(1);
+    let episode = anchor.episode.unwrap_or(1);
     let media_path = PathBuf::from(&anchor.media_path);
     let online_media_id = snapshot
         .online
@@ -300,6 +345,8 @@ fn resolve_series_scope(
         return ResolvedSeriesScope {
             series_stable_id,
             series_title,
+            season,
+            episode,
             root: Some(root),
             group_key,
             library_index,
@@ -327,6 +374,8 @@ fn resolve_series_scope(
     ResolvedSeriesScope {
         series_stable_id,
         series_title,
+        season,
+        episode,
         root: None,
         group_key: anchor.group_key.clone(),
         library_index: None,
@@ -504,19 +553,29 @@ pub(super) fn query_story(
         return Err("单次查询最多指定 8 个实体名称".to_string());
     }
 
+    let mut database =
+        open_optional_database(chapter_task).ok_or_else(|| "剧情记忆存储当前不可用".to_string())?;
+    let resolved = enrich_scope_from_chapter_task(
+        &database,
+        chapter_task,
+        resolve_series_scope(snapshot, anchor),
+    );
+
     let scope_arg = parsed
         .scope
         .as_deref()
         .map(|s| json!({ "scope": s }))
         .unwrap_or_else(|| json!({}));
-    let (scope, max_allowed, scope_clamped) =
-        resolve_effective_spoiler_scope(&scope_arg, anchor, chapter_task)?;
+    let (scope, max_allowed, scope_clamped) = resolve_effective_spoiler_scope_with_coords(
+        &scope_arg,
+        anchor,
+        chapter_task,
+        resolved.season,
+        resolved.episode,
+    )?;
     let include_fallback = parsed.include_transcript_fallback.unwrap_or(true);
     let limit = parsed.limit.unwrap_or(20).clamp(1, 50);
 
-    let mut database =
-        open_optional_database(chapter_task).ok_or_else(|| "剧情记忆存储当前不可用".to_string())?;
-    let resolved = resolve_series_scope(snapshot, anchor);
     ensure_cast_seeded(&mut database, &resolved);
 
     let memory = database
@@ -788,12 +847,36 @@ pub(super) fn record_story_memory(
         return Err("单次最多写入 12 条剧情记忆".to_string());
     }
 
-    let anchor_season = anchor.season.unwrap_or(1);
-    let anchor_episode = anchor.episode.unwrap_or(1);
+    let mut database =
+        open_optional_database(chapter_task).ok_or_else(|| "剧情记忆存储当前不可用".to_string())?;
+    let resolved = enrich_scope_from_chapter_task(
+        &database,
+        chapter_task,
+        resolve_series_scope(snapshot, anchor),
+    );
+
+    let anchor_season = resolved.season;
+    let anchor_episode = resolved.episode;
+    // Write ceiling can never exceed UpToEpisode (for chapter tasks with episode/full_media
+    // boundary) or UpToAnchor (for normal chat or current_position chapter tasks).
     let write_ceiling = if chapter_task.is_some() {
-        StorySpoilerScope::UpToEpisode {
-            season: anchor_season,
-            episode: anchor_episode,
+        match host_max_spoiler_scope_with_coords(
+            anchor,
+            chapter_task,
+            anchor_season,
+            anchor_episode,
+        ) {
+            StorySpoilerScope::UpToAnchor { .. } => StorySpoilerScope::UpToAnchor {
+                season: anchor_season,
+                episode: anchor_episode,
+                position_ms: anchor.position_ms,
+            },
+            StorySpoilerScope::UpToEpisode { .. } | StorySpoilerScope::FullSeries => {
+                StorySpoilerScope::UpToEpisode {
+                    season: anchor_season,
+                    episode: anchor_episode,
+                }
+            }
         }
     } else {
         StorySpoilerScope::UpToAnchor {
@@ -979,10 +1062,6 @@ pub(super) fn record_story_memory(
             },
         ));
     }
-
-    let mut database =
-        open_optional_database(chapter_task).ok_or_else(|| "剧情记忆存储当前不可用".to_string())?;
-    let resolved = resolve_series_scope(snapshot, anchor);
 
     let mut entities_upserted = 0usize;
     let mut aliases_added = 0usize;

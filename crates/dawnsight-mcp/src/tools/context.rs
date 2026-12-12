@@ -170,12 +170,12 @@ pub(super) struct EntityAggregated {
 }
 
 /// 解析宿主冻结的最大剧透授权边界（默认严格为 `up_to_anchor`）。
-pub(super) fn host_max_spoiler_scope(
+pub(super) fn host_max_spoiler_scope_with_coords(
     anchor: &PromptAnchor,
     chapter_task: Option<&ChapterTaskContext>,
+    season: u32,
+    episode: u32,
 ) -> StorySpoilerScope {
-    let anchor_season = anchor.season.unwrap_or(1);
-    let anchor_episode = anchor.episode.unwrap_or(1);
     let raw = anchor
         .max_spoiler_scope
         .as_deref()
@@ -184,13 +184,12 @@ pub(super) fn host_max_spoiler_scope(
         .filter(|value| !value.is_empty());
     match raw {
         Some("full_series") => StorySpoilerScope::FullSeries,
-        Some("episode" | "up_to_episode") => StorySpoilerScope::UpToEpisode {
-            season: anchor_season,
-            episode: anchor_episode,
-        },
+        Some("full_media" | "episode" | "up_to_episode") => {
+            StorySpoilerScope::UpToEpisode { season, episode }
+        }
         _ => StorySpoilerScope::UpToAnchor {
-            season: anchor_season,
-            episode: anchor_episode,
+            season,
+            episode,
             position_ms: anchor.position_ms,
         },
     }
@@ -205,29 +204,44 @@ pub(super) fn resolve_effective_spoiler_scope(
     anchor: &PromptAnchor,
     chapter_task: Option<&ChapterTaskContext>,
 ) -> Result<(StorySpoilerScope, StorySpoilerScope, bool), String> {
-    let requested = parse_spoiler_scope(args, anchor)?;
-    let max_allowed = host_max_spoiler_scope(anchor, chapter_task);
+    resolve_effective_spoiler_scope_with_coords(
+        args,
+        anchor,
+        chapter_task,
+        anchor.season.unwrap_or(1),
+        anchor.episode.unwrap_or(1),
+    )
+}
+
+pub(super) fn resolve_effective_spoiler_scope_with_coords(
+    args: &Value,
+    anchor: &PromptAnchor,
+    chapter_task: Option<&ChapterTaskContext>,
+    season: u32,
+    episode: u32,
+) -> Result<(StorySpoilerScope, StorySpoilerScope, bool), String> {
+    let requested = parse_spoiler_scope_with_coords(args, season, episode, anchor.position_ms)?;
+    let max_allowed = host_max_spoiler_scope_with_coords(anchor, chapter_task, season, episode);
     let (effective, clamped) = requested.intersect(max_allowed);
     Ok((effective, max_allowed, clamped))
 }
 
-/// 解析剧透边界范围（默认严格限制在当前观看锚点及之前）。
-pub(super) fn parse_spoiler_scope(
+fn parse_spoiler_scope_with_coords(
     args: &Value,
-    anchor: &PromptAnchor,
+    anchor_season: u32,
+    anchor_episode: u32,
+    position_ms: u64,
 ) -> Result<StorySpoilerScope, String> {
     let raw = args
         .get("scope")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let anchor_season = anchor.season.unwrap_or(1);
-    let anchor_episode = anchor.episode.unwrap_or(1);
     match raw {
         None | Some("up_to_anchor") => Ok(StorySpoilerScope::UpToAnchor {
             season: anchor_season,
             episode: anchor_episode,
-            position_ms: anchor.position_ms,
+            position_ms,
         }),
         Some("up_to_episode") => Ok(StorySpoilerScope::UpToEpisode {
             season: anchor_season,

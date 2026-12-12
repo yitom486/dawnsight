@@ -621,6 +621,8 @@ fn forward_engine_progress(progress: &mut ProgressEmitter, event: crate::acp::Ac
                     "dawnsight_create_chapter_outline" => "Agent 正在规划章节大纲…",
                     "dawnsight_capture_chapter_evidence" => "Agent 正在抓取章节关键帧与视觉证据…",
                     "dawnsight_update_chapter_draft" => "Agent 正在写入章节草稿与剧情主线…",
+                    "dawnsight_query_story" => "Agent 正在查阅已有剧情记忆…",
+                    "dawnsight_record_story_memory" => "Agent 正在沉淀本集人物与剧情记忆…",
                     "dawnsight_finalize_chapter_task" => "Agent 正在进行章节质量验证与入库…",
                     other => other,
                 };

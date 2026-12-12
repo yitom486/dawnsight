@@ -147,15 +147,24 @@ pub fn write_chapter_task_snapshot(
 ) -> Result<PathBuf, AcpError> {
     let environment = AppSessionEnvironment;
     let snapshot_path = environment.snapshot_path(cwd, SessionKind::Chapter);
+    let library_root = dawnsight_library::discover_library_root_for_media(media_path);
+    let indexed = library_root.as_ref().and_then(|root| {
+        let index = dawnsight_library::load_library_index(root).ok()??;
+        let (file, _group) =
+            dawnsight_library::resolve_media_in_index(&index, media_path, root).ok()??;
+        Some((file.group_key.clone(), file.season, file.episode))
+    });
     let snapshot = DawnsightMcpSnapshot {
         schema_version: crate::mcp::SNAPSHOT_SCHEMA_VERSION,
         anchor: Some(PromptAnchor {
             media_path: media_path.to_string_lossy().into_owned(),
             media_title: None,
-            library_root: None,
-            group_key: None,
-            season: None,
-            episode: None,
+            library_root: library_root
+                .as_ref()
+                .map(|root| root.to_string_lossy().into_owned()),
+            group_key: indexed.as_ref().map(|(key, _, _)| key.clone()),
+            season: indexed.as_ref().and_then(|(_, season, _)| *season),
+            episode: indexed.as_ref().and_then(|(_, _, episode)| *episode),
             position_ms,
             duration_ms: Some(duration_ms),
             sent_at_ms: SystemTime::now()
@@ -169,7 +178,7 @@ pub fn write_chapter_task_snapshot(
             transcript_window_radius_sec: None,
             max_spoiler_scope: Some(match chapter_task.spoiler_boundary.trim() {
                 "full_series" => "full_series".to_string(),
-                "episode" | "up_to_episode" => "up_to_episode".to_string(),
+                "full_media" | "episode" | "up_to_episode" => "up_to_episode".to_string(),
                 _ => "up_to_anchor".to_string(),
             }),
         }),

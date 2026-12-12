@@ -2374,3 +2374,315 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
+
+#[test]
+fn chapter_agent_distills_story_memory_shared_with_spoiler_safe_chat() {
+    let mut fixture = fixture("phase-c-multi-agent");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "phase_c_multi_agent",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+
+    // Seed authoritative series `tmdb:tv:1` with S01E01 + S01E02 and a chapter task scoped to S01E02.
+    let (ep2_task_id, ep2_attempt_id, ep2_id) = {
+        let mut db = Database::open(&fixture.database_path).expect("open db");
+        let repo = db.repository();
+        let series_id = repo
+            .insert_series(&NewSeries::new("tmdb:tv:1", "Fixture series", "tmdb"))
+            .expect("tmdb series");
+        let mut ep1 = NewEpisode::new(series_id, "s01e01", "tmdb");
+        ep1.season_number = Some(1);
+        ep1.episode_number = Some(1);
+        ep1.duration_ms = Some(12_000);
+        repo.insert_episode(&ep1).expect("ep1");
+
+        let mut ep2 = NewEpisode::new(series_id, "s01e02", "tmdb");
+        ep2.season_number = Some(1);
+        ep2.episode_number = Some(2);
+        ep2.duration_ms = Some(12_000);
+        let ep2_id = repo.insert_episode(&ep2).expect("ep2");
+
+        let mut task = NewAgentTask::new(
+            "phase-c-ep2-task",
+            "chapter_segmentation",
+            "chapter-agent.v1",
+        );
+        task.episode_id = Some(ep2_id);
+        task.status = "running".to_owned();
+        let task_id = repo.insert_agent_task(&task).expect("ep2 task");
+        let attempt_id = repo
+            .insert_agent_attempt(&NewAgentAttempt::new(
+                task_id,
+                1,
+                "initial",
+                "running",
+                "chapter-agent.v1",
+                1,
+            ))
+            .expect("ep2 attempt");
+
+        // Pre-existing S01E01 memory (e.g. recorded earlier by main chat).
+        db.record_story_memory(
+            "tmdb:tv:1",
+            &[],
+            &[dawnsight_library::StoryClaimInput {
+                kind: "fact".into(),
+                epistemic: "observed".into(),
+                status: "active".into(),
+                subject_name: Some("固定角色".into()),
+                object_name: None,
+                predicate: None,
+                title: "第一集线索".into(),
+                summary: "固定角色在第一集雨夜决定继续调查。".into(),
+                revealed_season: 1,
+                revealed_episode: 1,
+                revealed_ms: 2_000,
+                occurred_season: Some(1),
+                occurred_episode: Some(1),
+                occurred_ms: Some(2_000),
+                confidence: 0.9,
+                source_agent: "chat".into(),
+                evidence: vec![dawnsight_library::StoryEvidenceInput {
+                    season: 1,
+                    episode: 1,
+                    start_ms: 2_000,
+                    end_ms: Some(3_000),
+                    quote: Some("固定字幕：固定角色决定继续调查。".into()),
+                    media_type: "subtitle".into(),
+                }],
+            }],
+        )
+        .expect("seed ep1 memory");
+        (task_id, attempt_id, ep2_id)
+    };
+
+    // 1. Chapter Agent runs on S01E02 (anchor.season/episode intentionally None to prove
+    //    authoritative SQLite episode_id resolution + spoiler_boundary="full_media").
+    let ep2_media = fixture.root.join("Fixture.Show.S01E02.mp4");
+    let ep2_context = ChapterTaskContext {
+        task_id: ep2_task_id,
+        attempt_id: ep2_attempt_id,
+        episode_id: ep2_id,
+        database_path: fixture.database_path.to_string_lossy().into_owned(),
+        media_path: ep2_media.to_string_lossy().into_owned(),
+        duration_ms: 12_000,
+        spoiler_boundary: "full_media".to_owned(),
+        prompt_version: "chapter-agent.v1".to_owned(),
+    };
+    let mut chapter_snapshot =
+        dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("snapshot");
+    chapter_snapshot.online = None;
+    if let Some(anchor) = chapter_snapshot.anchor.as_mut() {
+        anchor.media_path = ep2_media.to_string_lossy().into_owned();
+        anchor.season = None;
+        anchor.episode = None;
+        anchor.position_ms = 0;
+        anchor.max_spoiler_scope = Some("up_to_episode".into());
+    }
+    write_chapter_task_snapshot(&fixture.snapshot_path, &chapter_snapshot, &ep2_context)
+        .expect("write ep2 chapter snapshot");
+
+    let mut chapter_agent = McpDriver::spawn(&fixture, &mut log);
+    let _ = chapter_agent.initialize(&mut log);
+
+    // Chapter Agent reads prior S01E01 story memory for recap continuity.
+    let prior = chapter_agent.call(
+        "dawnsight_query_story",
+        json!({ "scope": "up_to_episode", "includeTranscriptFallback": false }),
+        "chapter_query_prior_story",
+        &mut log,
+    );
+    assert!(!is_tool_error(&prior), "chapter query failed: {prior}");
+    assert_eq!(
+        text_payload(&prior)["claims"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // Chapter Agent creates outline -> evidence -> draft -> distills story memory -> finalizes.
+    let outline = chapter_agent.call(
+        "dawnsight_create_chapter_outline",
+        json!({
+            "chapters": [{
+                "stableId": "ep2-ch1",
+                "startMs": 0,
+                "endMs": 12_000,
+                "title": "第二集转折"
+            }]
+        }),
+        "chapter_outline_ep2",
+        &mut log,
+    );
+    assert!(!is_tool_error(&outline), "outline failed: {outline}");
+    let ch_id = text_payload(&outline)["chapters"][0]["chapterId"]
+        .as_i64()
+        .expect("chapterId");
+
+    let evidence = chapter_agent.call(
+        "dawnsight_capture_chapter_evidence",
+        json!({ "chapterId": ch_id, "timestampsMs": [4_000] }),
+        "chapter_evidence_ep2",
+        &mut log,
+    );
+    assert!(!is_tool_error(&evidence), "evidence failed: {evidence}");
+    let asset_id = text_payload(&evidence)["assets"][0]["assetId"]
+        .as_i64()
+        .expect("assetId");
+
+    let draft = chapter_agent.call(
+        "dawnsight_update_chapter_draft",
+        json!({
+            "chapterId": ch_id,
+            "title": "第二集转折",
+            "mainline": "固定角色在第二集发现神秘信件的真正寄件人。",
+            "recap": "承接第一集雨夜继续调查的决定。",
+            "outlook": "寄件人的动机仍有待揭晓。",
+            "highlights": ["信件寄件人线索曝光"],
+            "questions": ["寄件人为何隐藏身份？"],
+            "evidenceAssetIds": [asset_id],
+            "draftKey": "ep2-draft-1"
+        }),
+        "chapter_draft_ep2",
+        &mut log,
+    );
+    assert!(!is_tool_error(&draft), "draft failed: {draft}");
+
+    // Chapter Agent distills S01E02 story memory (defaults revealedSeason/Episode from ep2_id = S01E02!).
+    let distilled = chapter_agent.call(
+        "dawnsight_record_story_memory",
+        json!({
+            "entities": [{
+                "name": "神秘寄件人",
+                "kind": "character",
+                "summary": "第二集浮现的寄件人线索",
+                "firstSeenSeason": 1,
+                "firstSeenEpisode": 2,
+                "firstSeenMs": 8_000
+            }],
+            "claims": [{
+                "kind": "foreshadow",
+                "epistemic": "observed",
+                "status": "active",
+                "subject": "固定角色",
+                "object": "神秘寄件人",
+                "title": "发现神秘信件寄件人",
+                "summary": "固定角色在第二集 00:08 发现神秘信件的寄件人线索。",
+                "evidence": [{
+                    "season": 1,
+                    "episode": 2,
+                    "startMs": 8_000,
+                    "quote": "信封背面有特殊印记"
+                }]
+            }]
+        }),
+        "chapter_distill_story_memory",
+        &mut log,
+    );
+    assert!(
+        !is_tool_error(&distilled),
+        "chapter distill failed: {distilled}"
+    );
+    assert_eq!(text_payload(&distilled)["claimsUpserted"], json!(1));
+
+    // Chapter Agent cannot write beyond S01E02 (S01E03 rejected).
+    let future_err = chapter_agent.call(
+        "dawnsight_record_story_memory",
+        json!({
+            "claims": [{
+                "kind": "reveal",
+                "epistemic": "inferred",
+                "title": "第三集越界写入",
+                "summary": "不应允许",
+                "revealedSeason": 1,
+                "revealedEpisode": 3,
+                "revealedMs": 0
+            }]
+        }),
+        "chapter_future_write_rejected",
+        &mut log,
+    );
+    assert!(is_tool_error(&future_err));
+
+    let finalized = chapter_agent.call(
+        "dawnsight_finalize_chapter_task",
+        json!({}),
+        "chapter_finalize_ep2",
+        &mut log,
+    );
+    assert!(!is_tool_error(&finalized), "finalize failed: {finalized}");
+
+    // 2. Separate Main Chat process at S01E01 2_000ms: MUST NOT see Chapter Agent's S01E02
+    //    claims or chapters (hard spoiler isolation across agents!).
+    let chat_snapshot_path = fixture.root.join(".dawnsight").join("agent-context.json");
+    fixture.snapshot_path = chat_snapshot_path.clone();
+    let mut chat_snapshot = DawnsightMcpSnapshot {
+        anchor: Some(PromptAnchor {
+            media_path: fixture
+                .root
+                .join("Fixture.Show.S01E01.mp4")
+                .to_string_lossy()
+                .into_owned(),
+            media_title: Some("Fixture S01E01".into()),
+            library_root: Some(fixture.root.to_string_lossy().into_owned()),
+            group_key: Some(FIXTURE_GROUP_KEY.into()),
+            season: Some(1),
+            episode: Some(1),
+            position_ms: 2_000,
+            duration_ms: Some(12_000),
+            sent_at_ms: 2,
+            subtitle_choice_id: None,
+            transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
+        }),
+        ..DawnsightMcpSnapshot::empty()
+    };
+    dawnsight_mcp::write_snapshot(&chat_snapshot_path, &chat_snapshot).expect("chat ep1 snapshot");
+
+    let mut chat = McpDriver::spawn(&fixture, &mut log);
+    let _ = chat.initialize(&mut log);
+
+    let chat_ep1 = chat.call(
+        "dawnsight_query_story",
+        json!({ "includeTranscriptFallback": false }),
+        "chat_ep1_query_story",
+        &mut log,
+    );
+    assert!(!is_tool_error(&chat_ep1), "chat ep1 query: {chat_ep1}");
+    let ep1_payload = text_payload(&chat_ep1);
+    assert_eq!(ep1_payload["claims"].as_array().map(Vec::len), Some(1));
+    assert_eq!(ep1_payload["chapters"].as_array().map(Vec::len), Some(0));
+    assert_eq!(ep1_payload["coverage"]["analyzedChapterEpisodes"], json!(0));
+    assert!(!ep1_payload.to_string().contains("神秘寄件人"));
+    assert!(!ep1_payload.to_string().contains("第二集转折"));
+
+    // 3. Main Chat advances to S01E02 10_000ms: immediately reuses BOTH the Chapter Agent's
+    //    published chapter summary AND distilled story memory (`sourceAgent == "chapter"`).
+    if let Some(anchor) = chat_snapshot.anchor.as_mut() {
+        anchor.media_path = ep2_media.to_string_lossy().into_owned();
+        anchor.episode = Some(2);
+        anchor.position_ms = 10_000;
+    }
+    dawnsight_mcp::write_snapshot(&chat_snapshot_path, &chat_snapshot).expect("chat ep2 snapshot");
+
+    let chat_ep2 = chat.call(
+        "dawnsight_query_story",
+        json!({ "includeTranscriptFallback": false }),
+        "chat_ep2_query_story",
+        &mut log,
+    );
+    assert!(!is_tool_error(&chat_ep2), "chat ep2 query: {chat_ep2}");
+    let ep2_payload = text_payload(&chat_ep2);
+    assert_eq!(ep2_payload["claims"].as_array().map(Vec::len), Some(2));
+    assert!(ep2_payload["claims"].as_array().is_some_and(|claims| claims
+        .iter()
+        .any(
+            |c| c["sourceAgent"] == json!("chapter") && c["title"] == json!("发现神秘信件寄件人")
+        )));
+    assert_eq!(ep2_payload["chapters"].as_array().map(Vec::len), Some(1));
+    assert_eq!(ep2_payload["chapters"][0]["title"], json!("第二集转折"));
+    assert_eq!(ep2_payload["coverage"]["analyzedChapterEpisodes"], json!(1));
+
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}

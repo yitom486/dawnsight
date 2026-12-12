@@ -154,7 +154,7 @@ impl TaskId {
                 output_contract_version: "chapter_tool_workflow.v1",
                 output_skeleton: None,
                 task_rules: "This is a tool-driven chapter workflow for long-form narrative media. Follow this recommended thinking progression while freely exercising your narrative judgement: \
-1. Global Comprehension: Read the supplied dialogue transcript, episode metadata (series, season, episode, title), and background lore to identify key characters, central conflicts, and dramatic arcs. \
+1. Global Comprehension: Read the supplied dialogue transcript, episode metadata (series, season, episode, title), and background lore to identify key characters, central conflicts, and dramatic arcs. When prior-episode continuity helps bridge Chapter 1's recap or disambiguate recurring characters/foreshadowing, optionally call dawnsight_query_story within the spoiler boundary. \
 2. Outline & Structural Boundaries: Divide the episode into natural dramatic chapters based on scene transitions, objective shifts, character confrontations, or emotional turning points (avoid arbitrary mechanical time slices). Call dawnsight_create_chapter_outline first with ordered boundaries, titles, and stable ids so the UI initializes the chapter skeleton. \
 3. Visual Verification & Representative Covers: For each chapter, identify the pivotal dramatic peak, emotional climax, or iconic scene turning point. Use dawnsight_capture_chapter_evidence at those timestamps to visually verify the scene and capture high-quality chapter covers (never mechanically select the very start or end of a chapter, which are often black frames, fades, or empty pauses). \
 4. Progressive Chapter Detailing: Call dawnsight_update_chapter_draft for each chapter, enriching it with complete grounded fields: \
@@ -165,7 +165,8 @@ impl TaskId {
   - 'outlook': forward-looking tension, hook, or anticipation without giving away key twists; \
   - 'questions': 1-3 intriguing open questions for the viewer to ponder while watching; \
   - 'evidenceAssetIds': asset IDs captured in step 3. \
-5. Verification & Publication: After all chapters have valid evidence and rich content, call dawnsight_finalize_chapter_task to atomically publish. If a tool returns a validation report, correct only that chapter and retry incrementally. Keep anchors within media duration and honor spoiler limits; ordinary assistant text never declares task success.",
+5. Story Memory Distillation (Optional): Before finalizing, if this episode introduced or changed important characters, aliases, relationships, major plot events, foreshadowing, or reveals, optionally call dawnsight_record_story_memory once to persist those verified facts (epistemic='observed' with grounded episode timestamps) for future episodes and main chat. Skip casual dialogue and never let memory distillation delay or block chapter finalization. \
+6. Verification & Publication: After all chapters have valid evidence and rich content, call dawnsight_finalize_chapter_task to atomically publish. If a tool returns a validation report, correct only that chapter and retry incrementally. Keep anchors within media duration and honor spoiler limits; ordinary assistant text never declares task success.",
                 dynamic_slots: CHAPTER_SEGMENT_SLOTS,
             },
             Self::ChapterRecap => TaskDefinition {
@@ -1011,10 +1012,14 @@ mod tests {
         let update = text
             .find("dawnsight_update_chapter_draft")
             .expect("draft tool instruction");
+        let memory = text
+            .find("dawnsight_record_story_memory")
+            .expect("story memory distillation instruction");
         let finalize = text
             .find("dawnsight_finalize_chapter_task")
             .expect("finalize tool instruction");
-        assert!(outline < evidence && evidence < update && update < finalize);
+        assert!(outline < evidence && evidence < update && update < memory && memory < finalize);
+        assert!(text.contains("dawnsight_query_story"));
         assert!(text.contains("Output contract: chapter_tool_workflow.v1"));
         assert!(!text.contains("Output contract: chapter_segment.v1"));
         assert!(!text.contains("Follow the output contract exactly"));
