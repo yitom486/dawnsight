@@ -632,7 +632,9 @@ fn collect_ranked_transcript_hits(
     let mut by_key: HashMap<CueKey, (SubtitleSearchHit, Vec<String>)> = HashMap::new();
 
     for term in terms {
-        if let Ok(hits) = repo.search_series_subtitles(series_stable_id, term, scope, 24) {
+        if let Ok(hits) =
+            repo.search_series_subtitles_balanced(series_stable_id, term, scope, 3, 30)
+        {
             for hit in hits {
                 let key = (hit.season, hit.episode, hit.start_ms, hit.cue_index);
                 by_key

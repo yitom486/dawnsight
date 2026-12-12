@@ -271,13 +271,32 @@ const SPOILER_WHERE_SQL: &str = "(
 )";
 
 impl Database {
-    /// Prune subtitle index sources for episodes removed from a series library.
+    /// Prune subtitle index sources for episodes removed from a series library
+    /// (caller supplies the union of valid episodes across all roots).
     pub fn prune_stale_subtitle_sources(
         &mut self,
         series_stable_id: &str,
         valid_episodes: &[(u32, u32)],
     ) -> DatabaseResult<usize> {
         self.transaction(|repo| repo.prune_stale_subtitle_sources(series_stable_id, valid_episodes))
+    }
+
+    /// Prune stale subtitle index sources ONLY within `owned_seasons` so a
+    /// single-root view (e.g. Season 1 on `D:`) never deletes episodes stored
+    /// in another library root (e.g. Season 2 on `E:`).
+    pub fn prune_stale_subtitle_sources_for_seasons(
+        &mut self,
+        series_stable_id: &str,
+        owned_seasons: &[u32],
+        valid_episodes: &[(u32, u32)],
+    ) -> DatabaseResult<usize> {
+        self.transaction(|repo| {
+            repo.prune_stale_subtitle_sources_for_seasons(
+                series_stable_id,
+                owned_seasons,
+                valid_episodes,
+            )
+        })
     }
 
     /// Atomically index or refresh one episode's subtitle cues.
@@ -536,6 +555,114 @@ impl Repository<'_> {
         Ok(hits)
     }
 
+    /// Cross-episode balanced subtitle recall using SQLite window functions.
+    ///
+    /// Caps candidates per episode (`max_per_episode`) inside SQL and orders by
+    /// `(ep_rank ASC, season DESC, episode DESC)` so a character mentioned 30
+    /// times in Episode 1 never crowds out hits in later episodes before
+    /// application-level relevance ranking runs.
+    pub fn search_series_subtitles_balanced(
+        &self,
+        series_stable_id: &str,
+        query: &str,
+        scope: StorySpoilerScope,
+        max_per_episode: usize,
+        limit: usize,
+    ) -> DatabaseResult<Vec<SubtitleSearchHit>> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err(DatabaseError::invalid_input("字幕搜索词不能为空"));
+        }
+        let per_ep_i64 = i64::try_from(max_per_episode.clamp(1, 10)).unwrap_or(3);
+        let limit_i64 = i64::try_from(limit.clamp(1, 200)).unwrap_or(24);
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
+
+        let (sql, match_param) = if trimmed.chars().count() >= 3 {
+            (
+                format!(
+                    "WITH matched AS (
+                        SELECT c.season_number, c.episode_number, c.cue_index,
+                               c.start_ms, c.end_ms, c.text,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY c.season_number, c.episode_number
+                                   ORDER BY c.start_ms ASC, c.id ASC
+                               ) AS ep_rank
+                        FROM subtitle_cues_fts f
+                        INNER JOIN subtitle_cues c ON c.id = f.rowid
+                        WHERE subtitle_cues_fts MATCH ?2
+                          AND c.series_stable_id = ?1
+                          AND {SPOILER_WHERE_SQL}
+                    )
+                    SELECT season_number, episode_number, cue_index, start_ms, end_ms, text
+                    FROM matched
+                    WHERE ep_rank <= ?7
+                    ORDER BY ep_rank ASC, season_number DESC, episode_number DESC, start_ms ASC
+                    LIMIT ?8"
+                ),
+                escape_fts5_phrase(trimmed),
+            )
+        } else {
+            (
+                format!(
+                    "WITH matched AS (
+                        SELECT c.season_number, c.episode_number, c.cue_index,
+                               c.start_ms, c.end_ms, c.text,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY c.season_number, c.episode_number
+                                   ORDER BY c.start_ms ASC, c.id ASC
+                               ) AS ep_rank
+                        FROM subtitle_cues c
+                        WHERE c.series_stable_id = ?1
+                          AND INSTR(LOWER(c.text), LOWER(?2)) > 0
+                          AND {SPOILER_WHERE_SQL}
+                    )
+                    SELECT season_number, episode_number, cue_index, start_ms, end_ms, text
+                    FROM matched
+                    WHERE ep_rank <= ?7
+                    ORDER BY ep_rank ASC, season_number DESC, episode_number DESC, start_ms ASC
+                    LIMIT ?8"
+                ),
+                trimmed.to_string(),
+            )
+        };
+
+        let mut stmt = self
+            .connection
+            .prepare(&sql)
+            .map_err(|error| map_read_error("prepare balanced subtitle search", error))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    series_stable_id,
+                    match_param,
+                    mode,
+                    max_s,
+                    max_e,
+                    max_ms,
+                    per_ep_i64,
+                    limit_i64
+                ],
+                |row| {
+                    Ok(SubtitleSearchHit {
+                        season: u32::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                        episode: u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                        cue_index: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                        start_ms: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                        end_ms: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                        text: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(|error| map_read_error("query balanced subtitle search", error))?;
+
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row.map_err(|error| map_read_error("read balanced subtitle hit", error))?);
+        }
+        Ok(hits)
+    }
+
     /// Aggregate per-episode appearance counts and first-seen timestamps for a
     /// name across all indexed episodes within the spoiler scope.
     pub fn aggregate_series_entity_hits(
@@ -615,6 +742,29 @@ impl Repository<'_> {
         series_stable_id: &str,
         valid_episodes: &[(u32, u32)],
     ) -> DatabaseResult<usize> {
+        self.prune_stale_subtitle_sources_filtered(series_stable_id, None, valid_episodes)
+    }
+
+    pub fn prune_stale_subtitle_sources_for_seasons(
+        &self,
+        series_stable_id: &str,
+        owned_seasons: &[u32],
+        valid_episodes: &[(u32, u32)],
+    ) -> DatabaseResult<usize> {
+        let season_set: std::collections::HashSet<u32> = owned_seasons.iter().copied().collect();
+        self.prune_stale_subtitle_sources_filtered(
+            series_stable_id,
+            Some(&season_set),
+            valid_episodes,
+        )
+    }
+
+    fn prune_stale_subtitle_sources_filtered(
+        &self,
+        series_stable_id: &str,
+        owned_seasons: Option<&std::collections::HashSet<u32>>,
+        valid_episodes: &[(u32, u32)],
+    ) -> DatabaseResult<usize> {
         require_text(series_stable_id, "剧集标识不能为空")?;
         let valid_set: std::collections::HashSet<(u32, u32)> =
             valid_episodes.iter().copied().collect();
@@ -640,6 +790,11 @@ impl Repository<'_> {
         for row in rows {
             let (id, season, episode) =
                 row.map_err(|error| map_read_error("read subtitle index source row", error))?;
+            if let Some(seasons) = owned_seasons {
+                if !seasons.contains(&season) {
+                    continue;
+                }
+            }
             if !valid_set.contains(&(season, episode)) {
                 stale_ids.push(id);
             }
@@ -1080,5 +1235,121 @@ mod tests {
             )
             .expect("search pruned")
             .is_empty());
+    }
+
+    #[test]
+    fn balanced_recall_prevents_episode_one_saturation_and_season_prune_preserves_other_roots() {
+        let mut db = Database::open_in_memory().expect("open db");
+
+        // Episode 1 has 30 mentions of "林远" / "神秘信件"; Episodes 2..=15 have 1 mention each.
+        let ep1_cues: Vec<SubtitleCueInput> = (1..=30_u32)
+            .map(|i| cue(i, u64::from(i) * 5_000, &format!("林远第{i}次提到神秘信件")))
+            .collect();
+        db.sync_episode_subtitle_index("tmdb:tv:bal", 1, 1, "sidecar:e1.srt", "h1", &ep1_cues)
+            .expect("index ep1");
+        for ep in 2..=15_u32 {
+            db.sync_episode_subtitle_index(
+                "tmdb:tv:bal",
+                1,
+                ep,
+                &format!("sidecar:e{ep}.srt"),
+                &format!("h{ep}"),
+                &[cue(1, 10_000, &format!("第{ep}集林远再查神秘信件"))],
+            )
+            .expect("index later ep");
+        }
+
+        let repo = db.repository();
+        // Unbalanced search with limit 16 gets completely saturated by Ep 1.
+        let unbalanced = repo
+            .search_series_subtitles("tmdb:tv:bal", "林远", StorySpoilerScope::FullSeries, 16)
+            .expect("unbalanced");
+        assert!(unbalanced.iter().all(|h| h.episode == 1));
+
+        // Balanced search (2-char INSTR path) recalls all 15 episodes including Ep 15.
+        let balanced_short = repo
+            .search_series_subtitles_balanced(
+                "tmdb:tv:bal",
+                "林远",
+                StorySpoilerScope::FullSeries,
+                2,
+                16,
+            )
+            .expect("balanced short");
+        let short_eps: std::collections::BTreeSet<u32> =
+            balanced_short.iter().map(|h| h.episode).collect();
+        assert_eq!(short_eps.len(), 15);
+        assert!(short_eps.contains(&15));
+
+        // Balanced search (3+ char FTS5 trigram path) also recalls all 15 episodes.
+        let balanced_fts = repo
+            .search_series_subtitles_balanced(
+                "tmdb:tv:bal",
+                "神秘信件",
+                StorySpoilerScope::FullSeries,
+                2,
+                16,
+            )
+            .expect("balanced fts");
+        let fts_eps: std::collections::BTreeSet<u32> =
+            balanced_fts.iter().map(|h| h.episode).collect();
+        assert_eq!(fts_eps.len(), 15);
+        assert!(fts_eps.contains(&15));
+
+        // Multi-root season-scoped prune: S01E01 & S01E02 on root A, S02E01 on root B.
+        db.sync_episode_subtitle_index(
+            "tmdb:tv:split",
+            1,
+            1,
+            "sidecar:s1e1.srt",
+            "s1e1",
+            &[cue(1, 1_000, "第一季第一集")],
+        )
+        .expect("s1e1");
+        db.sync_episode_subtitle_index(
+            "tmdb:tv:split",
+            1,
+            2,
+            "sidecar:s1e2.srt",
+            "s1e2",
+            &[cue(1, 1_000, "第一季已删除的第二集")],
+        )
+        .expect("s1e2");
+        db.sync_episode_subtitle_index(
+            "tmdb:tv:split",
+            2,
+            1,
+            "sidecar:s2e1.srt",
+            "s2e1",
+            &[cue(1, 1_000, "第二季第一集在另一块硬盘")],
+        )
+        .expect("s2e1");
+
+        // Pruning root A (which only owns season 1, valid=[(1,1)]) deletes S01E02 but preserves S02E01.
+        let pruned = db
+            .prune_stale_subtitle_sources_for_seasons("tmdb:tv:split", &[1], &[(1, 1)])
+            .expect("season-scoped prune");
+        assert_eq!(pruned, 1);
+
+        let repo = db.repository();
+        assert!(repo
+            .get_subtitle_index_source("tmdb:tv:split", 1, 2)
+            .expect("check s1e2")
+            .is_none());
+        assert!(repo
+            .get_subtitle_index_source("tmdb:tv:split", 2, 1)
+            .expect("check s2e1")
+            .is_some());
+        assert_eq!(
+            repo.search_series_subtitles(
+                "tmdb:tv:split",
+                "另一块硬盘",
+                StorySpoilerScope::FullSeries,
+                5
+            )
+            .expect("search s2e1")
+            .len(),
+            1
+        );
     }
 }

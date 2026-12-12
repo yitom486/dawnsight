@@ -258,6 +258,15 @@ pub fn normalize_story_key(raw: &str) -> String {
         .to_lowercase()
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn validate_chars_bound(
     value: &str,
     max_chars: usize,
@@ -960,9 +969,12 @@ impl Repository<'_> {
             .unwrap_or_else(|| "_".to_string());
         let title_key = normalize_story_key(&title);
 
-        // Bucket same-episode disclosures into 5-minute windows so a later-in-episode
-        // revelation (e.g. 35:00) never overwrites an earlier milestone (e.g. 05:00)
-        // and leaks spoilers when re-watching the earlier part of the episode.
+        // Compute deterministic base key within a 5-minute time bucket.
+        // If an existing row already occupies this bucket with a substantively
+        // different summary and a strictly earlier reveal timestamp (e.g. 05:10
+        // "found letter" followed by 08:00 "identified sender"), append a
+        // content-versioned suffix so the earlier 05:10 milestone is preserved
+        // intact for viewers re-watching 06:00 while 08:00+ sees the update.
         let anchor_ms = if kind == "event" {
             input
                 .evidence
@@ -975,13 +987,43 @@ impl Repository<'_> {
             input.revealed_ms
         };
         let bucket = anchor_ms / EVENT_DEDUPE_BUCKET_MS;
-        let dedupe_key = format!(
+        let base_dedupe_key = format!(
             "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}:t{bucket}",
             input.revealed_season, input.revealed_episode
         );
+        let revealed_ms_i64 = i64::try_from(input.revealed_ms).unwrap_or(i64::MAX);
+        let existing_base: Option<(String, String, String, i64)> = self
+            .connection
+            .query_row(
+                "SELECT epistemic, status, summary, revealed_ms
+                 FROM story_claims
+                 WHERE series_stable_id = ?1 AND dedupe_key = ?2",
+                params![series_stable_id, base_dedupe_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|error| map_read_error("check existing claim version", error))?;
+
+        let dedupe_key = if let Some((ex_epistemic, ex_status, ex_summary, ex_revealed_ms)) =
+            existing_base
+        {
+            let protected_against_inferred =
+                (ex_epistemic == "observed" || ex_status == "confirmed") && epistemic == "inferred";
+            let same_content = normalize_story_key(&ex_summary) == normalize_story_key(&summary);
+            if !protected_against_inferred && !same_content && revealed_ms_i64 > ex_revealed_ms {
+                let content_hash = fnv1a_64(normalize_story_key(&summary).as_bytes());
+                format!(
+                    "{base_dedupe_key}:v{:08x}",
+                    (content_hash & 0xffff_ffff) as u32
+                )
+            } else {
+                base_dedupe_key
+            }
+        } else {
+            base_dedupe_key
+        };
 
         let ts = now_ms();
-        let revealed_ms_i64 = i64::try_from(input.revealed_ms).unwrap_or(i64::MAX);
         let occurred_ms_i64 = input
             .occurred_ms
             .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
@@ -1568,7 +1610,10 @@ impl Repository<'_> {
         let mut items = Vec::new();
         for row in rows {
             let item = row.map_err(|error| map_read_error("read story evidence", error))?;
-            if scope.allows_moment(item.season, item.episode, item.start_ms) {
+            let cutoff_ms = item.end_ms.unwrap_or(item.start_ms);
+            if scope.allows_moment(item.season, item.episode, item.start_ms)
+                && scope.allows_moment(item.season, item.episode, cutoff_ms)
+            {
                 items.push(item);
             }
         }
@@ -2225,5 +2270,149 @@ mod tests {
             )
             .expect_err("backdated observed claim must fail");
         assert!(backdated_err.message.contains("不能早于"));
+    }
+
+    #[test]
+    fn same_bucket_later_update_versions_instead_of_erasing_earlier_milestone() {
+        let mut db = Database::open_in_memory().expect("open db");
+        // Both 05:10 (310_000ms) and 08:00 (480_000ms) land in 5-minute bucket 1!
+        db.record_story_memory(
+            "tmdb:tv:ver",
+            &[],
+            &[observed_claim(
+                "foreshadow",
+                Some("林远"),
+                None,
+                None,
+                "神秘信件",
+                "05:10 男主发现神秘信件。",
+                (1, 1, 310_000),
+            )],
+        )
+        .expect("05:10 write");
+
+        db.record_story_memory(
+            "tmdb:tv:ver",
+            &[],
+            &[observed_claim(
+                "foreshadow",
+                Some("林远"),
+                None,
+                None,
+                "神秘信件",
+                "08:00 男主确认寄件人身份。",
+                (1, 1, 480_000),
+            )],
+        )
+        .expect("08:00 write");
+
+        // Repeat 08:00 write -> idempotent (still 2 versions, never 3)
+        db.record_story_memory(
+            "tmdb:tv:ver",
+            &[],
+            &[observed_claim(
+                "foreshadow",
+                Some("林远"),
+                None,
+                None,
+                "神秘信件",
+                "08:00 男主确认寄件人身份。",
+                (1, 1, 480_000),
+            )],
+        )
+        .expect("08:00 repeat");
+
+        // Query at 06:00 (360_000ms): 05:10 milestone is preserved and 08:00 is hidden!
+        let at_6min = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:ver",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec![],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::UpToAnchor {
+                        season: 1,
+                        episode: 1,
+                        position_ms: 360_000,
+                    },
+                    limit: 20,
+                },
+            )
+            .expect("06:00 query");
+        assert_eq!(at_6min.claims.len(), 1);
+        assert!(at_6min.claims[0].summary.contains("05:10"));
+        assert!(!at_6min.claims[0].summary.contains("寄件人"));
+
+        // Query at 09:00 (540_000ms): both versioned milestones are visible!
+        let at_9min = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:ver",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec![],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::UpToAnchor {
+                        season: 1,
+                        episode: 1,
+                        position_ms: 540_000,
+                    },
+                    limit: 20,
+                },
+            )
+            .expect("09:00 query");
+        assert_eq!(at_9min.claims.len(), 2);
+
+        // Long evidence span [05:00, 07:00] must not leak before end_ms (07:00)
+        db.record_story_memory(
+            "tmdb:tv:span",
+            &[],
+            &[StoryClaimInput {
+                kind: "event".into(),
+                epistemic: "observed".into(),
+                status: "active".into(),
+                subject_name: Some("林远".into()),
+                object_name: None,
+                predicate: None,
+                title: "长场景证据".into(),
+                summary: "两分钟长镜头".into(),
+                revealed_season: 1,
+                revealed_episode: 1,
+                revealed_ms: 300_000,
+                occurred_season: Some(1),
+                occurred_episode: Some(1),
+                occurred_ms: Some(300_000),
+                confidence: 0.9,
+                source_agent: "chat".into(),
+                evidence: vec![StoryEvidenceInput {
+                    season: 1,
+                    episode: 1,
+                    start_ms: 300_000,
+                    end_ms: Some(420_000),
+                    quote: Some("整段场景台词".into()),
+                    media_type: "video".into(),
+                }],
+            }],
+        )
+        .expect("span write");
+        let mid_span = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:span",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec![],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::UpToAnchor {
+                        season: 1,
+                        episode: 1,
+                        position_ms: 360_000,
+                    },
+                    limit: 10,
+                },
+            )
+            .expect("mid span query");
+        assert!(mid_span.claims[0].evidence.is_empty());
     }
 }

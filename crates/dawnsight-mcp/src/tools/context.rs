@@ -366,15 +366,20 @@ pub(super) fn sync_series_subtitles_in_scope(
     max_new_episodes: Option<usize>,
     max_elapsed_ms: Option<u128>,
 ) -> SyncSeriesResult {
-    // Prune stale index entries for episodes deleted from the library index.
+    // Prune stale index entries ONLY within seasons owned by this single library
+    // root so watching Season 1 on one drive never wipes Season 2 stored on another.
     let all_valid_episodes: Vec<(u32, u32)> = index
         .files
         .iter()
         .filter(|file| file.group_key == group_key && file.episode.is_some())
         .map(|file| (file.season.unwrap_or(1), file.episode.unwrap_or(0)))
         .collect();
-    if let Err(error) = database.prune_stale_subtitle_sources(series_stable_id, &all_valid_episodes)
-    {
+    let owned_seasons: Vec<u32> = all_valid_episodes.iter().map(|(s, _)| *s).collect();
+    if let Err(error) = database.prune_stale_subtitle_sources_for_seasons(
+        series_stable_id,
+        &owned_seasons,
+        &all_valid_episodes,
+    ) {
         tracing::warn!(
             details = ?error.details,
             "failed to prune stale subtitle index sources"

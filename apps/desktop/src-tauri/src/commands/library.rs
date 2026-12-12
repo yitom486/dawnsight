@@ -140,8 +140,9 @@ fn index_sidecars_for_roots(db_path: &Path, roots: &[PathBuf]) {
         }
     };
 
-    let mut episodes_indexed = 0usize;
-    let mut stale_pruned = 0usize;
+    let mut loaded_indices = Vec::new();
+    let mut valid_episodes_by_series: std::collections::HashMap<String, Vec<(u32, u32)>> =
+        std::collections::HashMap::new();
     for root in roots {
         let Ok(Some(index)) = dawnsight_library::load_library_index(root) else {
             continue;
@@ -165,15 +166,48 @@ fn index_sidecars_for_roots(db_path: &Path, roots: &[PathBuf]) {
                 None,
                 &first_media,
             );
-            let valid_episodes: Vec<(u32, u32)> = files
-                .iter()
-                .map(|file| (file.season.unwrap_or(1), file.episode.unwrap_or(0)))
-                .collect();
-            if let Ok(pruned) =
-                database.prune_stale_subtitle_sources(&series_stable_id, &valid_episodes)
-            {
-                stale_pruned += pruned;
+            let entry = valid_episodes_by_series
+                .entry(series_stable_id)
+                .or_default();
+            for file in &files {
+                entry.push((file.season.unwrap_or(1), file.episode.unwrap_or(0)));
             }
+        }
+        loaded_indices.push((root.clone(), index));
+    }
+
+    // Aggregate valid episodes across ALL library roots first before pruning
+    // so a show split across multiple drives (e.g. D:/Season1 and E:/Season2)
+    // never prunes the other root's indexed episodes.
+    let mut stale_pruned = 0usize;
+    for (series_stable_id, valid_episodes) in &valid_episodes_by_series {
+        if let Ok(pruned) = database.prune_stale_subtitle_sources(series_stable_id, valid_episodes)
+        {
+            stale_pruned += pruned;
+        }
+    }
+
+    let mut episodes_indexed = 0usize;
+    for (root, index) in loaded_indices {
+        for group in &index.groups {
+            if group.kind != dawnsight_library::MediaGroupKind::Series {
+                continue;
+            }
+            let files: Vec<_> = index
+                .files
+                .iter()
+                .filter(|file| file.group_key == group.key && file.episode.is_some())
+                .collect();
+            let Some(first_file) = files.first() else {
+                continue;
+            };
+            let first_media = root.join(&first_file.relative_path);
+            let series_stable_id = dawnsight_library::resolve_series_stable_id(
+                Some(&index),
+                Some(&group.key),
+                None,
+                &first_media,
+            );
 
             for file in files {
                 let season = file.season.unwrap_or(1);
