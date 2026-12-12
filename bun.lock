@@ -5,7 +5,7 @@
     "": {
       "name": "dawnsight-workspace",
       "devDependencies": {
-        "@yitom/acp-client": "0.4.5",
+        "@yitom/acp-client": "0.4.6",
         "oxlint": "^1.81.0",
       },
     },
@@ -786,7 +786,7 @@
 
     "@vitest/utils": ["@vitest/utils@3.2.7", "", { "dependencies": { "@vitest/pretty-format": "3.2.7", "loupe": "^3.1.4", "tinyrainbow": "^2.0.0" } }, "sha512-x6BDOd7dyo3PFLY3I9/HJ25X/6OurhGXk2/B9gOZNPF7XDVjeBK4k01lQE5uvDpbuheErh91qYuE1E2OEjK3Rw=="],
 
-    "@yitom/acp-client": ["@yitom/acp-client@0.4.5", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "peerDependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.330" }, "optionalPeers": ["@anthropic-ai/claude-agent-sdk"], "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-08gTSEzRd4hZbgwx4Uqa051YtVTZta0C2UEEPMJxORQTIXXceCtiMA0/7JI2ZAaGaCu0l3dfE8baQDyoOTS2xA=="],
+    "@yitom/acp-client": ["@yitom/acp-client@0.4.6", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "peerDependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.330" }, "optionalPeers": ["@anthropic-ai/claude-agent-sdk"], "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-HEVTnHt/pNgeDnCK2rH8kVul+vjRcLh0XtxpuihvxYT9O6f/PiuEp6Jwmec07/dA03Ib7Gcp95E/qQ5KzOV9vQ=="],
 
     "@yitom/chat-core": ["@yitom/chat-core@0.5.0", "", { "dependencies": { "@yitom/contracts": "^0.5.0", "hast-util-sanitize": "^5.0.2", "remark-github-blockquote-alert": "^2.1.0" } }, "sha512-TNViSAB2m3N4Mvf23QvRAvm8x7ZDWM8EWR0I0d0p6X9JVeglbnCw5jh0bweajltC7MpfIuTp5FLSuAfOGwI7jw=="],
 
