@@ -177,7 +177,7 @@ mod tests {
                 json!({ "mcpServers": [{"name":"chat-only"}], "resumeSessionId": null }),
             )
             .expect("live session");
-        for (profile_id, runtime) in [("codex", "codex-acp"), ("opencode", "opencode")] {
+        for (profile_id, runtime) in [("codex", "codex-native"), ("opencode", "opencode")] {
             let name = format!("{profile_id}.jsonl");
             let engine = fixture.engine(&name, "ok");
             let observer = engine.clone();

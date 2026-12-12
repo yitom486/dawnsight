@@ -94,12 +94,8 @@ fn build_engine_config<F>(spec: &PoolSpec<'_>, resolve_engine: F) -> Result<AcpE
 where
     F: FnOnce() -> Result<PathBuf, String>,
 {
-    let profile = spec
-        .profiles
-        .profiles
-        .iter()
-        .find(|profile| profile.id == spec.profile_id)
-        .ok_or_else(|| "agent profile is missing".to_string())?;
+    let profile = AcpService::resolve_profile(spec.profiles, Some(spec.profile_id))
+        .map_err(|err| err.details.clone().unwrap_or_else(|| err.to_string()))?;
 
     let runtime = AcpService::runtime_for(profile)
         .map_err(|err| err.details.clone().unwrap_or_else(|| err.to_string()))?;
@@ -348,8 +344,8 @@ mod tests {
     #[test]
     fn builtin_profiles_map_to_acp_engine_runtime_and_forward_effort() {
         let cases = [
-            ("codex", crate::acp::AgentKind::Codex, "codex-acp"),
-            ("claude", crate::acp::AgentKind::Claude, "claude"),
+            ("codex", crate::acp::AgentKind::Codex, "codex-native"),
+            ("claude", crate::acp::AgentKind::Claude, "claude-native"),
             ("gemini", crate::acp::AgentKind::Gemini, "gemini"),
         ];
         for (id, kind, expected_runtime) in cases {

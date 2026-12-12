@@ -170,38 +170,71 @@ impl IsolatedSession {
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<(), AcpError> {
         let runtime = AcpService::runtime_for(profile)?;
-        let (runtime_param, custom_command, custom_args): (Value, Option<String>, Vec<String>) =
-            match &runtime {
-                super::service::EngineRuntime::Builtin(id) => (json!(id), None, Vec::new()),
-                super::service::EngineRuntime::Custom(program, args) => {
-                    (json!("custom"), Some(program.clone()), args.clone())
-                }
-            };
-        let mut params = json!({
-            "runtime": runtime_param,
-            "workspaceRoot": workspace.to_string_lossy(),
-            "clientInfo": { "name": CLIENT_NAME, "version": CLIENT_VERSION },
-            "hostCapabilities": { "elicitation": { "form": false, "url": false } },
-        });
-        if let Some(cmd) = custom_command {
-            params["customCommand"] = json!(cmd);
-            params["customArgs"] = json!(custom_args);
-        }
-        if !profile.env.is_empty() {
-            params["env"] = json!(profile.env);
-        }
+        let fallback = AcpService::acp_fallback_runtime_for(&runtime);
+        let build_params = |target: &super::service::EngineRuntime, fallback_id: Option<&str>| {
+            let (runtime_param, custom_command, custom_args): (Value, Option<String>, Vec<String>) =
+                match target {
+                    super::service::EngineRuntime::Builtin(id) => (json!(id), None, Vec::new()),
+                    super::service::EngineRuntime::Custom(program, args) => {
+                        (json!("custom"), Some(program.clone()), args.clone())
+                    }
+                };
+            let mut params = json!({
+                "runtime": runtime_param,
+                "workspaceRoot": workspace.to_string_lossy(),
+                "clientInfo": { "name": CLIENT_NAME, "version": CLIENT_VERSION },
+                "hostCapabilities": { "elicitation": { "form": false, "url": false } },
+            });
+            if let Some(fallback_runtime) = fallback_id {
+                params["fallbackRuntime"] = json!(fallback_runtime);
+            }
+            if let Some(cmd) = custom_command {
+                params["customCommand"] = json!(cmd);
+                params["customArgs"] = json!(custom_args);
+            }
+            if !profile.env.is_empty() {
+                params["env"] = json!(profile.env);
+            }
+            params
+        };
         on_event(AcpEvent::Started);
-        let result = engine.call("client/connect", params);
-        result
-            .map(|_| ())
-            .map_err(|error| {
-                tracing::warn!(code = ?error.code, details = ?error.details, "isolated engine client/connect failed");
-                if error.code == AcpErrorCode::NotConfigured {
-                    error
-                } else {
-                    AcpError::spawn_failed(error.details.as_deref())
+        match engine.call("client/connect", build_params(&runtime, fallback)) {
+            Ok(_) => Ok(()),
+            Err(primary_error) => {
+                if let Some(fallback_id) = fallback {
+                    tracing::warn!(
+                        primary_runtime = ?runtime,
+                        fallback_runtime = fallback_id,
+                        code = ?primary_error.code,
+                        details = ?primary_error.details,
+                        "isolated native connect failed; falling back to ACP bridge"
+                    );
+                    let fallback_runtime =
+                        super::service::EngineRuntime::Builtin(fallback_id.to_string());
+                    return engine
+                        .call("client/connect", build_params(&fallback_runtime, None))
+                        .map(|_| ())
+                        .map_err(|error| {
+                            tracing::warn!(
+                                code = ?error.code,
+                                details = ?error.details,
+                                "isolated ACP fallback client/connect failed"
+                            );
+                            if error.code == AcpErrorCode::NotConfigured {
+                                error
+                            } else {
+                                AcpError::spawn_failed(error.details.as_deref())
+                            }
+                        });
                 }
-            })
+                tracing::warn!(code = ?primary_error.code, details = ?primary_error.details, "isolated engine client/connect failed");
+                if primary_error.code == AcpErrorCode::NotConfigured {
+                    Err(primary_error)
+                } else {
+                    Err(AcpError::spawn_failed(primary_error.details.as_deref()))
+                }
+            }
+        }
     }
 
     fn open_task_session(

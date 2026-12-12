@@ -69,6 +69,7 @@ pub struct LiveSession {
 struct AgentConnection {
     profile_id: String,
     runtime: EngineRuntime,
+    resolved_runtime: EngineRuntime,
     workspace: PathBuf,
     env: HashMap<String, String>,
     generation: u64,
@@ -151,21 +152,24 @@ impl AcpService {
         let wanted = profile_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or(&prepared.active_profile_id);
+        let normalized = Self::profile_id_for_runtime_id(wanted);
         prepared
             .profiles
             .iter()
-            .find(|profile| profile.id == wanted)
+            .find(|profile| profile.id == wanted || profile.id == normalized)
             .ok_or_else(|| AcpError::not_configured(Some("selected agent profile is missing")))
     }
 
-    /// Map a profile to the engine runtime id (or a custom program + args).
+    /// Map a profile to the preferred engine runtime id (or a custom program + args).
+    /// ChatGPT (Codex) and Claude always prefer native CLI transports; ACP bridge
+    /// runtimes (`codex-acp` / `claude`) are reserved as automatic fallbacks.
     pub(crate) fn runtime_for(
         profile: &super::model::AgentProfileInput,
     ) -> Result<EngineRuntime, AcpError> {
         use super::model::AgentKind;
         match profile.kind {
-            AgentKind::Codex => Ok(EngineRuntime::Builtin("codex-acp".to_string())),
-            AgentKind::Claude => Ok(EngineRuntime::Builtin("claude".to_string())),
+            AgentKind::Codex => Ok(EngineRuntime::Builtin("codex-native".to_string())),
+            AgentKind::Claude => Ok(EngineRuntime::Builtin("claude-native".to_string())),
             AgentKind::Cursor => Ok(EngineRuntime::Builtin("cursor-cli".to_string())),
             AgentKind::Gemini => Ok(EngineRuntime::Builtin("gemini".to_string())),
             AgentKind::Copilot => Ok(EngineRuntime::Builtin("copilot".to_string())),
@@ -186,6 +190,15 @@ impl AcpService {
                 }
                 Ok(EngineRuntime::Custom(program, profile.args.clone()))
             }
+        }
+    }
+
+    /// ACP bridge fallback runtime when a native CLI runtime cannot start.
+    pub(crate) fn acp_fallback_runtime_for(runtime: &EngineRuntime) -> Option<&'static str> {
+        match runtime {
+            EngineRuntime::Builtin(id) if id == "codex-native" => Some("codex-acp"),
+            EngineRuntime::Builtin(id) if id == "claude-native" => Some("claude"),
+            _ => None,
         }
     }
 
@@ -239,6 +252,7 @@ impl AcpService {
             .map(|list| list.iter().collect())
             .unwrap_or_default();
         let mut any_available = false;
+        let mut by_product_id: HashMap<String, usize> = HashMap::new();
         for entry in &runtime_entries {
             let Some(engine_id) = entry.get("id").and_then(Value::as_str) else {
                 continue;
@@ -253,41 +267,86 @@ impl AcpService {
             if matches!(kind, super::model::AgentKind::Codex) && available {
                 status.codex_found = true;
             }
+            let is_native_preferred = matches!(engine_id, "codex-native" | "claude-native");
+            let unified_name = match id {
+                "codex" => Some("ChatGPT"),
+                "claude" => Some("Claude"),
+                _ => None,
+            };
+            let unified_description = match id {
+                "codex" => Some("优先原生直连本机 Codex CLI，未安装时自动回退到 ACP 桥接"),
+                "claude" => Some("优先原生直连本机 Claude Code CLI，未安装时自动回退到 ACP 桥接"),
+                _ => None,
+            };
+            let command = entry
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let args: Vec<String> = entry
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let auth_hint = entry
+                .get("authHint")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            if let Some(&existing_idx) = by_product_id.get(id) {
+                if let Some(existing) = status.profiles.get_mut(existing_idx) {
+                    existing.available |= available;
+                    if is_native_preferred {
+                        if !command.is_empty() {
+                            existing.command = command;
+                            existing.args = args;
+                        }
+                        if auth_hint.is_some() {
+                            existing.auth_hint = auth_hint;
+                        }
+                    }
+                    if let Some(name) = unified_name {
+                        existing.name = name.to_string();
+                    }
+                    if let Some(description) = unified_description {
+                        existing.description = Some(description.to_string());
+                    }
+                }
+                continue;
+            }
+
+            let idx = status.profiles.len();
+            by_product_id.insert(id.to_string(), idx);
             status.profiles.push(AgentProfileStatus {
                 id: id.to_string(),
-                name: entry
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .to_string(),
-                kind,
-                command: entry
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                args: entry
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
+                name: unified_name
+                    .map(str::to_string)
+                    .or_else(|| {
+                        entry
+                            .get("name")
+                            .and_then(Value::as_str)
                             .map(str::to_string)
-                            .collect()
                     })
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| id.to_string()),
+                kind,
+                command,
+                args,
                 env: std::collections::HashMap::new(),
                 available,
                 resolved_command: None,
-                description: entry
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                auth_hint: entry
-                    .get("authHint")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                description: unified_description.map(str::to_string).or_else(|| {
+                    entry
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }),
+                auth_hint,
             });
         }
         status.available = any_available;
@@ -322,8 +381,8 @@ impl AcpService {
     fn kind_for_runtime_id(id: &str) -> super::model::AgentKind {
         use super::model::AgentKind;
         match id {
-            "codex-acp" => AgentKind::Codex,
-            "claude" => AgentKind::Claude,
+            "codex-native" | "codex-acp" | "codex" => AgentKind::Codex,
+            "claude-native" | "claude" | "claude-sdk" => AgentKind::Claude,
             "cursor-cli" => AgentKind::Cursor,
             "deepseek" => AgentKind::DeepSeek,
             "gemini" => AgentKind::Gemini,
@@ -334,12 +393,13 @@ impl AcpService {
     }
 
     /// Map an engine runtime id to the stable Dawnsight profile id. The engine
-    /// owns transport ids (`codex-acp`, `cursor-cli`); persisted hints,
-    /// snapshots and the UI key on the product ids (`codex`, `cursor`).
-    /// Unknown ids pass through unchanged (e.g. `opencode-v2`).
-    fn profile_id_for_runtime_id(id: &str) -> &str {
+    /// owns transport ids (`codex-native`, `codex-acp`, `claude-native`, `claude-sdk`,
+    /// `cursor-cli`); persisted hints, snapshots and the UI unify on product ids
+    /// (`codex`, `claude`, `cursor`). Unknown ids pass through unchanged.
+    pub(crate) fn profile_id_for_runtime_id(id: &str) -> &str {
         match id {
-            "codex-acp" => "codex",
+            "codex-native" | "codex-acp" => "codex",
+            "claude-native" | "claude-sdk" => "claude",
             "cursor-cli" => "cursor",
             _ => id,
         }
@@ -372,49 +432,97 @@ impl AcpService {
         workspace: &std::path::Path,
         profile: &super::model::AgentProfileInput,
         on_event: &mut dyn FnMut(AcpEvent),
-    ) -> Result<(), AcpError> {
+    ) -> Result<EngineRuntime, AcpError> {
         on_event(AcpEvent::Started);
         on_event(AcpEvent::Progress {
             message: format!("正在连接 Agent 运行时（{}）…", profile.name),
         });
-        // Custom profiles keep command and args separate (paths with spaces
-        // survive; mirrors agent_pool program splitting).
-        let (runtime_param, custom_command, custom_args): (Value, Option<String>, Vec<String>) =
-            match runtime {
-                EngineRuntime::Builtin(id) => (json!(id), None, Vec::new()),
-                EngineRuntime::Custom(program, args) => {
-                    (json!("custom"), Some(program.clone()), args.clone())
-                }
-            };
-        let mut params = serde_json::json!({
-            "runtime": runtime_param,
-            "workspaceRoot": workspace.to_string_lossy(),
-            "clientInfo": { "name": "dawnsight-desktop", "version": env!("CARGO_PKG_VERSION") },
-            "hostCapabilities": { "elicitation": { "form": true, "url": true } },
-            "elicitationTimeoutMs": 90000,
-        });
-        if let Some(cmd) = custom_command {
-            params["customCommand"] = json!(cmd);
-            params["customArgs"] = json!(custom_args);
-        }
-        if !profile.env.is_empty() {
-            params["env"] = json!(profile.env);
-        }
-        let result = self.call_with_updates("client/connect", params, on_event);
-        let result = result.map_err(|error| {
-            tracing::warn!(
-                code = ?error.code,
-                details = ?error.details,
-                "engine client/connect failed"
-            );
-            if error.code == AcpErrorCode::NotConfigured {
-                error
-            } else {
-                AcpError::spawn_failed(error.details.as_deref())
+        let fallback = Self::acp_fallback_runtime_for(runtime);
+        let build_params = |target: &EngineRuntime, fallback_id: Option<&str>| -> Value {
+            let (runtime_param, custom_command, custom_args): (Value, Option<String>, Vec<String>) =
+                match target {
+                    EngineRuntime::Builtin(id) => (json!(id), None, Vec::new()),
+                    EngineRuntime::Custom(program, args) => {
+                        (json!("custom"), Some(program.clone()), args.clone())
+                    }
+                };
+            let mut params = serde_json::json!({
+                "runtime": runtime_param,
+                "workspaceRoot": workspace.to_string_lossy(),
+                "clientInfo": { "name": "dawnsight-desktop", "version": env!("CARGO_PKG_VERSION") },
+                "hostCapabilities": { "elicitation": { "form": true, "url": true } },
+                "elicitationTimeoutMs": 90000,
+            });
+            if let Some(fallback_runtime) = fallback_id {
+                params["fallbackRuntime"] = json!(fallback_runtime);
             }
-        })?;
-        let _ = result;
-        Ok(())
+            if let Some(cmd) = custom_command {
+                params["customCommand"] = json!(cmd);
+                params["customArgs"] = json!(custom_args);
+            }
+            if !profile.env.is_empty() {
+                params["env"] = json!(profile.env);
+            }
+            params
+        };
+
+        let primary_result =
+            self.call_with_updates("client/connect", build_params(runtime, fallback), on_event);
+        match primary_result {
+            Ok(value) => {
+                let resolved = value
+                    .get("resolvedRuntime")
+                    .and_then(Value::as_str)
+                    .map(|id| EngineRuntime::Builtin(id.to_string()))
+                    .unwrap_or_else(|| runtime.clone());
+                Ok(resolved)
+            }
+            Err(primary_error) => {
+                if let Some(fallback_id) = fallback {
+                    tracing::warn!(
+                        primary_runtime = ?runtime,
+                        fallback_runtime = fallback_id,
+                        code = ?primary_error.code,
+                        details = ?primary_error.details,
+                        "native engine connect failed; falling back to ACP bridge"
+                    );
+                    on_event(AcpEvent::Progress {
+                        message: format!(
+                            "未检测到本机原生 CLI，正在回退到 ACP 桥接（{}）…",
+                            profile.name
+                        ),
+                    });
+                    let fallback_runtime = EngineRuntime::Builtin(fallback_id.to_string());
+                    let fallback_result = self.call_with_updates(
+                        "client/connect",
+                        build_params(&fallback_runtime, None),
+                        on_event,
+                    );
+                    return fallback_result.map(|_| fallback_runtime).map_err(|error| {
+                        tracing::warn!(
+                            code = ?error.code,
+                            details = ?error.details,
+                            "ACP fallback client/connect failed"
+                        );
+                        if error.code == AcpErrorCode::NotConfigured {
+                            error
+                        } else {
+                            AcpError::spawn_failed(error.details.as_deref())
+                        }
+                    });
+                }
+                tracing::warn!(
+                    code = ?primary_error.code,
+                    details = ?primary_error.details,
+                    "engine client/connect failed"
+                );
+                if primary_error.code == AcpErrorCode::NotConfigured {
+                    Err(primary_error)
+                } else {
+                    Err(AcpError::spawn_failed(primary_error.details.as_deref()))
+                }
+            }
+        }
     }
 
     /// Open/connect can also ask the user a question. Forward notifications
@@ -623,11 +731,12 @@ impl AcpService {
         if let Ok(mut guard) = self.connected_runtime.lock() {
             *guard = None;
         }
-        self.engine_connect(runtime, workspace, profile, on_event)?;
+        let resolved_runtime = self.engine_connect(runtime, workspace, profile, on_event)?;
         if let Ok(mut guard) = self.connected_runtime.lock() {
             *guard = Some(AgentConnection {
                 profile_id: profile.id.clone(),
                 runtime: runtime.clone(),
+                resolved_runtime,
                 workspace: workspace.to_path_buf(),
                 env: profile.env.clone(),
                 generation: self.engine.generation(),
@@ -1000,8 +1109,14 @@ impl AcpService {
             })
             .map_err(|_| AcpError::internal(Some("spawn prompt worker failed")))?;
 
+        let active_runtime = self
+            .connected_runtime
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|conn| conn.resolved_runtime.clone()))
+            .unwrap_or_else(|| runtime.clone());
         let can_steer = allow_steering
-            && matches!(&runtime, EngineRuntime::Builtin(id)
+            && matches!(&active_runtime, EngineRuntime::Builtin(id)
                 if self.engine.supports_steering(id, session.engine_gen));
         let mut steering_lease = None;
         let mut full_text = String::new();
@@ -2395,7 +2510,20 @@ mod tests {
 
     #[test]
     fn runtime_ids_translate_to_stable_product_ids() {
+        assert_eq!(
+            AcpService::profile_id_for_runtime_id("codex-native"),
+            "codex"
+        );
         assert_eq!(AcpService::profile_id_for_runtime_id("codex-acp"), "codex");
+        assert_eq!(
+            AcpService::profile_id_for_runtime_id("claude-native"),
+            "claude"
+        );
+        assert_eq!(
+            AcpService::profile_id_for_runtime_id("claude-sdk"),
+            "claude"
+        );
+        assert_eq!(AcpService::profile_id_for_runtime_id("claude"), "claude");
         assert_eq!(
             AcpService::profile_id_for_runtime_id("cursor-cli"),
             "cursor"
@@ -2409,6 +2537,56 @@ mod tests {
         assert_eq!(
             AcpService::profile_id_for_runtime_id("opencode-v2"),
             "opencode-v2"
+        );
+    }
+
+    #[test]
+    fn codex_and_claude_prefer_native_with_acp_fallback() {
+        let codex: super::super::model::AgentProfileInput = serde_json::from_value(json!({
+            "id": "codex", "name": "ChatGPT", "kind": "Codex", "command": ""
+        }))
+        .unwrap();
+        let codex_rt = AcpService::runtime_for(&codex).unwrap();
+        assert_eq!(codex_rt, EngineRuntime::Builtin("codex-native".to_string()));
+        assert_eq!(
+            AcpService::acp_fallback_runtime_for(&codex_rt),
+            Some("codex-acp")
+        );
+
+        let claude: super::super::model::AgentProfileInput = serde_json::from_value(json!({
+            "id": "claude", "name": "Claude", "kind": "Claude", "command": ""
+        }))
+        .unwrap();
+        let claude_rt = AcpService::runtime_for(&claude).unwrap();
+        assert_eq!(
+            claude_rt,
+            EngineRuntime::Builtin("claude-native".to_string())
+        );
+        assert_eq!(
+            AcpService::acp_fallback_runtime_for(&claude_rt),
+            Some("claude")
+        );
+
+        // Legacy saved profile ids still resolve to the unified product entries.
+        let hint = AgentProfilesHint {
+            active_profile_id: "codex-native".to_string(),
+            profiles: vec![codex, claude],
+        };
+        assert_eq!(
+            AcpService::resolve_profile(&hint, None).unwrap().id,
+            "codex"
+        );
+        assert_eq!(
+            AcpService::resolve_profile(&hint, Some("claude-native"))
+                .unwrap()
+                .id,
+            "claude"
+        );
+        assert_eq!(
+            AcpService::resolve_profile(&hint, Some("claude-sdk"))
+                .unwrap()
+                .id,
+            "claude"
         );
     }
 }

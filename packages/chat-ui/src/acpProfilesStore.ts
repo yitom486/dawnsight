@@ -21,6 +21,15 @@ import type {
  * registry via `syncEngineProfiles`. Only the active key is carried over,
  * and only when it still names a synced entry (validated on sync).
  */
+/** Normalize legacy transport-scoped profile ids onto the unified product ids. */
+export function normalizeProfileId(id: string): string {
+  const trimmed = id.trim();
+  if (trimmed === "codex-native" || trimmed === "codex-acp") return "codex";
+  if (trimmed === "claude-native" || trimmed === "claude-sdk") return "claude";
+  if (trimmed === "cursor-cli") return "cursor";
+  return trimmed;
+}
+
 export function mergeProfiles(
   persisted: unknown,
   fallback: AgentProfileInput[],
@@ -63,7 +72,7 @@ export const useAcpProfilesStore = create<AcpProfilesStore>()(
       profiles: defaultAgentProfiles(),
       setActiveProfileId: (activeProfileId) => set({ activeProfileId }),
       switchActiveProfileId: (id) => {
-        const next = id.trim();
+        const next = normalizeProfileId(id);
         if (!next) return;
         if (next !== get().activeProfileId) {
           useAcpSettingsStore.getState().selectModelProfile(get().activeProfileId, next);
@@ -92,11 +101,12 @@ export const useAcpProfilesStore = create<AcpProfilesStore>()(
               }),
             );
           const finalProfiles = next.length > 0 ? next : state.profiles;
+          const normalizedCurrent = normalizeProfileId(state.activeProfileId);
           const active = finalProfiles.some(
-            (item) => item.id === state.activeProfileId,
+            (item) => item.id === normalizedCurrent,
           )
-            ? state.activeProfileId
-            : (finalProfiles[0]?.id ?? state.activeProfileId);
+            ? normalizedCurrent
+            : (finalProfiles[0]?.id ?? normalizedCurrent);
           if (
             active === state.activeProfileId &&
             JSON.stringify(finalProfiles) === JSON.stringify(state.profiles)
@@ -118,7 +128,9 @@ export const useAcpProfilesStore = create<AcpProfilesStore>()(
           Pick<AcpProfilesStore, "activeProfileId" | "profiles">
         >;
         const profiles = mergeProfiles(saved.profiles, current.profiles);
-        const active = saved.activeProfileId ?? current.activeProfileId;
+        const active = normalizeProfileId(
+          saved.activeProfileId ?? current.activeProfileId,
+        );
         return {
           ...current,
           activeProfileId: profiles.some((item) => item.id === active)

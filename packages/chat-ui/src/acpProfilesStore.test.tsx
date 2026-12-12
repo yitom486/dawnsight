@@ -162,6 +162,18 @@ describe("syncEngineProfiles (engine-owned lineup)", () => {
     expect(after.activeProfileId).toBe("codex");
   });
 
+  it("normalizes legacy native and sdk profile ids onto unified codex and claude ids", () => {
+    useAcpProfilesStore.setState({ activeProfileId: "claude-native" });
+    useAcpProfilesStore.getState().syncEngineProfiles([
+      engineEntry(),
+      { ...engineEntry(), id: "claude", name: "Claude", kind: "Claude" },
+    ]);
+    expect(useAcpProfilesStore.getState().activeProfileId).toBe("claude");
+
+    useAcpProfilesStore.getState().switchActiveProfileId("codex-native");
+    expect(useAcpProfilesStore.getState().activeProfileId).toBe("codex");
+  });
+
   it("is a no-op when nothing changed (status polls stay quiet)", () => {
     resetStore([
       {
