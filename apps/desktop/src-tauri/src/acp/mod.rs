@@ -18,6 +18,7 @@ pub mod model;
 pub mod prompt_revision;
 pub mod quota;
 pub mod service;
+mod session_registry;
 pub mod settings;
 mod steering;
 pub mod updates;

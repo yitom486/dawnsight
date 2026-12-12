@@ -1599,3 +1599,24 @@ fn v4_session_hints_survive_prompt_revision_migration_with_none() {
     assert_eq!(hint.cwd, "D:/work");
     assert_eq!(hint.prompt_revision, None);
 }
+
+#[test]
+fn list_known_chat_sessions_merges_snapshots_and_hints_without_empty_ids() {
+    let database = value_or_panic(Database::open_in_memory());
+    value_or_panic(database.snapshot_upsert("codex", "", Some("D:/a"), "draft", "[]"));
+    value_or_panic(database.snapshot_upsert("codex", "ses-snap", Some("D:/a"), "draft", "[]"));
+    value_or_panic(database.snapshot_upsert("codex", "ses-both", Some("D:/a"), "draft", "[]"));
+    value_or_panic(database.hint_upsert("codex", "ses-both", "D:/a-ws", Some("rev-1")));
+    value_or_panic(database.hint_upsert("antigravity-cli", "ses-hint", "D:/b-ws", Some("rev-2")));
+
+    let known = value_or_panic(database.list_known_chat_sessions());
+    assert_eq!(known.len(), 3);
+    let both = known
+        .iter()
+        .find(|row| row.session_id == "ses-both")
+        .expect("merged row");
+    assert_eq!(both.cwd, "D:/a-ws");
+    assert_eq!(both.prompt_revision.as_deref(), Some("rev-1"));
+    assert!(known.iter().any(|row| row.session_id == "ses-snap"));
+    assert!(known.iter().any(|row| row.session_id == "ses-hint"));
+}

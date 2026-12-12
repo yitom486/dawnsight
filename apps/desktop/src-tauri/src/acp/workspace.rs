@@ -1,7 +1,7 @@
 //! ACP session workspace (cwd resolution).
 
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::error::AcpError;
 
@@ -132,7 +132,7 @@ pub fn same_workspace(a: &str, b: &str) -> bool {
     normalize_workspace_spelling(a) == normalize_workspace_spelling(b)
 }
 
-fn normalize_workspace_spelling(raw: &str) -> String {
+pub(crate) fn normalize_workspace_spelling(raw: &str) -> String {
     let mut value = raw.trim().replace('/', "\\");
     if let Some(stripped) = value.strip_prefix("\\\\?\\UNC\\") {
         value = format!("\\\\{stripped}");
@@ -152,6 +152,20 @@ fn normalize_workspace_spelling(raw: &str) -> String {
     }
 }
 
+fn is_hashed_workspace_slot(path: &Path, root: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if !same_workspace(&parent.to_string_lossy(), &root.to_string_lossy()) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    name.strip_prefix("ws-")
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Resolve the on-disk workspace an agent session actually runs in.
 ///
 /// Measured: a non-ASCII session cwd (e.g. a CJK media directory) slows
@@ -160,12 +174,20 @@ fn normalize_workspace_spelling(raw: &str) -> String {
 /// `ws-<sha256>` slot under the default root, so sessions stay separated
 /// per media location and stable across restarts. Media itself always
 /// travels as data (prompt text, snapshot anchor), never as cwd.
+///
+/// Idempotent: passing an already-resolved `ws-<sha256>` slot or the
+/// default workspace root returns it as-is instead of hashing twice.
 pub fn resolve_agent_workspace(hint: Option<&str>) -> Result<PathBuf, AcpError> {
     if hint.map(str::trim).is_none_or(str::is_empty) {
         return resolve_session_cwd(None);
     }
     let media_dir = resolve_session_cwd(hint)?;
-    let root = default_session_cwd();
+    let root = normalize_abs(default_session_cwd());
+    if same_workspace(&media_dir.to_string_lossy(), &root.to_string_lossy())
+        || is_hashed_workspace_slot(&media_dir, &root)
+    {
+        return Ok(media_dir);
+    }
     let mut hasher = Sha256::new();
     hasher.update(normalize_workspace_spelling(&media_dir.to_string_lossy()).as_bytes());
     let digest = format!("{:x}", hasher.finalize());
@@ -177,7 +199,7 @@ pub fn resolve_agent_workspace(hint: Option<&str>) -> Result<PathBuf, AcpError> 
             workspace.display()
         )))
     })?;
-    Ok(workspace)
+    Ok(normalize_abs(workspace))
 }
 
 #[cfg(test)]
@@ -289,9 +311,19 @@ mod tests {
             );
             assert!(path.is_dir());
         }
+        // Idempotent: re-resolving an already-hashed workspace slot or the
+        // default root must return the exact same directory without double-hashing.
+        assert_eq!(
+            resolve_agent_workspace(Some(wa1.to_str().expect("utf8"))).expect("ws a idempotent"),
+            wa1
+        );
         // No hint falls back to the default root itself.
         let root = resolve_agent_workspace(None).expect("default root");
         assert!(root.ends_with("acp-workspace"));
+        assert_eq!(
+            resolve_agent_workspace(Some(root.to_str().expect("utf8"))).expect("root idempotent"),
+            root
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

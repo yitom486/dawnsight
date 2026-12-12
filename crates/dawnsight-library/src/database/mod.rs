@@ -695,6 +695,64 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// Enumerate all known Dawnsight chat sessions across `acp_session_hints`
+    /// and `chat_snapshots` for seeding the ACP session ownership registry.
+    pub fn list_known_chat_sessions(&self) -> DatabaseResult<Vec<AcpSessionHintRecord>> {
+        let mut by_key =
+            std::collections::BTreeMap::<(String, String), AcpSessionHintRecord>::new();
+
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT profile_id, session_id, COALESCE(cwd, ''), updated_at_ms, NULL
+                 FROM chat_snapshots
+                 WHERE TRIM(session_id) != ''",
+            )
+            .map_err(|error| map_read_error("prepare known chat snapshots", error))?;
+        let rows = stmt
+            .query_map([], map_session_hint_row)
+            .map_err(|error| map_read_error("query known chat snapshots", error))?;
+        for row in rows {
+            let record = row.map_err(|error| map_read_error("read known chat snapshot", error))?;
+            by_key.insert(
+                (record.profile_id.clone(), record.session_id.clone()),
+                record,
+            );
+        }
+
+        let mut hint_stmt = self
+            .connection
+            .prepare(
+                "SELECT profile_id, session_id, cwd, updated_at_ms, prompt_revision
+                 FROM acp_session_hints
+                 WHERE TRIM(session_id) != ''",
+            )
+            .map_err(|error| map_read_error("prepare known session hints", error))?;
+        let hint_rows = hint_stmt
+            .query_map([], map_session_hint_row)
+            .map_err(|error| map_read_error("query known session hints", error))?;
+        for row in hint_rows {
+            let record = row.map_err(|error| map_read_error("read known session hint", error))?;
+            let key = (record.profile_id.clone(), record.session_id.clone());
+            by_key
+                .entry(key)
+                .and_modify(|existing| {
+                    if !record.cwd.trim().is_empty() {
+                        existing.cwd = record.cwd.clone();
+                    }
+                    if record.prompt_revision.is_some() {
+                        existing.prompt_revision = record.prompt_revision.clone();
+                    }
+                    if record.updated_at_ms > existing.updated_at_ms {
+                        existing.updated_at_ms = record.updated_at_ms;
+                    }
+                })
+                .or_insert(record);
+        }
+
+        Ok(by_key.into_values().collect())
+    }
+
     fn configure(&mut self, in_memory: bool) -> DatabaseResult<()> {
         self.connection
             .busy_timeout(BUSY_TIMEOUT)

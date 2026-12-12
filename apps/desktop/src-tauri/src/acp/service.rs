@@ -5,7 +5,7 @@
 //! Profile-to-runtime mapping, snapshot sync and MCP wiring mirror the
 //! previous backend; the ACP wire itself lives in the engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -21,15 +21,18 @@ use super::model::{
     AgentProfilesHint, AgentSessionInfo, AgentSessionListResult, PromptImage, ResumeOutcome,
     SavedSessionHint, SessionConfigKind, SessionConfigOption, SessionConfigValue, SessionKind,
 };
+use super::session_registry::SessionRegistry;
 use super::settings::{AcpClientSettings, PermissionMode};
 use super::steering::{confirms_live_turn, SteeringGate};
 use super::updates::{content_blocks_text, project_permission_request, project_session_update};
-use super::workspace::resolve_agent_workspace;
+use super::workspace::{resolve_agent_workspace, same_workspace};
 
 const PROMPT_TIMEOUT_MS: u64 = 600_000;
 const LOAD_TRANSCRIPT_TIMEOUT_SECS: u64 = 120;
 const MAX_LOADED_TRANSCRIPT_TURNS: usize = 2_000;
 const MAX_LOADED_TRANSCRIPT_MESSAGE_CHARS: usize = 64 * 1024;
+const MAX_SESSION_LIST_PAGES: usize = 5;
+const MAX_FILTERED_SESSIONS: usize = 100;
 
 /// One public, completed transcript message replayed by `session/load`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -64,6 +67,7 @@ pub struct LiveSession {
 
 #[derive(Clone)]
 struct AgentConnection {
+    profile_id: String,
     runtime: EngineRuntime,
     workspace: PathBuf,
     env: HashMap<String, String>,
@@ -78,6 +82,7 @@ pub struct AcpService {
     connected_runtime: Mutex<Option<AgentConnection>>,
     steering: SteeringGate,
     permission_mode: Mutex<PermissionMode>,
+    registry: SessionRegistry,
     /// Serializes connect/open sequences (connect, new/switch chat, prompt
     /// setup, transcript load). The engine holds a single client: two
     /// concurrent connects disconnect each other and the loser reports a
@@ -91,7 +96,14 @@ impl AcpService {
     pub(crate) fn with_test_engine(engine: SidecarEngine) -> Self {
         Self {
             engine,
-            ..Self::new()
+            busy: AtomicBool::new(false),
+            cancel: std::sync::Arc::new(AtomicBool::new(false)),
+            session: Mutex::new(None),
+            connected_runtime: Mutex::new(None),
+            steering: SteeringGate::default(),
+            permission_mode: Mutex::new(PermissionMode::Auto),
+            registry: SessionRegistry::in_memory(),
+            exclusive: Mutex::new(()),
         }
     }
 
@@ -104,6 +116,7 @@ impl AcpService {
             connected_runtime: Mutex::new(None),
             steering: SteeringGate::default(),
             permission_mode: Mutex::new(PermissionMode::Auto),
+            registry: SessionRegistry::open_default(),
             exclusive: Mutex::new(()),
         }
     }
@@ -530,6 +543,22 @@ impl AcpService {
         } else {
             Some(super::prompt_revision::current_system_prompt_revision().to_string())
         };
+        if let Some(requested_id) = resume_session_id {
+            if requested_id != session_id
+                && matches!(
+                    resume,
+                    Some(ResumeOutcome::Unavailable | ResumeOutcome::NotRestored)
+                )
+            {
+                self.registry.remove(Some(&profile.id), requested_id);
+            }
+        }
+        self.registry.record(
+            &profile.id,
+            workspace,
+            &session_id,
+            saved_prompt_revision.as_deref(),
+        );
         let session = LiveSession {
             session_id: session_id.clone(),
             profile_id: profile.id.clone(),
@@ -596,6 +625,7 @@ impl AcpService {
         self.engine_connect(runtime, workspace, profile, on_event)?;
         if let Ok(mut guard) = self.connected_runtime.lock() {
             *guard = Some(AgentConnection {
+                profile_id: profile.id.clone(),
                 runtime: runtime.clone(),
                 workspace: workspace.to_path_buf(),
                 env: profile.env.clone(),
@@ -659,22 +689,17 @@ impl AcpService {
         self.ensure_runtime_connected(&runtime, &workspace, profile, &mut on_event)?;
         let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
         let expected_prompt_revision = super::prompt_revision::current_system_prompt_revision();
-        let resume_id = Self::resume_id_for(
+        let (resume_id, resumed_prompt_revision) = self.resolve_auto_resume(
             saved_session.as_ref(),
             &profile.id,
             &workspace,
             Some(expected_prompt_revision),
         );
-        let resumed_prompt_revision = resume_id.as_ref().and(
-            saved_session
-                .as_ref()
-                .and_then(|h| h.prompt_revision.as_deref()),
-        );
         let _session = self.open_session(
             &workspace,
             profile,
             resume_id.as_deref(),
-            resumed_prompt_revision,
+            resumed_prompt_revision.as_deref(),
             mcp_servers,
             client_settings.model_selection(),
             &mut on_event,
@@ -768,8 +793,14 @@ impl AcpService {
         if hint.profile_id != profile_id || hint.session_id.trim().is_empty() {
             return None;
         }
-        let hint_workspace = resolve_agent_workspace(Some(&hint.cwd)).ok()?;
-        if hint_workspace != workspace {
+        let workspace_str = workspace.to_string_lossy();
+        let workspace_matches = same_workspace(&hint.cwd, &workspace_str)
+            || resolve_agent_workspace(Some(&hint.cwd))
+                .ok()
+                .is_some_and(|resolved| {
+                    same_workspace(&resolved.to_string_lossy(), &workspace_str)
+                });
+        if !workspace_matches {
             return None;
         }
         if let Some(expected) = expected_prompt_revision {
@@ -784,6 +815,36 @@ impl AcpService {
             }
         }
         Some(hint.session_id.clone())
+    }
+
+    /// Resolve the session to auto-resume for `(profile_id, workspace)`.
+    /// Prefers an explicit matching `saved_session` hint; if the single
+    /// per-profile hint points at a different media folder (or is absent),
+    /// falls back to the most recently used Dawnsight-owned session recorded
+    /// for this `(profile_id, workspace)`.
+    fn resolve_auto_resume(
+        &self,
+        saved_session: Option<&SavedSessionHint>,
+        profile_id: &str,
+        workspace: &Path,
+        expected_prompt_revision: Option<&str>,
+    ) -> (Option<String>, Option<String>) {
+        if let Some(id) = Self::resume_id_for(
+            saved_session,
+            profile_id,
+            workspace,
+            expected_prompt_revision,
+        ) {
+            let rev = saved_session.and_then(|hint| hint.prompt_revision.clone());
+            return (Some(id), rev);
+        }
+        if let Some(record) =
+            self.registry
+                .latest_for(profile_id, workspace, expected_prompt_revision)
+        {
+            return (Some(record.session_id), record.prompt_revision);
+        }
+        (None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -891,22 +952,17 @@ impl AcpService {
                 let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
                 let expected_prompt_revision =
                     super::prompt_revision::current_system_prompt_revision();
-                let resume_id = Self::resume_id_for(
+                let (resume_id, resumed_prompt_revision) = self.resolve_auto_resume(
                     saved_session.as_ref(),
                     &profile.id,
                     &workspace,
                     Some(expected_prompt_revision),
                 );
-                let resumed_prompt_revision = resume_id.as_ref().and(
-                    saved_session
-                        .as_ref()
-                        .and_then(|h| h.prompt_revision.as_deref()),
-                );
                 self.open_session(
                     &workspace,
                     &profile,
                     resume_id.as_deref(),
-                    resumed_prompt_revision,
+                    resumed_prompt_revision.as_deref(),
                     mcp_servers,
                     client_settings.model_selection(),
                     &mut on_event,
@@ -1006,6 +1062,8 @@ impl AcpService {
                     });
                     return Err(AcpError::no_output(Some("agent returned no text")));
                 }
+                self.registry
+                    .touch(&session.profile_id, &session.cwd, &session.session_id);
                 on_event(AcpEvent::Finished {
                     text: full_text.clone(),
                     stop_reason,
@@ -1338,31 +1396,83 @@ impl AcpService {
                 Ok(workspace) => workspace,
                 Err(_) => return Ok(AgentSessionListResult::default()),
             },
-            None => live.map(|session| session.cwd).unwrap_or_default(),
+            None => live
+                .as_ref()
+                .map(|session| session.cwd.clone())
+                .unwrap_or_default(),
         };
-        let response = self.engine.call(
-            "session/list",
-            json!({ "cwd": workspace.to_string_lossy() }),
-        )?;
-        let sessions = response
-            .get("sessions")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        serde_json::from_value::<AgentSessionInfo>(item.clone()).ok()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let effective_profile_id = profile_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or_else(|| live.as_ref().map(|session| session.profile_id.as_str()))
+            .or_else(|| connected.as_ref().map(|conn| conn.profile_id.as_str()))
+            .unwrap_or("");
+        let mut sessions = Vec::new();
+        let mut seen_ids = HashSet::new();
+        let mut seen_cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut verified = true;
+        let mut truncated = false;
+
+        for page in 0..MAX_SESSION_LIST_PAGES {
+            let mut params = json!({ "cwd": workspace.to_string_lossy() });
+            if let Some(current_cursor) = cursor.as_deref() {
+                params["cursor"] = json!(current_cursor);
+            }
+            let response = self.engine.call("session/list", params)?;
+            if page == 0 {
+                verified = response
+                    .get("verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+            }
+            let raw_items: Vec<AgentSessionInfo> = response
+                .get("sessions")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            serde_json::from_value::<AgentSessionInfo>(item.clone()).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            sessions.extend(filter_owned_sessions(
+                raw_items,
+                effective_profile_id,
+                &workspace,
+                &self.registry,
+                live.as_ref(),
+                &mut seen_ids,
+            ));
+
+            let next_cursor = response
+                .get("nextCursor")
+                .or_else(|| response.get("cursor"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            match next_cursor {
+                Some(next)
+                    if sessions.len() < MAX_FILTERED_SESSIONS
+                        && page + 1 < MAX_SESSION_LIST_PAGES
+                        && seen_cursors.insert(next.clone()) =>
+                {
+                    cursor = Some(next);
+                }
+                Some(_) => {
+                    truncated = true;
+                    break;
+                }
+                None => break,
+            }
+        }
         Ok(AgentSessionListResult {
             sessions,
-            verified: response
-                .get("verified")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            truncated: false,
+            verified,
+            truncated,
         })
     }
 
@@ -1375,6 +1485,7 @@ impl AcpService {
         if session_id.is_empty() {
             return Err(AcpError::bad_request("会话标识不能为空"));
         }
+        let mut live_profile: Option<String> = None;
         if let Ok(guard) = self.session.lock() {
             if let Some(session) = guard
                 .as_ref()
@@ -1390,11 +1501,18 @@ impl AcpService {
                 if session.session_id == session_id {
                     return Err(AcpError::bad_request("不能删除正在使用的对话"));
                 }
+                live_profile = Some(session.profile_id.clone());
             }
         }
         let _ = self
             .engine
             .call("session/delete", json!({ "sessionId": session_id }));
+        let owner_profile = profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or(live_profile.as_deref());
+        self.registry.remove(owner_profile, session_id);
         Ok(())
     }
 
@@ -1847,6 +1965,15 @@ mod tests {
             AcpService::resume_id_for(Some(&stale_hint), "codex", &workspace, None),
             Some("ses_1".to_string())
         );
+        // Already-hashed workspace emitted by SessionSaved must round-trip without double-hashing.
+        let hashed_hint = SavedSessionHint {
+            cwd: workspace.to_string_lossy().into_owned(),
+            ..hint.clone()
+        };
+        assert_eq!(
+            AcpService::resume_id_for(Some(&hashed_hint), "codex", &workspace, Some(current_rev)),
+            Some("ses_1".to_string())
+        );
         // Empty id: dropped.
         let empty = SavedSessionHint {
             session_id: "  ".to_string(),
@@ -1861,6 +1988,158 @@ mod tests {
         // Missing hint: dropped.
         assert!(AcpService::resume_id_for(None, "codex", &workspace, Some(current_rev)).is_none());
         let _ = std::fs::remove_dir_all(&media_dir);
+    }
+
+    #[test]
+    fn auto_resume_falls_back_to_per_workspace_registry_when_global_hint_moved() {
+        let dir = std::env::temp_dir().join(format!(
+            "dawnsight-acp-autoresume-test-{}",
+            std::process::id()
+        ));
+        let drama_a = dir.join("drama-a");
+        let drama_b = dir.join("drama-b");
+        std::fs::create_dir_all(&drama_a).expect("mkdir a");
+        std::fs::create_dir_all(&drama_b).expect("mkdir b");
+        let ws_a = resolve_agent_workspace(drama_a.to_str()).expect("ws a");
+        let ws_b = resolve_agent_workspace(drama_b.to_str()).expect("ws b");
+        let current_rev = super::super::prompt_revision::current_system_prompt_revision();
+
+        let service = AcpService::with_test_engine(SidecarEngine::new());
+        service
+            .registry
+            .record("antigravity-cli", &ws_a, "ses_a1", Some(current_rev));
+        service
+            .registry
+            .record("antigravity-cli", &ws_b, "ses_b1", Some(current_rev));
+
+        // Global per-profile hint currently points at Drama B, but user returned to Drama A.
+        let hint_for_b = SavedSessionHint {
+            session_id: "ses_b1".to_string(),
+            profile_id: "antigravity-cli".to_string(),
+            cwd: ws_b.to_string_lossy().into_owned(),
+            prompt_revision: Some(current_rev.to_string()),
+        };
+        let (resume_id, resume_rev) = service.resolve_auto_resume(
+            Some(&hint_for_b),
+            "antigravity-cli",
+            &ws_a,
+            Some(current_rev),
+        );
+        assert_eq!(resume_id.as_deref(), Some("ses_a1"));
+        assert_eq!(resume_rev.as_deref(), Some(current_rev));
+
+        // Switching to a brand-new folder never resumes Drama A or Drama B.
+        let drama_c = dir.join("drama-c");
+        std::fs::create_dir_all(&drama_c).expect("mkdir c");
+        let ws_c = resolve_agent_workspace(drama_c.to_str()).expect("ws c");
+        let (none_id, _) = service.resolve_auto_resume(
+            Some(&hint_for_b),
+            "antigravity-cli",
+            &ws_c,
+            Some(current_rev),
+        );
+        assert!(none_id.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_owned_sessions_drops_foreign_ide_and_other_workspace_sessions() {
+        let dir =
+            std::env::temp_dir().join(format!("dawnsight-acp-filter-test-{}", std::process::id()));
+        let drama_a = dir.join("drama-a");
+        let drama_b = dir.join("drama-b");
+        std::fs::create_dir_all(&drama_a).expect("mkdir a");
+        std::fs::create_dir_all(&drama_b).expect("mkdir b");
+        let ws_a = resolve_agent_workspace(drama_a.to_str()).expect("ws a");
+        let ws_b = resolve_agent_workspace(drama_b.to_str()).expect("ws b");
+        let ws_a_str = ws_a.to_string_lossy().into_owned();
+        let ws_b_str = ws_b.to_string_lossy().into_owned();
+
+        let registry = SessionRegistry::in_memory();
+        registry.record("antigravity-cli", &ws_a, "ds_a1", Some("rev-1"));
+        registry.record("antigravity-cli", &ws_b, "ds_b1", Some("rev-1"));
+
+        let live = LiveSession {
+            session_id: "ds_live".to_string(),
+            profile_id: "antigravity-cli".to_string(),
+            cwd: ws_a.clone(),
+            model_options: None,
+            engine_gen: 1,
+        };
+
+        let raw = vec![
+            // Owned Dawnsight session in ws_a with real cwd -> KEEP
+            AgentSessionInfo {
+                session_id: "ds_a1".to_string(),
+                cwd: ws_a_str.clone(),
+                title: Some("韩剧第 1 集讨论".to_string()),
+                updated_at: Some("2026-12-12T15:00:00Z".to_string()),
+                kind: None,
+            },
+            // Owned Dawnsight session in ws_a even if agent returns empty cwd -> KEEP
+            AgentSessionInfo {
+                session_id: "ds_live".to_string(),
+                cwd: String::new(),
+                title: Some("当前新对话".to_string()),
+                updated_at: Some("2026-12-12T15:10:00Z".to_string()),
+                kind: None,
+            },
+            // Foreign Antigravity CLI project with its own cwd -> DROP
+            AgentSessionInfo {
+                session_id: "ide_autumnflow".to_string(),
+                cwd: "D:\\projects\\autumnflow".to_string(),
+                title: Some("Autumnflow Application Code Analysis".to_string()),
+                updated_at: Some("2026-12-12T15:04:00Z".to_string()),
+                kind: None,
+            },
+            // Foreign Antigravity CLI session even if agent stamps requested ws_a onto cwd -> DROP
+            AgentSessionInfo {
+                session_id: "ide_stamped".to_string(),
+                cwd: ws_a_str.clone(),
+                title: Some("Current Project Review Evaluation".to_string()),
+                updated_at: Some("2026-12-12T15:05:00Z".to_string()),
+                kind: None,
+            },
+            // Foreign Antigravity CLI session with empty cwd -> DROP
+            AgentSessionInfo {
+                session_id: "ide_empty_cwd".to_string(),
+                cwd: String::new(),
+                title: Some("General Greeting".to_string()),
+                updated_at: Some("2026-12-12T14:28:00Z".to_string()),
+                kind: None,
+            },
+            // Dawnsight session belonging to Drama B -> DROP
+            AgentSessionInfo {
+                session_id: "ds_b1".to_string(),
+                cwd: ws_b_str,
+                title: Some("另一部剧的讨论".to_string()),
+                updated_at: Some("2026-12-12T14:00:00Z".to_string()),
+                kind: None,
+            },
+            // Pre-registry Dawnsight-tagged chat session in ws_a -> KEEP
+            AgentSessionInfo {
+                session_id: "ds_legacy_kind".to_string(),
+                cwd: ws_a_str,
+                title: Some("老版本对话".to_string()),
+                updated_at: Some("2026-12-11T10:00:00Z".to_string()),
+                kind: Some("chat".to_string()),
+            },
+        ];
+
+        let mut seen = HashSet::new();
+        let kept = filter_owned_sessions(
+            raw,
+            "antigravity-cli",
+            &ws_a,
+            &registry,
+            Some(&live),
+            &mut seen,
+        );
+        let ids: Vec<&str> = kept.iter().map(|item| item.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["ds_a1", "ds_live", "ds_legacy_kind"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn permission_note() -> serde_json::Value {
@@ -2318,6 +2597,47 @@ impl LoadTranscriptProjector {
         self.flush();
         self.turns
     }
+}
+
+/// Filter `session/list` results down to Dawnsight-owned sessions in `workspace`.
+///
+/// Layer 1 rejects any non-empty `cwd` that does not match `workspace`.
+/// Layer 2 requires Dawnsight ownership (`SessionRegistry`, active `live`
+/// session, or explicit `kind == "chat"` in this workspace) so agents that
+/// ignore `session/list.cwd` or stamp the requested `cwd` onto external IDE/CLI
+/// conversations cannot leak unrelated threads into Dawnsight.
+fn filter_owned_sessions(
+    items: Vec<AgentSessionInfo>,
+    profile_id: &str,
+    workspace: &Path,
+    registry: &SessionRegistry,
+    live: Option<&LiveSession>,
+    seen_ids: &mut HashSet<String>,
+) -> Vec<AgentSessionInfo> {
+    let workspace_str = workspace.to_string_lossy();
+    let mut kept = Vec::new();
+    for item in items {
+        let session_id = item.session_id.trim();
+        if session_id.is_empty() || !seen_ids.insert(session_id.to_string()) {
+            continue;
+        }
+        let item_cwd = item.cwd.trim();
+        if !item_cwd.is_empty() && !same_workspace(item_cwd, &workspace_str) {
+            continue;
+        }
+        let is_live = live.is_some_and(|active| {
+            active.profile_id == profile_id
+                && active.session_id == session_id
+                && same_workspace(&active.cwd.to_string_lossy(), &workspace_str)
+        });
+        let is_owned = registry.owns_in_workspace(profile_id, workspace, session_id);
+        let is_tagged_chat =
+            item.kind.as_deref() == Some("chat") && same_workspace(item_cwd, &workspace_str);
+        if is_owned || is_live || is_tagged_chat {
+            kept.push(item);
+        }
+    }
+    kept
 }
 
 impl Default for AcpService {
