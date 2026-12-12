@@ -279,12 +279,14 @@ jobs:
             "$BLOCKMAP_BIN" verify "$asset" "$out"
           }
 
-          shopt -s nullglob
-          for f in public-assets/lumina-windows/*-setup.exe public-assets/lumina-macos/*.app.tar.gz; do
+          # The upload action preserves bundle subdirectories when a platform
+          # contributes files from multiple installer formats.
+          shopt -s globstar nullglob
+          for f in public-assets/lumina-windows/**/*-setup.exe public-assets/lumina-macos/**/*.app.tar.gz; do
             generate_blockmap "$f"
           done
           if [ "$SKIP_LINUX" != "true" ]; then
-            for f in public-assets/lumina-linux/*.AppImage; do
+            for f in public-assets/lumina-linux/**/*.AppImage; do
               generate_blockmap "$f"
             done
           fi
