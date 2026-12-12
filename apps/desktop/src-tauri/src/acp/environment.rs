@@ -22,7 +22,12 @@ pub trait SessionEnvironment: Send + Sync + 'static {
     /// Generalized MCP server spec for `session/new|resume`.
     /// Select the MCP server profile by the explicit session purpose. The
     /// host owns the mapping from session kind to its tool policy.
-    fn mcp_servers(&self, snapshot_path: &Path, kind: SessionKind) -> Value;
+    fn mcp_servers(
+        &self,
+        snapshot_path: &Path,
+        kind: SessionKind,
+        allow_video_clips: Option<bool>,
+    ) -> Value;
     /// Vision flag previously recorded for a workspace, if any.
     fn snapshot_vision_capable(&self, workspace: &Path) -> Option<bool>;
 }

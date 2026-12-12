@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { mergeAcpSettings, useAcpSettingsStore } from "./acpSettingsStore";
+import { clientSettingsFromStore, mergeAcpSettings, useAcpSettingsStore } from "./acpSettingsStore";
 import { transcriptWindowRadiusSec } from "./types";
 
 beforeEach(() => {
@@ -17,6 +17,17 @@ beforeEach(() => {
 });
 
 describe("useAcpSettingsStore", () => {
+  it("scopes video consent to this profile and does not persist it", () => {
+    const { getState } = useAcpSettingsStore;
+    getState().patchSettings({ visionCapable: true, allowVideoClips: true });
+    expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(true);
+    expect(localStorage.getItem("dawnsight-acp-settings")).not.toContain("allowVideoClips");
+    getState().patchSettings({ visionCapable: false });
+    expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(false);
+    getState().selectModelProfile("pi-native", "codex");
+    expect(getState().allowVideoClips).toBeUndefined();
+  });
+
   it("persists model and reasoning selections", () => {
     useAcpSettingsStore.getState().patchSettings({
       modelId: "gpt-5.6-luna",

@@ -48,6 +48,7 @@ export function AgentSettingsPanel({
   // 裸 setActiveProfileId 只留给非切换场景，这里不用。
   const switchActiveProfileId = useAcpProfilesStore((s) => s.switchActiveProfileId);
   const thinkingLevel = useAcpSettingsStore((s) => s.thinkingLevel);
+  const clips = useAcpSettingsStore((s) => s.allowVideoClips);
   const visionCapable = useAcpSettingsStore((s) => s.visionCapable);
   const transcriptWindowPreset = useAcpSettingsStore(
     (s) => s.transcriptWindowPreset,
@@ -199,6 +200,30 @@ export function AgentSettingsPanel({
                 不再暴露截图工具；若 Agent 仍看不到变化，请点「新对话」。
               </p>
             </div>
+
+            <Field label="原生视频片段" htmlFor="agent-video-clips">
+              <NativeSelect
+                id="agent-video-clips"
+                size="sm"
+                className="w-full"
+                value={clips === undefined ? "auto" : clips ? "allow" : "deny"}
+                disabled={controlsDisabled || sessionConnected || !visionCapable}
+                onChange={(event) => {
+                  const choice = event.target.value;
+                  patchSettings({
+                    allowVideoClips: choice === "auto" ? undefined : choice === "allow",
+                  });
+                }}
+              >
+                <NativeSelectOption value="auto">跟随启动授权（默认关闭）</NativeSelectOption>
+                <NativeSelectOption value="allow">允许发送本地音视频片段</NativeSelectOption>
+                <NativeSelectOption value="deny">仅使用截图和字幕</NativeSelectOption>
+              </NativeSelect>
+              <p className="text-[10px] leading-relaxed text-muted-foreground">
+                授权后，支持视频的 Agent 可将最多 14 秒的片段发给模型，其他情况沿用截图和字幕。
+                请在连接前设置，切换 Agent 或重启后恢复启动配置。
+              </p>
+            </Field>
 
             {controlError ? (
               <p className="text-[10px] leading-relaxed text-destructive">

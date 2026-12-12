@@ -1484,6 +1484,30 @@ fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
     let has_image = |result: &Value| result["content"][1]["type"] == "image";
     assert!(has_image(&capture(&mut chat, &mut log, window.clone())));
     dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("chat snapshot");
+    let catalog = |driver: &mut McpDriver, log: &mut JsonlLog, extensions: Value| {
+        let res = driver.request(
+            "tools/list",
+            json!({"_meta":{
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{"extensions": extensions}
+            }}),
+            "list",
+            None,
+            log,
+        );
+        res["result"]["tools"]
+            .as_array()
+            .expect("catalog")
+            .iter()
+            .find(|item| item["name"] == "dawnsight_capture_frames")
+            .expect("capture")["description"]
+            .as_str()
+            .expect("description")
+            .contains("video/mp4")
+    };
+    let mp4 = json!({"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}});
+    assert!(catalog(&mut chat, &mut log, mp4.clone()));
+    assert!(!catalog(&mut chat, &mut log, json!({})));
     let clip = capture(&mut chat, &mut log, window.clone());
     assert_eq!(clip["content"][1]["resource"]["mimeType"], "video/mp4");
     assert_eq!(clip["content"][1]["resource"]["blob"], "Zml4dHVyZSBjbGlw");
@@ -1508,6 +1532,7 @@ fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
         window.clone()
     )));
     let mut opt_out = McpDriver::spawn(&fixture, &mut log);
+    assert!(!catalog(&mut opt_out, &mut log, mp4));
     assert!(has_image(&capture(&mut opt_out, &mut log, window.clone())));
     fs::remove_file(clip_path).expect("simulate encoder failure");
     assert!(has_image(&capture(&mut chat, &mut log, window)));

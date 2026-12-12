@@ -49,7 +49,12 @@ impl SessionEnvironment for AppSessionEnvironment {
         sync_snapshot_capabilities(snapshot_path, vision_capable)
     }
 
-    fn mcp_servers(&self, snapshot_path: &Path, kind: SessionKind) -> serde_json::Value {
+    fn mcp_servers(
+        &self,
+        snapshot_path: &Path,
+        kind: SessionKind,
+        allow_video_clips: Option<bool>,
+    ) -> serde_json::Value {
         let profile = mcp_profile_for_session(kind);
         let diagnostic_id = next_mcp_diagnostic_id();
         tracing::info!(
@@ -60,12 +65,23 @@ impl SessionEnvironment for AppSessionEnvironment {
             "prepared Dawnsight MCP server environment"
         );
         let mut servers = crate::mcp::dawnsight_mcp_servers(snapshot_path);
+        let consent = if kind == SessionKind::Chat {
+            allow_video_clips
+        } else {
+            Some(false)
+        };
         if let Some(env) = servers
             .as_array_mut()
             .and_then(|list| list.first_mut())
             .and_then(|server| server.get_mut("env"))
             .and_then(serde_json::Value::as_array_mut)
         {
+            if let Some(allow) = consent {
+                env.retain(|item| item["name"] != crate::mcp::VIDEO_CLIPS_ENV);
+                env.push(serde_json::json!({
+                    "name": crate::mcp::VIDEO_CLIPS_ENV, "value": if allow { "1" } else { "0" }
+                }));
+            }
             env.push(serde_json::json!({
                 "name": crate::mcp::TOOL_PROFILE_ENV,
                 "value": profile.env_value(),
@@ -209,5 +225,30 @@ pub fn sync_mcp_capabilities(cwd_hint: Option<&str>, vision_capable: bool) -> Re
 pub fn reset_prompt_snapshot_state(snapshots: &Mutex<PromptSnapshotState>) {
     if let Ok(mut guard) = snapshots.lock() {
         guard.reset();
+    }
+}
+
+#[cfg(test)]
+mod video_consent_tests {
+    use super::*;
+
+    #[test]
+    fn only_chat_can_grant_clip_access() {
+        for (kind, allow, expected) in [
+            (SessionKind::Chat, true, "1"),
+            (SessionKind::Chat, false, "0"),
+            (SessionKind::Chapter, true, "0"),
+        ] {
+            let servers =
+                AppSessionEnvironment.mcp_servers(Path::new("fixture.json"), kind, Some(allow));
+            let values: Vec<_> = servers[0]["env"]
+                .as_array()
+                .expect("env")
+                .iter()
+                .filter(|entry| entry["name"] == crate::mcp::VIDEO_CLIPS_ENV)
+                .filter_map(|entry| entry["value"].as_str())
+                .collect();
+            assert_eq!(values, vec![expected]);
+        }
     }
 }

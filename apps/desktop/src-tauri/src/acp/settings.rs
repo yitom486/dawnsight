@@ -28,6 +28,8 @@ pub struct AcpClientSettings {
     pub agent_mode: String,
     #[serde(default)]
     pub vision_capable: bool,
+    #[serde(default)]
+    pub allow_video_clips: Option<bool>,
     /// Optional override applied on connect / new chat / live session update.
     #[serde(default)]
     pub model_id: Option<String>,
@@ -61,6 +63,7 @@ impl Default for AcpClientSettings {
             thinking_level: default_thinking_level(),
             agent_mode: default_agent_mode(),
             vision_capable: true,
+            allow_video_clips: None,
             model_id: None,
             reasoning_effort: None,
         }

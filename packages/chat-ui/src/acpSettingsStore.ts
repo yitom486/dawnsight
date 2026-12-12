@@ -69,6 +69,7 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
       ...DEFAULT_SETTINGS,
       markModelDefaultsInitialized: (profileId) => set((state) => ({ modelDefaultsInitializedByProfile: { ...state.modelDefaultsInitializedByProfile, [profileId]: true } })),
       selectModelProfile: (previousId, nextId) => set((state) => ({
+        allowVideoClips: undefined,
         modelSelectionsByProfile: { ...state.modelSelectionsByProfile, [previousId]: { modelId: state.modelId ?? "", reasoningEffort: state.reasoningEffort ?? "" } },
         modelId: state.modelSelectionsByProfile[nextId]?.modelId ?? "",
         reasoningEffort: state.modelSelectionsByProfile[nextId]?.reasoningEffort ?? "",
@@ -112,6 +113,7 @@ export function clientSettingsFromStore(
       settings.transcriptWindowPreset,
     ),
     visionCapable: settings.visionCapable ?? true,
+    allowVideoClips: settings.visionCapable === false ? false : settings.allowVideoClips,
     modelId: settings.modelId?.trim() || null,
     reasoningEffort: settings.reasoningEffort?.trim() || null,
   };

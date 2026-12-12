@@ -217,6 +217,7 @@ export type AcpClientSettings = {
   agentMode: string;
   transcriptWindowPreset?: TranscriptWindowPreset;
   visionCapable?: boolean;
+  allowVideoClips?: boolean;
   modelId?: string | null;
   reasoningEffort?: string | null;
 };

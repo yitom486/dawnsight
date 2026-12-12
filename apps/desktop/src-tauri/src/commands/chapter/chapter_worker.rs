@@ -557,7 +557,7 @@ fn execute_attempt(
         if let Err(details) = env.sync_snapshot(&path, true) {
             tracing::warn!(details = %details, "chapter snapshot sync failed; continuing");
         }
-        let servers = env.mcp_servers(&path, crate::acp::SessionKind::Chapter);
+        let servers = env.mcp_servers(&path, crate::acp::SessionKind::Chapter, Some(false));
         servers.as_array().cloned().unwrap_or_default()
     };
     // One dedicated ACP session for this attempt: session/new straight through

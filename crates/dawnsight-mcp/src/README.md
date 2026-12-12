@@ -141,6 +141,6 @@ sequenceDiagram
 
 ## 视频片段协商
 
-主聊天运行时可通过启动环境变量 `DAWNSIGHT_ALLOW_VIDEO_CLIPS=1` 允许发送本地音视频片段。默认沿用字幕和 JPEG。仅当适配器确认当前模型能读取 MP4 时，才在 MCP 请求的 `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions` 中声明 Dawnsight 扩展 `{"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}}`。
+主聊天可在连接前通过 Agent 设置中的「原生视频片段」允许或拒绝发送本地音视频。跟随启动授权时，仅在启动环境变量 `DAWNSIGHT_ALLOW_VIDEO_CLIPS=1` 时允许。界面选择不会持久化，切换 Agent 后恢复启动配置。默认沿用字幕和 JPEG。仅当适配器确认当前模型能读取 MP4 时，才在 MCP 的 `tools/list` 和每次 `tools/call` 请求的 `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions` 中声明 Dawnsight 扩展 `{"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}}`。
 
 对 `dawnsight_capture_frames` 请求指定 `beforeSec`（例如 2 秒），窗口终点须在本轮播放锚点及以前。成功时返回原片毫秒范围和带有 `video/mp4` 的内嵌 MCP 资源。适配器负责把资源交给模型，引用时间须加上 `startMs`。单帧、场景模式、在线资源、章节任务、无能力声明或本地编码失败均走原截图路径。模型端拒绝视频时，适配器可省略该扩展重试同一只读调用。窗口两侧各上限 7 秒，成品上限 4 MiB。

@@ -261,8 +261,12 @@ pub fn run_stdio_server() -> Result<(), String> {
                 } else {
                     match load_snapshot_bundle() {
                         Ok((snapshot, chapter_task)) => {
-                            let result =
-                                tools_list_result(profile, &snapshot, chapter_task.is_some());
+                            let result = tools_list_result(
+                                profile,
+                                &snapshot,
+                                chapter_task.is_some(),
+                                &params,
+                            );
                             let count = result
                                 .get("tools")
                                 .and_then(Value::as_array)
@@ -386,10 +390,23 @@ fn server_info_for_scope(
     result
 }
 
+fn video_negotiated(
+    profile: McpToolProfile,
+    snapshot: &DawnsightMcpSnapshot,
+    chapter_task: bool,
+    params: &Value,
+) -> bool {
+    params["_meta"][CAPS_KEY]["extensions"][dawnsight_core::tool_contract::VIDEO_CLIP_EXTENSION]
+        ["mimeType"]
+        == "video/mp4"
+        && super::policy::video_clips_allowed(profile, snapshot, chapter_task)
+}
+
 fn tools_list_result(
     profile: McpToolProfile,
     snapshot: &DawnsightMcpSnapshot,
     chapter_task_enabled: bool,
+    params: &Value,
 ) -> Value {
     let policy = if chapter_task_enabled {
         ToolPolicy::for_chapter_task(profile)
@@ -399,7 +416,19 @@ fn tools_list_result(
     let tools: Vec<Value> = policy
         .tools(snapshot)
         .iter()
-        .filter_map(|name| tool_json(name))
+        .filter_map(|name| {
+            let mut tool = tool_json(name)?;
+            if *name == dawnsight_core::tool_contract::TOOL_CAPTURE_FRAMES
+                && video_negotiated(profile, snapshot, chapter_task_enabled, params)
+            {
+                tool["description"] = json!(concat!(
+                    "For motion or audio, use beforeSec (1–7) for a video/mp4 clip ending at the playback anchor. ",
+                    "Optional centerMs or atSec with beforeSec/afterSec (max 7 each) must end at or before the anchor. ",
+                    "Add startMs to clip timestamps. Single frames and fallback use JPEG."
+                ));
+            }
+            Some(tool)
+        })
         .collect();
     json!({ "tools": tools })
 }
@@ -757,10 +786,7 @@ fn handle_tool_call_request(
         .cloned()
         .unwrap_or_else(|| json!({}));
     if name == dawnsight_core::tool_contract::TOOL_CAPTURE_FRAMES
-        && params["_meta"][CAPS_KEY]["extensions"]
-            [dawnsight_core::tool_contract::VIDEO_CLIP_EXTENSION]["mimeType"]
-            == "video/mp4"
-        && super::policy::video_clips_allowed(profile, snapshot, chapter_task.is_some())
+        && video_negotiated(profile, snapshot, chapter_task.is_some(), params)
     {
         if let Some(clip) = super::tools::media::video_clip(snapshot, &args) {
             return Ok(clip);
@@ -1246,7 +1272,7 @@ mod tests {
             online: None,
             updated_at_ms: 0,
         };
-        let tools = tools_list_result(McpToolProfile::Chat, &snapshot, false)
+        let tools = tools_list_result(McpToolProfile::Chat, &snapshot, false, &Value::Null)
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
@@ -1300,7 +1326,7 @@ mod tests {
             .expect("chapter scope survives sync");
         assert_eq!(chapter_task, context);
 
-        let chapter_tools = tools_list_result(McpToolProfile::Chat, &snapshot, true);
+        let chapter_tools = tools_list_result(McpToolProfile::Chat, &snapshot, true, &Value::Null);
         let names: Vec<_> = chapter_tools
             .get("tools")
             .and_then(Value::as_array)
@@ -1317,7 +1343,8 @@ mod tests {
             assert!(names.contains(&name), "chapter tool missing: {name}");
         }
 
-        let ordinary_tools = tools_list_result(McpToolProfile::Chat, &snapshot, false);
+        let ordinary_tools =
+            tools_list_result(McpToolProfile::Chat, &snapshot, false, &Value::Null);
         let ordinary_names: Vec<_> = ordinary_tools
             .get("tools")
             .and_then(Value::as_array)
@@ -1345,7 +1372,7 @@ mod tests {
             online: None,
             updated_at_ms: 0,
         };
-        let tools = tools_list_result(McpToolProfile::Chat, &snapshot, false)
+        let tools = tools_list_result(McpToolProfile::Chat, &snapshot, false, &Value::Null)
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
@@ -1374,7 +1401,7 @@ mod tests {
             online: None,
             updated_at_ms: 0,
         };
-        let tools = tools_list_result(McpToolProfile::Chat, &snapshot, false)
+        let tools = tools_list_result(McpToolProfile::Chat, &snapshot, false, &Value::Null)
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
@@ -1404,7 +1431,7 @@ mod tests {
     }
 
     fn list_names(profile: McpToolProfile, snapshot: &DawnsightMcpSnapshot) -> Vec<String> {
-        tools_list_result(profile, snapshot, false)
+        tools_list_result(profile, snapshot, false, &Value::Null)
             .get("tools")
             .and_then(Value::as_array)
             .cloned()

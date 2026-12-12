@@ -334,14 +334,18 @@ impl AcpService {
 
     // ---- connect -------------------------------------------------------
 
-    fn mcp_servers_for(&self, workspace: &std::path::Path, vision_capable: bool) -> Value {
+    fn mcp_servers_for(&self, workspace: &std::path::Path, settings: &AcpClientSettings) -> Value {
         let env = match session_env() {
             Ok(env) => env,
             Err(_) => return Value::Array(Vec::new()),
         };
         let snapshot_path = env.snapshot_path(workspace, SessionKind::Chat);
-        let _ = env.sync_snapshot(&snapshot_path, vision_capable);
-        let servers = env.mcp_servers(&snapshot_path, SessionKind::Chat);
+        let _ = env.sync_snapshot(&snapshot_path, settings.vision_capable);
+        let servers = env.mcp_servers(
+            &snapshot_path,
+            SessionKind::Chat,
+            settings.allow_video_clips,
+        );
         if servers.is_array() {
             servers
         } else {
@@ -642,8 +646,7 @@ impl AcpService {
                     && self.has_connection(&runtime, &workspace, profile)
                 {
                     drop(guard);
-                    let mcp_servers =
-                        self.mcp_servers_for(&workspace, client_settings.vision_capable);
+                    let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
                     let _ = mcp_servers;
                     on_event(AcpEvent::Progress {
                         message: "Agent 已连接".into(),
@@ -654,7 +657,7 @@ impl AcpService {
         }
         self.drop_live_session();
         self.ensure_runtime_connected(&runtime, &workspace, profile, &mut on_event)?;
-        let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
+        let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
         let expected_prompt_revision = super::prompt_revision::current_system_prompt_revision();
         let resume_id = Self::resume_id_for(
             saved_session.as_ref(),
@@ -711,7 +714,7 @@ impl AcpService {
             &profile,
             &mut on_event,
         )?;
-        let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
+        let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
         let _session = self.open_session(
             &workspace,
             &profile,
@@ -814,7 +817,7 @@ impl AcpService {
             &profile,
             on_event,
         )?;
-        let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
+        let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
         let resume_id = Self::resume_id_for(saved_session.as_ref(), &profile.id, &workspace, None);
         let resumed_prompt_revision = resume_id.as_ref().and(
             saved_session
@@ -885,7 +888,7 @@ impl AcpService {
             None => {
                 self.drop_live_session();
                 self.ensure_runtime_connected(&runtime, &workspace, &profile, &mut on_event)?;
-                let mcp_servers = self.mcp_servers_for(&workspace, client_settings.vision_capable);
+                let mcp_servers = self.mcp_servers_for(&workspace, &client_settings);
                 let expected_prompt_revision =
                     super::prompt_revision::current_system_prompt_revision();
                 let resume_id = Self::resume_id_for(
@@ -1425,7 +1428,13 @@ impl AcpService {
             }
         }
         let workspace = resolve_agent_workspace(cwd.as_deref())?;
-        let mcp_servers = self.mcp_servers_for(&workspace, true);
+        let mcp_servers = self.mcp_servers_for(
+            &workspace,
+            &AcpClientSettings {
+                allow_video_clips: Some(false),
+                ..Default::default()
+            },
+        );
         let (tx, rx) = mpsc::channel();
         self.engine.set_update_sink(tx);
         let engine = self.engine.clone();
