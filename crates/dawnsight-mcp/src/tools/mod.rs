@@ -4,6 +4,7 @@ mod chapter;
 mod context;
 pub(crate) mod media;
 pub(crate) mod stills;
+pub(crate) mod story;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -75,6 +76,10 @@ pub(crate) fn handle_tool_call_with_delivery(
         media::audio_marks(snapshot, args)
     } else if name == contract::TOOL_ENTITY_TIMELINE {
         context::entity_timeline(snapshot, chapter_task, args)
+    } else if name == contract::TOOL_QUERY_STORY {
+        story::query_story(snapshot, chapter_task, args)
+    } else if name == contract::TOOL_RECORD_STORY_MEMORY {
+        story::record_story_memory(snapshot, chapter_task, args)
     } else if name == contract::TOOL_SEEK_PLAYBACK {
         media::seek_playback(snapshot, args)
     } else if name == contract::TOOL_PROPOSE_ANNOTATION {

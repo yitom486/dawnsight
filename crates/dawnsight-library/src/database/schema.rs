@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -255,4 +255,87 @@ CREATE TRIGGER IF NOT EXISTS subtitle_cues_au AFTER UPDATE ON subtitle_cues BEGI
     VALUES ('delete', old.id, old.text);
     INSERT INTO subtitle_cues_fts(rowid, text) VALUES (new.id, new.text);
 END;
+"#;
+
+pub(super) const MIGRATION_7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS story_entities (
+    id INTEGER PRIMARY KEY,
+    series_stable_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('character', 'org', 'place', 'item', 'concept')),
+    canonical_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    summary TEXT,
+    first_seen_season INTEGER CHECK (first_seen_season IS NULL OR first_seen_season >= 0),
+    first_seen_episode INTEGER CHECK (first_seen_episode IS NULL OR first_seen_episode >= 0),
+    first_seen_ms INTEGER CHECK (first_seen_ms IS NULL OR first_seen_ms >= 0),
+    source TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE (series_stable_id, canonical_key)
+);
+
+CREATE TABLE IF NOT EXISTS story_entity_aliases (
+    id INTEGER PRIMARY KEY,
+    series_stable_id TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    alias TEXT NOT NULL,
+    alias_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (entity_id) REFERENCES story_entities(id) ON DELETE CASCADE,
+    UNIQUE (series_stable_id, alias_key)
+);
+
+CREATE TABLE IF NOT EXISTS story_claims (
+    id INTEGER PRIMARY KEY,
+    series_stable_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('event', 'relation', 'fact', 'foreshadow', 'reveal')),
+    epistemic TEXT NOT NULL CHECK (epistemic IN ('observed', 'inferred')),
+    status TEXT NOT NULL CHECK (status IN ('active', 'resolved', 'superseded')),
+    subject_entity_id INTEGER,
+    object_entity_id INTEGER,
+    predicate TEXT,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    revealed_season INTEGER NOT NULL CHECK (revealed_season >= 0),
+    revealed_episode INTEGER NOT NULL CHECK (revealed_episode >= 0),
+    revealed_ms INTEGER NOT NULL DEFAULT 0 CHECK (revealed_ms >= 0),
+    occurred_season INTEGER CHECK (occurred_season IS NULL OR occurred_season >= 0),
+    occurred_episode INTEGER CHECK (occurred_episode IS NULL OR occurred_episode >= 0),
+    occurred_ms INTEGER CHECK (occurred_ms IS NULL OR occurred_ms >= 0),
+    confidence REAL NOT NULL DEFAULT 0.8 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    source_agent TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (subject_entity_id) REFERENCES story_entities(id) ON DELETE SET NULL,
+    FOREIGN KEY (object_entity_id) REFERENCES story_entities(id) ON DELETE SET NULL,
+    UNIQUE (series_stable_id, dedupe_key)
+);
+
+CREATE TABLE IF NOT EXISTS story_evidence (
+    id INTEGER PRIMARY KEY,
+    claim_id INTEGER NOT NULL,
+    season_number INTEGER NOT NULL CHECK (season_number >= 0),
+    episode_number INTEGER NOT NULL CHECK (episode_number >= 0),
+    start_ms INTEGER NOT NULL CHECK (start_ms >= 0),
+    end_ms INTEGER CHECK (end_ms IS NULL OR end_ms >= start_ms),
+    quote TEXT,
+    media_type TEXT NOT NULL DEFAULT 'subtitle' CHECK (media_type IN ('subtitle', 'frame', 'audio', 'video', 'metadata')),
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (claim_id) REFERENCES story_claims(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_story_entities_series
+    ON story_entities(series_stable_id, kind, canonical_key);
+CREATE INDEX IF NOT EXISTS idx_story_aliases_entity
+    ON story_entity_aliases(entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_claims_series_reveal
+    ON story_claims(series_stable_id, revealed_season, revealed_episode, revealed_ms);
+CREATE INDEX IF NOT EXISTS idx_story_claims_subject
+    ON story_claims(series_stable_id, subject_entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_claims_object
+    ON story_claims(series_stable_id, object_entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_evidence_claim
+    ON story_evidence(claim_id, season_number, episode_number, start_ms);
 "#;

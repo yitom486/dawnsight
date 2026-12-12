@@ -472,6 +472,7 @@ impl McpDriver {
             .arg("--dawnsight-mcp")
             .env("DAWNSIGHT_MCP_CONTEXT_FILE", &fixture.snapshot_path)
             .env("DAWNSIGHT_MCP_TOOL_PROFILE", profile)
+            .env(dawnsight_mcp::DATABASE_PATH_ENV, &fixture.database_path)
             .env(
                 dawnsight_mcp::VIDEO_CLIPS_ENV,
                 if video { "1" } else { "0" },
@@ -1995,6 +1996,295 @@ fn stills_support_explicit_batches_limits_and_legacy_clients() {
         "denied",
         &mut log
     )));
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
+    let fixture = fixture("story-memory-blackbox");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "story_memory",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+
+    // Strip chapterTask sidecar so this runs as a normal Chat session anchored at S01E01 2_000ms.
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("snapshot");
+    snapshot.online = None;
+    if let Some(anchor) = snapshot.anchor.as_mut() {
+        anchor.subtitle_choice_id = Some(format!(
+            "sidecar:{}",
+            fixture
+                .root
+                .join("Fixture.Show.S01E01.srt")
+                .to_string_lossy()
+        ));
+    }
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("chat snapshot");
+
+    // Pre-seed a future S01E02 reveal directly in SQLite to prove hard spoiler filtering.
+    {
+        let mut db = Database::open(&fixture.database_path).expect("open fixture db");
+        db.record_story_memory(
+            "tmdb:tv:1",
+            &[],
+            &[dawnsight_library::StoryClaimInput {
+                kind: "reveal".into(),
+                epistemic: "observed".into(),
+                status: "resolved".into(),
+                subject_name: Some("固定角色".into()),
+                object_name: None,
+                predicate: Some("真实身份".into()),
+                title: "第二集大反转".into(),
+                summary: "第二集揭晓固定角色其实是幕后策划者。".into(),
+                revealed_season: 1,
+                revealed_episode: 2,
+                revealed_ms: 1_500,
+                occurred_season: Some(1),
+                occurred_episode: Some(1),
+                occurred_ms: Some(500),
+                confidence: 1.0,
+                source_agent: "chat".into(),
+                evidence: vec![dawnsight_library::StoryEvidenceInput {
+                    season: 1,
+                    episode: 2,
+                    start_ms: 1_500,
+                    end_ms: Some(2_000),
+                    quote: Some("一切都在计划中".into()),
+                    media_type: "subtitle".into(),
+                }],
+            }],
+        )
+        .expect("seed future reveal");
+    }
+
+    let mut chat = McpDriver::spawn(&fixture, &mut log);
+    let listed = chat.initialize(&mut log);
+    let tool_names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"dawnsight_query_story"));
+    assert!(tool_names.contains(&"dawnsight_record_story_memory"));
+
+    // 1. Cold-start query at S01E01 2_000ms: future Ep 2 reveal MUST be hidden,
+    //    and FTS5 fallback returns S01E01 subtitle hits up to 2_000ms only.
+    let cold = chat.call(
+        "dawnsight_query_story",
+        json!({ "query": "继续调查" }),
+        "query_story_cold_start",
+        &mut log,
+    );
+    assert!(!is_tool_error(&cold), "cold query failed: {cold}");
+    let cold_payload = text_payload(&cold);
+    assert_eq!(cold_payload["spoilerScope"], json!("up_to_anchor"));
+    assert_eq!(
+        cold_payload["memoryStatus"],
+        json!("cold_start_with_transcript_fallback")
+    );
+    assert_eq!(cold_payload["claims"].as_array().map(Vec::len), Some(0));
+    assert!(!cold_payload.to_string().contains("第二集大反转"));
+    assert!(cold_payload["transcriptFallback"]
+        .as_array()
+        .is_some_and(|hits| hits.len() == 1 && hits[0]["episode"] == json!(1)));
+    assert!(!cold_payload.to_string().contains("Fixture.Show"));
+
+    // 2. Record structured entity + aliases + observed claim within anchor ceiling.
+    let rec1 = chat.call(
+        "dawnsight_record_story_memory",
+        json!({
+            "entities": [{
+                "name": "固定角色",
+                "kind": "character",
+                "aliases": ["小固"],
+                "summary": "雨夜查案的关键人物",
+                "firstSeenSeason": 1,
+                "firstSeenEpisode": 1,
+                "firstSeenMs": 500
+            }],
+            "claims": [{
+                "kind": "event",
+                "epistemic": "observed",
+                "status": "active",
+                "subject": "小固",
+                "title": "决定继续调查",
+                "summary": "在第一集 00:02 决定继续调查旧案。",
+                "revealedSeason": 1,
+                "revealedEpisode": 1,
+                "revealedMs": 2_000,
+                "evidence": [{
+                    "season": 1,
+                    "episode": 1,
+                    "startMs": 2_000,
+                    "quote": "固定字幕：固定角色决定继续调查。"
+                }]
+            }]
+        }),
+        "record_story_memory",
+        &mut log,
+    );
+    assert!(!is_tool_error(&rec1), "record story failed: {rec1}");
+    let rec1_payload = text_payload(&rec1);
+    assert_eq!(rec1_payload["entitiesUpserted"], json!(1));
+    assert_eq!(rec1_payload["aliasesAdded"], json!(1));
+    assert_eq!(rec1_payload["claimsUpserted"], json!(1));
+    assert_eq!(rec1_payload["evidenceAdded"], json!(1));
+
+    // 3. Repeat write referencing alias merges idempotently without duplicating claims.
+    let rec2 = chat.call(
+        "dawnsight_record_story_memory",
+        json!({
+            "claims": [{
+                "kind": "event",
+                "epistemic": "observed",
+                "subject": "小固",
+                "title": "决定继续调查",
+                "summary": "在第一集 00:02 坚定表示继续调查旧案。",
+                "evidence": [{
+                    "season": 1,
+                    "episode": 1,
+                    "startMs": 2_000,
+                    "quote": "固定字幕：固定角色决定继续调查。"
+                }]
+            }]
+        }),
+        "record_story_memory_dedup",
+        &mut log,
+    );
+    assert!(!is_tool_error(&rec2), "dedup record failed: {rec2}");
+    assert_eq!(text_payload(&rec2)["evidenceAdded"], json!(0));
+
+    // 4. Query by alias retrieves the canonicalized entity & merged claim; future reveal still hidden.
+    let warm = chat.call(
+        "dawnsight_query_story",
+        json!({ "entities": ["小固"], "includeTranscriptFallback": false }),
+        "query_story_by_alias",
+        &mut log,
+    );
+    assert!(!is_tool_error(&warm), "alias query failed: {warm}");
+    let warm_payload = text_payload(&warm);
+    assert_eq!(warm_payload["memoryStatus"], json!("populated"));
+    assert_eq!(
+        warm_payload["entities"][0]["displayName"],
+        json!("固定角色")
+    );
+    assert_eq!(warm_payload["claims"].as_array().map(Vec::len), Some(1));
+    assert_eq!(warm_payload["claims"][0]["subject"], json!("固定角色"));
+    assert!(!warm_payload.to_string().contains("第二集大反转"));
+
+    // 5. Explicit full_series scope reveals the pre-seeded S01E02 twist too.
+    let full = chat.call(
+        "dawnsight_query_story",
+        json!({ "scope": "full_series", "includeTranscriptFallback": false }),
+        "query_story_full_series",
+        &mut log,
+    );
+    assert!(!is_tool_error(&full), "full query failed: {full}");
+    let full_payload = text_payload(&full);
+    assert_eq!(full_payload["spoilerScope"], json!("full_series"));
+    assert_eq!(full_payload["claims"].as_array().map(Vec::len), Some(2));
+    assert!(full_payload.to_string().contains("第二集大反转"));
+
+    // 6. Boundary & anti-spoiler write rejections leave SQLite untouched.
+    for invalid_args in [
+        json!({}),
+        json!({
+            "claims": [{
+                "kind": "fact",
+                "epistemic": "observed",
+                "title": "缺证据",
+                "summary": "observed 必须带证据"
+            }]
+        }),
+        json!({
+            "claims": [{
+                "kind": "reveal",
+                "epistemic": "inferred",
+                "title": "越界剧透写入",
+                "summary": "试图写入第2集剧透",
+                "revealedSeason": 1,
+                "revealedEpisode": 2,
+                "revealedMs": 500
+            }]
+        }),
+        json!({
+            "claims": [{
+                "kind": "event",
+                "epistemic": "observed",
+                "title": "证据越界",
+                "summary": "证据超过当前锚点 2000ms",
+                "revealedSeason": 1,
+                "revealedEpisode": 1,
+                "revealedMs": 2_000,
+                "evidence": [{
+                    "season": 1,
+                    "episode": 1,
+                    "startMs": 9_000
+                }]
+            }]
+        }),
+    ] {
+        let res = chat.call(
+            "dawnsight_record_story_memory",
+            invalid_args,
+            "record_story_invalid",
+            &mut log,
+        );
+        assert!(is_tool_error(&res), "expected invalid write failure: {res}");
+        let msg = res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!msg.is_empty());
+        assert!(!msg.contains("Fixture.Show"));
+        assert!(!msg.contains("sqlite"));
+        assert!(!msg.contains("serde"));
+    }
+
+    // Verify SQLite directly: still exactly 2 claims (1 seeded + 1 recorded, zero dirty writes).
+    let db = Database::open(&fixture.database_path).expect("reopen db");
+    let db_state = db
+        .repository()
+        .query_story_memory(
+            "tmdb:tv:1",
+            &dawnsight_library::StoryQueryParams {
+                query: None,
+                entity_names: vec![],
+                kinds: vec![],
+                scope: dawnsight_library::StorySpoilerScope::FullSeries,
+                limit: 20,
+            },
+        )
+        .expect("direct sqlite verification");
+    assert_eq!(db_state.claims.len(), 2);
+
+    // 7. Unauthorized profiles cannot list or call either story tool.
+    for profile in ["subtitle-workshop", "no-tools"] {
+        let mut denied = McpDriver::spawn_with_profile(&fixture, &mut log, profile);
+        let denied_list = denied.initialize(&mut log);
+        let denied_names: Vec<&str> = denied_list["result"]["tools"]
+            .as_array()
+            .expect("denied tools")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(!denied_names.contains(&"dawnsight_query_story"));
+        assert!(!denied_names.contains(&"dawnsight_record_story_memory"));
+        assert!(is_tool_error(&denied.call(
+            "dawnsight_query_story",
+            json!({}),
+            "story_query_denied",
+            &mut log,
+        )));
+        assert!(is_tool_error(&denied.call(
+            "dawnsight_record_story_memory",
+            json!({ "entities": [{ "name": "越权实体" }] }),
+            "story_record_denied",
+            &mut log,
+        )));
+    }
+
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }

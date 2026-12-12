@@ -34,6 +34,8 @@ pub const TOOL_CAPTURE_AUDIO_CLIP: &str = "dawnsight_capture_audio_clip";
 pub const TOOL_PROPOSE_ANNOTATION: &str = "dawnsight_propose_video_annotation";
 pub const TOOL_SEEK_PLAYBACK: &str = "dawnsight_seek_playback";
 pub const TOOL_ENTITY_TIMELINE: &str = "dawnsight_get_entity_timeline";
+pub const TOOL_QUERY_STORY: &str = "dawnsight_query_story";
+pub const TOOL_RECORD_STORY_MEMORY: &str = "dawnsight_record_story_memory";
 pub const TOOL_CREATE_CHAPTER_OUTLINE: &str = "dawnsight_create_chapter_outline";
 pub const TOOL_CAPTURE_CHAPTER_EVIDENCE: &str = "dawnsight_capture_chapter_evidence";
 pub const TOOL_UPDATE_CHAPTER_DRAFT: &str = "dawnsight_update_chapter_draft";
@@ -57,6 +59,8 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_PROPOSE_ANNOTATION,
     TOOL_SEEK_PLAYBACK,
     TOOL_ENTITY_TIMELINE,
+    TOOL_QUERY_STORY,
+    TOOL_RECORD_STORY_MEMORY,
     TOOL_CREATE_CHAPTER_OUTLINE,
     TOOL_CAPTURE_CHAPTER_EVIDENCE,
     TOOL_UPDATE_CHAPTER_DRAFT,
@@ -64,7 +68,7 @@ pub const ALL_TOOLS: &[&str] = &[
 ];
 
 /// Number of known tools (locked: adding a tool is a contract change).
-pub const TOOL_COUNT: usize = 20;
+pub const TOOL_COUNT: usize = 22;
 
 /// True for the canonical names, false for anything else (including the
 /// historical `Unknown tool` path, which MCP preserves verbatim).
@@ -87,6 +91,8 @@ pub fn is_known_tool(name: &str) -> bool {
             | TOOL_PROPOSE_ANNOTATION
             | TOOL_SEEK_PLAYBACK
             | TOOL_ENTITY_TIMELINE
+            | TOOL_QUERY_STORY
+            | TOOL_RECORD_STORY_MEMORY
             | TOOL_CREATE_CHAPTER_OUTLINE
             | TOOL_CAPTURE_CHAPTER_EVIDENCE
             | TOOL_UPDATE_CHAPTER_DRAFT
@@ -112,6 +118,8 @@ pub fn tool_tier(name: &str) -> Option<ToolTier> {
         TOOL_PLAYBACK_CONTEXT
         | TOOL_TRANSCRIPT_WINDOW
         | TOOL_SEARCH_TRANSCRIPT
+        | TOOL_QUERY_STORY
+        | TOOL_RECORD_STORY_MEMORY
         | TOOL_CAPTURE_FRAMES
         | TOOL_CAPTURE_VIDEO_CLIP
         | TOOL_CAPTURE_AUDIO_CLIP

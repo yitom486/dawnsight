@@ -22,14 +22,18 @@ mod wikitext;
 
 pub use credentials::{CredentialKind, CredentialSaveInput, CredentialStatus};
 pub use database::{
-    resolve_series_stable_id, AcpSessionHintRecord, AgentAttemptRecord, AgentTaskKeyMigration,
-    AgentTaskRecord, ChapterAssetRecord, ChapterRecord, ChapterRevisionRecord, ChatSnapshotRecord,
-    Database, DatabaseError, DatabaseErrorCode, DatabaseResult, EntitySubtitleEpisodeHit,
-    EpisodeMigrationReport, EpisodeMigrationStatus, EpisodeRecord, LegacyEpisodeMigration,
-    NewAgentAttempt, NewAgentTask, NewChapter, NewChapterAsset, NewChapterRevision, NewEpisode,
-    NewQuestionCandidate, NewSeries, NewWatchFeedItem, QuestionCandidateRecord, Repository,
-    SeriesRecord, StorySpoilerScope, SubtitleCueInput, SubtitleIndexSourceRecord,
-    SubtitleSearchHit, WatchFeedItemRecord, CURRENT_SCHEMA_VERSION,
+    normalize_story_key, resolve_series_stable_id, AcpSessionHintRecord, AgentAttemptRecord,
+    AgentTaskKeyMigration, AgentTaskRecord, ChapterAssetRecord, ChapterRecord,
+    ChapterRevisionRecord, ChatSnapshotRecord, Database, DatabaseError, DatabaseErrorCode,
+    DatabaseResult, EntitySubtitleEpisodeHit, EpisodeMigrationReport, EpisodeMigrationStatus,
+    EpisodeRecord, LegacyEpisodeMigration, NewAgentAttempt, NewAgentTask, NewChapter,
+    NewChapterAsset, NewChapterRevision, NewEpisode, NewQuestionCandidate, NewSeries,
+    NewWatchFeedItem, QuestionCandidateRecord, Repository, SeriesRecord, StoryClaimInput,
+    StoryClaimRecord, StoryEntityInput, StoryEntityRecord, StoryEvidenceInput, StoryEvidenceRecord,
+    StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult, StorySpoilerScope,
+    SubtitleCueInput, SubtitleIndexSourceRecord, SubtitleSearchHit, WatchFeedItemRecord,
+    CURRENT_SCHEMA_VERSION, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS,
+    VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use error::{LibraryError, LibraryErrorCode};
 pub use metadata::{

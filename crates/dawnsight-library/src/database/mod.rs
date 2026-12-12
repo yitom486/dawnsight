@@ -10,6 +10,7 @@ mod episodes;
 mod migration;
 mod models;
 mod schema;
+mod story_memory;
 mod subtitle_index;
 mod tasks;
 #[cfg(test)]
@@ -26,6 +27,12 @@ pub use models::{
     NewWatchFeedItem, QuestionCandidateRecord, SeriesRecord, WatchFeedItemRecord,
 };
 pub use schema::CURRENT_SCHEMA_VERSION;
+pub use story_memory::{
+    normalize_story_key, StoryClaimInput, StoryClaimRecord, StoryEntityInput, StoryEntityRecord,
+    StoryEvidenceInput, StoryEvidenceRecord, StoryMemoryWriteSummary, StoryQueryParams,
+    StoryQueryResult, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS,
+    VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+};
 pub use subtitle_index::{
     resolve_series_stable_id, EntitySubtitleEpisodeHit, StorySpoilerScope, SubtitleCueInput,
     SubtitleIndexSourceRecord, SubtitleSearchHit,
@@ -40,7 +47,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::model::{GroupResolution, LibraryIndex, MediaGroupKind, MetadataMediaType};
 use migration::validate_episode_migration;
 use models::*;
-use schema::{MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL};
+use schema::{
+    MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL,
+    MIGRATION_7_SQL,
+};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -358,6 +368,33 @@ impl Database {
                         DatabaseErrorCode::MigrationFailed,
                         "应用数据存储初始化失败，请重试",
                         "record subtitle fts5 index migration",
+                        error,
+                    )
+                })?;
+        }
+
+        if current_version < 7 {
+            transaction
+                .execute_batch(MIGRATION_7_SQL)
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "add structured story memory migration",
+                        error,
+                    )
+                })?;
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+                     VALUES (?1, ?2)",
+                    params![7_i64, now_ms()],
+                )
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "record structured story memory migration",
                         error,
                     )
                 })?;
