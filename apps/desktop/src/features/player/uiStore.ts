@@ -11,6 +11,7 @@ export type SidebarTab =
   | "transcript"
   | "notes"
   | "chapters"
+  | "story"
   | "library"
   | "online"
   | "settings";

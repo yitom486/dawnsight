@@ -1,0 +1,305 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { invoke } from "@tauri-apps/api/core";
+
+import { usePlayerStore } from "@/features/player";
+import { useProgressStore } from "@dawnsight/player-ui";
+
+import type { StoryArchive } from "../types";
+import { StoryArchivePanel } from "./StoryArchivePanel";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+function makeArchive(overrides: Partial<StoryArchive> = {}): StoryArchive {
+  return {
+    seriesStableId: "tmdb:tv:999",
+    seriesTitle: "悬疑长剧示例",
+    isSeries: true,
+    currentSeason: 1,
+    currentEpisode: 5,
+    positionMs: 320_000,
+    scopeMode: "up_to_anchor",
+    coverage: {
+      totalEpisodes: 24,
+      episodesInScope: 5,
+      indexedSubtitleEpisodes: 5,
+      analyzedChapterEpisodes: 3,
+    },
+    stats: {
+      entityCount: 2,
+      eventCount: 1,
+      relationCount: 1,
+      foreshadowOpenCount: 1,
+      foreshadowResolvedCount: 0,
+      inferredCount: 1,
+    },
+    entities: [
+      {
+        id: 1,
+        kind: "character",
+        displayName: "林远",
+        aliases: ["小林", "林记者"],
+        summary: "追查旧案的记者",
+        firstSeenSeason: 1,
+        firstSeenEpisode: 1,
+        firstSeenMs: 180_000,
+        source: "chat",
+        userLocked: false,
+      },
+      {
+        id: 2,
+        kind: "character",
+        displayName: "苏晴",
+        aliases: [],
+        summary: "法医顾问",
+        firstSeenSeason: 1,
+        firstSeenEpisode: 2,
+        firstSeenMs: 60_000,
+        source: "chapter",
+        userLocked: false,
+      },
+    ],
+    claims: [
+      {
+        id: 10,
+        kind: "relation",
+        epistemic: "observed",
+        status: "active",
+        subjectName: "林远",
+        objectName: "苏晴",
+        predicate: "合作 → 怀疑",
+        title: "林远与苏晴关系变化",
+        summary: "第5集发现苏晴隐瞒了化验单。",
+        revealedSeason: 1,
+        revealedEpisode: 5,
+        revealedMs: 300_000,
+        confidence: 0.9,
+        sourceAgent: "chat",
+        userLocked: false,
+        evidence: [
+          {
+            season: 1,
+            episode: 5,
+            startMs: 280_000,
+            endMs: 295_000,
+            quote: "化验单为什么少了一页？",
+            mediaType: "subtitle",
+          },
+        ],
+      },
+      {
+        id: 11,
+        kind: "event",
+        epistemic: "observed",
+        status: "active",
+        subjectName: "林远",
+        objectName: null,
+        predicate: null,
+        title: "发现神秘信件",
+        summary: "林远在书房抽屉夹层找到匿名信。",
+        revealedSeason: 1,
+        revealedEpisode: 3,
+        revealedMs: 755_000,
+        confidence: 0.95,
+        sourceAgent: "chapter",
+        userLocked: false,
+        evidence: [
+          {
+            season: 1,
+            episode: 3,
+            startMs: 755_000,
+            endMs: 770_000,
+            quote: "这封信是谁留下的？",
+            mediaType: "subtitle",
+          },
+        ],
+      },
+      {
+        id: 12,
+        kind: "foreshadow",
+        epistemic: "inferred",
+        status: "active",
+        subjectName: "林远",
+        objectName: null,
+        predicate: null,
+        title: "匿名信寄件人身份",
+        summary: "可能与十年前旧案的目击者有关。",
+        revealedSeason: 1,
+        revealedEpisode: 4,
+        revealedMs: 500_000,
+        confidence: 0.7,
+        sourceAgent: "chat",
+        userLocked: false,
+        evidence: [],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function renderPanel() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <StoryArchivePanel />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  usePlayerStore.setState({
+    currentFile: "/videos/show/S01E05.mkv",
+    currentTimeMs: 320_000,
+    durationMs: 2_700_000,
+    status: "Paused",
+    seek: vi.fn(async () => undefined),
+    openPath: vi.fn(async () => true),
+  });
+  useProgressStore.setState({ byPath: {} });
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    switch (cmd) {
+      case "story_archive_get":
+        return makeArchive();
+      case "story_claim_update":
+        return {
+          ...makeArchive().claims[0]!,
+          status: "confirmed",
+          userLocked: true,
+          sourceAgent: "user",
+        };
+      case "story_claim_delete":
+      case "story_entity_delete":
+        return true;
+      case "story_entity_update":
+        return {
+          ...makeArchive().entities[0]!,
+          summary: "已校对简介",
+          userLocked: true,
+          source: "user",
+        };
+      case "story_memory_clear":
+        return { claimsDeleted: 1, entitiesDeleted: 0 };
+      case "library_resolve_episode_file":
+        return "/videos/show/S01E03.mkv";
+      default:
+        return null;
+    }
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("StoryArchivePanel", () => {
+  it("renders a quiet empty state without querying when no media is open", () => {
+    usePlayerStore.setState({ currentFile: null });
+    renderPanel();
+    expect(screen.getByText("打开视频后自动展示剧情档案")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("displays overview stats, spoiler switch, entity drill-down, and locks user edits", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    expect(await screen.findByText("悬疑长剧示例")).toBeInTheDocument();
+    expect(screen.getByText("林远")).toBeInTheDocument();
+    expect(screen.getByText("别名：小林、林记者")).toBeInTheDocument();
+
+    // Expand entity detail card to view relations and milestones
+    await user.click(screen.getByText("林远"));
+    expect(screen.getByText("相关人物与关系")).toBeInTheDocument();
+    expect(screen.getByText("合作 → 怀疑")).toBeInTheDocument();
+    expect(screen.getByText("关键经历")).toBeInTheDocument();
+    expect(screen.getByText("发现神秘信件")).toBeInTheDocument();
+
+    // Inline edit entity and save (locks row)
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    const bioInput = screen.getByLabelText("档案实体简介");
+    await user.clear(bioInput);
+    await user.type(bioInput, "已校对简介");
+    await user.click(screen.getByRole("button", { name: "保存并锁定" }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("story_entity_update", {
+        input: {
+          mediaPath: "/videos/show/S01E05.mkv",
+          entityId: 1,
+          displayName: "林远",
+          kind: "character",
+          summary: "已校对简介",
+        },
+      });
+    });
+
+    // Switch spoiler scope to full_series
+    await user.selectOptions(screen.getByLabelText("防剧透范围"), "full_series");
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "story_archive_get",
+        expect.objectContaining({ scopeMode: "full_series" }),
+      );
+    });
+  });
+
+  it("supports same-episode seek, cross-episode confirmed jump, foreshadow resolve, and memory clear", async () => {
+    const user = userEvent.setup();
+    const seekMock = vi.fn(async () => undefined);
+    const openPathMock = vi.fn(async () => true);
+    usePlayerStore.setState({ seek: seekMock, openPath: openPathMock });
+    renderPanel();
+
+    await screen.findByText("悬疑长剧示例");
+
+    // Same-episode evidence jump in 关系 tab seeks immediately
+    await user.click(screen.getByRole("tab", { name: "关系" }));
+    await user.click(screen.getByRole("button", { name: /第 05 集 · 4:40/ }));
+    expect(seekMock).toHaveBeenCalledWith(280_000);
+
+    // Cross-episode evidence jump in 时间线 tab prompts inline confirm then opens + seeks
+    await user.click(screen.getByRole("tab", { name: "时间线" }));
+    await user.click(screen.getByRole("button", { name: /第 03 集 · 12:35/ }));
+    expect(
+      await screen.findByText(/切换到第 03 集并保存当前进度/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "切换并跳转" }));
+    await waitFor(() => {
+      expect(openPathMock).toHaveBeenCalledWith("/videos/show/S01E03.mkv", {
+        rebuildPlaylist: true,
+      });
+      expect(seekMock).toHaveBeenCalledWith(755_000);
+    });
+
+    // Mark foreshadowing resolved in 伏笔 tab
+    await user.click(screen.getByRole("tab", { name: "伏笔" }));
+    expect(screen.getByText("匿名信寄件人身份")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "标为已回收" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("story_claim_update", {
+        input: expect.objectContaining({ claimId: 12, status: "resolved" }),
+      });
+    });
+
+    // Knowledge coverage + inline confirmed clear in 知识库 tab
+    await user.click(screen.getByRole("tab", { name: "知识库" }));
+    expect(screen.getByText("5 / 5 集（共 24 集）")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /清理第 05 集记忆/ }));
+    await user.click(screen.getByRole("button", { name: "确认清理" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("story_memory_clear", {
+        mediaPath: "/videos/show/S01E05.mkv",
+        season: 1,
+        episode: 5,
+      });
+    });
+  });
+});

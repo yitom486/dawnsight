@@ -87,6 +87,10 @@ use commands::player::{
     player_set_subtitle, player_set_surface_bounds, player_set_surface_mode, player_set_volume,
     player_stop, player_subscribe,
 };
+use commands::story::{
+    story_archive_get, story_claim_delete, story_claim_update, story_entity_delete,
+    story_entity_update, story_memory_clear,
+};
 use commands::subtitle::{
     subtitle_download_candidate, subtitle_export_sidecar, subtitle_list_choices,
     subtitle_load_choice, subtitle_proofread_track, subtitle_provider_status,
@@ -247,6 +251,12 @@ pub fn run() {
             notes_export_markdown,
             notes_export_markdown_to_file,
             notes_export_recap_card,
+            story_archive_get,
+            story_claim_update,
+            story_claim_delete,
+            story_entity_update,
+            story_entity_delete,
+            story_memory_clear,
             chat_snapshot_get,
             chat_snapshot_upsert,
             chat_snapshot_delete,

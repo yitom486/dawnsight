@@ -57,10 +57,12 @@ import {
   VideoSurface,
 } from "@/features/player";
 import { TranscriptPanel } from "@/features/transcript";
+import { StoryArchivePanel } from "@/features/story";
 import { OnlineSourcePanel } from "@/features/ytdl";
 import { TooltipProvider } from "@dawnsight/ui/tooltip";
 import { cn } from "@dawnsight/ui/utils";
 import {
+  BookOpen,
   FileText,
   Globe,
   Layers3,
@@ -75,6 +77,7 @@ export const WORKSPACE_RAIL_ITEMS: readonly WorkspaceRailItem[] = [
   { id: "transcript", label: "文稿", icon: FileText },
   { id: "notes", label: "笔记", icon: StickyNote },
   { id: "chapters", label: "章节", icon: Layers3 },
+  { id: "story", label: "剧情档案", icon: BookOpen },
   { id: "library", label: "媒体库", icon: Library },
   { id: "online", label: "在线媒体", icon: Globe },
   { id: "settings", label: "设置", icon: Settings },
@@ -128,6 +131,8 @@ function SidebarTabPanel({
       return <NotesPanel />;
     case "chapters":
       return <ChaptersPanel />;
+    case "story":
+      return <StoryArchivePanel />;
     case "library":
       return <MediaLibraryPanel />;
     case "online":

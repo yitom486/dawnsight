@@ -29,12 +29,13 @@ pub use database::{
     EpisodeMigrationStatus, EpisodeRecord, LegacyEpisodeMigration, NewAgentAttempt, NewAgentTask,
     NewChapter, NewChapterAsset, NewChapterRevision, NewEpisode, NewQuestionCandidate, NewSeries,
     NewWatchFeedItem, QuestionCandidateRecord, Repository, SeriesRecord, StoryAliasInput,
-    StoryBatchWriteReport, StoryChapterSummary, StoryClaimInput, StoryClaimRecord,
-    StoryEntityInput, StoryEntityRecord, StoryEvidenceInput, StoryEvidenceRecord, StoryItemOutcome,
-    StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult, StorySpoilerScope,
-    SubtitleCueInput, SubtitleIndexSourceRecord, SubtitleSearchHit, WatchFeedItemRecord,
-    CURRENT_SCHEMA_VERSION, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS,
-    VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    StoryArchiveSnapshot, StoryBatchWriteReport, StoryChapterSummary, StoryClaimInput,
+    StoryClaimRecord, StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceInput,
+    StoryEvidenceRecord, StoryItemOutcome, StoryMemoryWriteSummary, StoryQueryParams,
+    StoryQueryResult, StorySpoilerScope, SubtitleCueInput, SubtitleIndexSourceRecord,
+    SubtitleSearchHit, UserStoryClaimUpdate, UserStoryEntityUpdate, WatchFeedItemRecord,
+    CURRENT_SCHEMA_VERSION, USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
+    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use error::{LibraryError, LibraryErrorCode};
 pub use metadata::{

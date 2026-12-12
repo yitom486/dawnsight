@@ -28,11 +28,12 @@ pub use models::{
 };
 pub use schema::CURRENT_SCHEMA_VERSION;
 pub use story_memory::{
-    normalize_story_key, AmbiguousAliasNotice, StoryAliasInput, StoryBatchWriteReport,
-    StoryChapterSummary, StoryClaimInput, StoryClaimRecord, StoryEntityInput, StoryEntityRecord,
-    StoryEvidenceInput, StoryEvidenceRecord, StoryItemOutcome, StoryMemoryWriteSummary,
-    StoryQueryParams, StoryQueryResult, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
-    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    normalize_story_key, AmbiguousAliasNotice, StoryAliasInput, StoryArchiveSnapshot,
+    StoryBatchWriteReport, StoryChapterSummary, StoryClaimInput, StoryClaimRecord,
+    StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceInput, StoryEvidenceRecord,
+    StoryItemOutcome, StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult,
+    UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG, VALID_CLAIM_KINDS,
+    VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use subtitle_index::{
     resolve_series_stable_id, EntitySubtitleEpisodeHit, StorySpoilerScope, SubtitleCueInput,

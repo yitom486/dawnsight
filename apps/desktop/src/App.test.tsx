@@ -45,10 +45,14 @@ describe("App workspace layout", () => {
       "transcript",
       "notes",
       "chapters",
+      "story",
       "library",
       "online",
       "settings",
     ]);
+    expect(WORKSPACE_RAIL_ITEMS.map((item) => item.label)).toContain(
+      "剧情档案",
+    );
     expect(WORKSPACE_RAIL_ITEMS.map((item) => item.label)).toContain(
       "在线媒体",
     );

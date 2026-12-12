@@ -7,6 +7,7 @@ pub mod library;
 pub mod media;
 pub mod notes;
 pub mod player;
+pub mod story;
 pub mod subtitle;
 pub mod system;
 pub mod updater;
