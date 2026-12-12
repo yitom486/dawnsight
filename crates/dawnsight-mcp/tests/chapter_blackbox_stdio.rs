@@ -443,6 +443,7 @@ fn fixture_group_hash(value: &str) -> u32 {
 }
 
 struct McpDriver {
+    modern: bool,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -456,12 +457,25 @@ impl McpDriver {
     }
 
     fn spawn_with_profile(fixture: &Fixture, log: &mut JsonlLog, profile: &str) -> Self {
+        Self::spawn_profile_with_video(fixture, log, profile, false)
+    }
+
+    fn spawn_profile_with_video(
+        fixture: &Fixture,
+        log: &mut JsonlLog,
+        profile: &str,
+        video: bool,
+    ) -> Self {
         let diagnostic_path = fixture.root.join("dawnsight-mcp-diagnostic.log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_dawnsight-mcp-stdio-test-server"));
         command
             .arg("--dawnsight-mcp")
             .env("DAWNSIGHT_MCP_CONTEXT_FILE", &fixture.snapshot_path)
             .env("DAWNSIGHT_MCP_TOOL_PROFILE", profile)
+            .env(
+                dawnsight_mcp::VIDEO_CLIPS_ENV,
+                if video { "1" } else { "0" },
+            )
             .env(CAPTURE_FIXTURE_ENV, &fixture.capture_dir)
             .env(SERVER_DIAGNOSTIC_ENV, &diagnostic_path)
             .stdin(Stdio::piped())
@@ -486,6 +500,7 @@ impl McpDriver {
             failure_reason: None,
         });
         Self {
+            modern: true,
             child,
             stdin,
             stdout: BufReader::new(stdout),
@@ -508,6 +523,13 @@ impl McpDriver {
             std::thread::sleep(Duration::from_millis(self.delay_ms));
         }
         let started = Instant::now();
+        let mut params = params;
+        if self.modern && params.get("_meta").is_none() {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            });
+        }
         let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let line = serde_json::to_string(&request)
             .unwrap_or_else(|error| panic!("encode request: {error}"));
@@ -525,6 +547,13 @@ impl McpDriver {
             response.get("id").and_then(Value::as_i64),
             Some(i64::from(id))
         );
+        if self.modern && response.get("result").is_some() {
+            assert_eq!(response["result"]["resultType"], "complete");
+            assert_eq!(
+                response["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+                "dawnsight"
+            );
+        }
         let elapsed_ms = started.elapsed().as_millis();
         log.event(LogDetails {
             turn: self.turn,
@@ -539,6 +568,12 @@ impl McpDriver {
     }
 
     fn initialize(&mut self, log: &mut JsonlLog) -> Value {
+        if self.modern {
+            let discovery = self.request("server/discover", json!({}), "discover", None, log);
+            assert_eq!(discovery["result"]["supportedVersions"][0], "2026-07-28");
+            assert!(discovery["result"]["capabilities"]["tools"].is_object());
+            return self.request("tools/list", json!({}), "tools_list", None, log);
+        }
         let initialize = self.request(
             "initialize",
             json!({
@@ -1368,4 +1403,168 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
 
     subtitle_log.final_status(workshop.turn, "completed", None);
     assert_jsonl_contract(&subtitle_log, "completed");
+}
+
+#[test]
+fn modern_requests_validate_metadata_without_discovery_and_preserve_legacy_access() {
+    let fixture = fixture("protocol");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "protocol",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut driver = McpDriver::spawn(&fixture, &mut log);
+    let list = driver.request("tools/list", json!({}), "direct_list", None, &mut log);
+    assert!(list["result"]["tools"].is_array());
+    let unsupported = driver.request("tools/call", json!({
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01", "io.modelcontextprotocol/clientCapabilities": {}},
+        "name":"dawnsight_seek_playback","arguments":{"positionMs":1000}
+    }), "unsupported", None, &mut log);
+    assert_eq!(unsupported["error"]["code"], -32022);
+    assert_eq!(unsupported["error"]["data"]["supported"][0], "2026-07-28");
+    assert!(!fixture.root.join(".dawnsight/mcp-control.json").exists());
+    let missing = driver.request(
+        "ping",
+        json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}),
+        "invalid",
+        None,
+        &mut log,
+    );
+    assert_eq!(missing["error"]["code"], -32602);
+    let mut legacy = McpDriver::spawn(&fixture, &mut log);
+    legacy.modern = false;
+    let old_list = legacy.initialize(&mut log);
+    assert_eq!(old_list["result"]["tools"], list["result"]["tools"]);
+    let result = legacy.call(
+        "dawnsight_get_playback_context",
+        json!({}),
+        "playback",
+        &mut log,
+    );
+    assert!(!is_tool_error(&result));
+    assert!(result.get("resultType").is_none());
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
+    let fixture = fixture("video-window");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "video_window",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut chat = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("snapshot");
+    snapshot.online = None;
+    let clip_path = fixture.capture_dir.join("clip.mp4");
+    fs::write(&clip_path, b"fixture clip").expect("clip fixture");
+    let capture = |driver: &mut McpDriver, log: &mut JsonlLog, args: Value| {
+        driver.request(
+            "tools/call",
+            json!({
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "extensions":{"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}}
+                    }
+                },
+                "name": "dawnsight_capture_frames", "arguments":args
+            }),
+            "capture",
+            Some("dawnsight_capture_frames"),
+            log,
+        )["result"]
+            .clone()
+    };
+    let window = json!({"beforeSec":2});
+    let has_image = |result: &Value| result["content"][1]["type"] == "image";
+    assert!(has_image(&capture(&mut chat, &mut log, window.clone())));
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("chat snapshot");
+    let clip = capture(&mut chat, &mut log, window.clone());
+    assert_eq!(clip["content"][1]["resource"]["mimeType"], "video/mp4");
+    assert_eq!(clip["content"][1]["resource"]["blob"], "Zml4dHVyZSBjbGlw");
+    assert!(!clip.to_string().contains("Fixture.Show"));
+    assert!(has_image(&chat.call(
+        "dawnsight_capture_frames",
+        window.clone(),
+        "frames",
+        &mut log
+    )));
+    assert!(has_image(&capture(&mut chat, &mut log, json!({}))));
+    assert!(has_image(&capture(
+        &mut chat,
+        &mut log,
+        json!({"afterSec":2})
+    )));
+    let mut denied =
+        McpDriver::spawn_profile_with_video(&fixture, &mut log, "subtitle-workshop", true);
+    assert!(is_tool_error(&capture(
+        &mut denied,
+        &mut log,
+        window.clone()
+    )));
+    let mut opt_out = McpDriver::spawn(&fixture, &mut log);
+    assert!(has_image(&capture(&mut opt_out, &mut log, window.clone())));
+    fs::remove_file(clip_path).expect("simulate encoder failure");
+    assert!(has_image(&capture(&mut chat, &mut log, window)));
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn cancelled_call_cannot_emit_a_late_response() {
+    let fixture = fixture("cancel");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "cancel",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut driver = McpDriver::spawn(&fixture, &mut log);
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let seek = json!({"jsonrpc":"2.0","id":"seek","method":"tools/call",
+        "params":{"_meta":meta,"name":"dawnsight_seek_playback","arguments":{"positionMs":1000}}});
+    writeln!(driver.stdin, "{seek}").expect("seek");
+    let dir = fixture.root.join(".dawnsight");
+    let control = dir.join("mcp-control.json");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let request = loop {
+        if let Ok(raw) = fs::read(&control) {
+            if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
+                break value;
+            }
+        }
+        assert!(Instant::now() < deadline, "seek did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let cancel =
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"seek"}});
+    writeln!(driver.stdin, "{cancel}").expect("cancel");
+    let pong = driver.request("ping", json!({}), "ping", None, &mut log);
+    assert_eq!(pong["result"]["resultType"], "complete");
+    fs::write(
+        dir.join("mcp-control-result.json"),
+        json!({
+            "nonce":request["nonce"],"status":"ok","landedPositionMs":1000
+        })
+        .to_string(),
+    )
+    .expect("confirm seek");
+    // The read waits for the exclusive seek guard and must be the next reply.
+    let context = driver.call(
+        "dawnsight_get_playback_context",
+        json!({}),
+        "context",
+        &mut log,
+    );
+    assert!(!is_tool_error(&context));
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
 }

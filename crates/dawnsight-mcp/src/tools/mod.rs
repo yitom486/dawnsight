@@ -2,7 +2,7 @@
 
 mod chapter;
 mod context;
-mod media;
+pub(crate) mod media;
 #[cfg(test)]
 mod tests;
 mod transcript;

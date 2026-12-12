@@ -57,6 +57,9 @@ pub fn run_if_invoked() -> bool {
     false
 }
 
+/// Host authorization for sending bounded audiovisual clips to a capable adapter.
+pub const VIDEO_CLIPS_ENV: &str = "DAWNSIGHT_ALLOW_VIDEO_CLIPS";
+
 pub fn dawnsight_mcp_server_entry(snapshot_path: &Path) -> Value {
     let executable = std::env::current_exe()
         .map(|path| path.to_string_lossy().to_string())
@@ -65,6 +68,9 @@ pub fn dawnsight_mcp_server_entry(snapshot_path: &Path) -> Value {
         "name": CONTEXT_FILE_ENV,
         "value": snapshot_path.to_string_lossy(),
     })];
+    if std::env::var(VIDEO_CLIPS_ENV).as_deref() == Ok("1") {
+        env.push(json!({"name": VIDEO_CLIPS_ENV, "value": "1"}));
+    }
     if let Some(resource_dir) = std::env::var_os(dawnsight_media::tools::RESOURCE_DIR_ENV) {
         env.push(json!({
             "name": dawnsight_media::tools::RESOURCE_DIR_ENV,

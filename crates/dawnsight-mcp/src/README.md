@@ -25,7 +25,7 @@
 ```
 
 - **职责**：
-  - MCP stdio 服务端运行（`server`）：响应 `initialize`、`tools/list` 与 `tools/call` 标准 JSON-RPC 2.0 请求；只读工具经有界 worker 并行执行，写入工具保持独占。
+  - MCP stdio 服务端运行（`server`）：使用 MCP `2026-07-28` 的逐请求元数据，支持 `server/discover` 和直接 `tools/list`、`tools/call`，旧客户端仍可用 `initialize` 协商 `2024-11-05`；只读工具经有界 worker 并行执行，写入工具保持独占。
   - 单一无锁只读快照机制（`snapshot`）：通过 `.dawnsight/agent-context.json` 快照解耦主进程与 MCP 子进程，避免跨进程死锁与状态竞态。
   - 提供 10 个标准的 Agent 工具（对应 `dawnsight-core::tool_contract` 中的规范）：
     1. `dawnsight_get_playback_context`：查询快照锚点（进度/时长）与本集剧情 `currentEpisode`。
@@ -137,3 +137,10 @@ sequenceDiagram
     Mcp->>Snap: 从只读快照中切片提取字幕
     Mcp-->>Agent: 返回该时间窗口的台词内容
 ```
+
+
+## 视频片段协商
+
+主聊天运行时可通过启动环境变量 `DAWNSIGHT_ALLOW_VIDEO_CLIPS=1` 允许发送本地音视频片段。默认沿用字幕和 JPEG。仅当适配器确认当前模型能读取 MP4 时，才在 MCP 请求的 `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions` 中声明 Dawnsight 扩展 `{"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}}`。
+
+对 `dawnsight_capture_frames` 请求指定 `beforeSec`（例如 2 秒），窗口终点须在本轮播放锚点及以前。成功时返回原片毫秒范围和带有 `video/mp4` 的内嵌 MCP 资源。适配器负责把资源交给模型，引用时间须加上 `startMs`。单帧、场景模式、在线资源、章节任务、无能力声明或本地编码失败均走原截图路径。模型端拒绝视频时，适配器可省略该扩展重试同一只读调用。窗口两侧各上限 7 秒，成品上限 4 MiB。

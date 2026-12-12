@@ -62,6 +62,19 @@ impl McpToolProfile {
     }
 }
 
+/// Client capability metadata selects representation only; it cannot grant access.
+pub(crate) fn video_clips_allowed(
+    profile: McpToolProfile,
+    snapshot: &DawnsightMcpSnapshot,
+    chapter_task: bool,
+) -> bool {
+    profile == McpToolProfile::Chat
+        && !chapter_task
+        && snapshot.online.is_none()
+        && vision_capable(snapshot)
+        && std::env::var(crate::VIDEO_CLIPS_ENV).as_deref() == Ok("1")
+}
+
 /// Resolve the serving profile from the process environment.
 /// Unset or unknown values fall back to [`McpToolProfile::Chat`],
 /// preserving pre-policy behavior.

@@ -323,11 +323,15 @@ async function verifyMcpCatalog(snapshotPath) {
   const rpc = new RpcLines(child.stdout, "dawnsight MCP");
   attachProcessDiagnostics(child, rpc, "dawnsight MCP");
   try {
-    const initialized = await request(rpc, child, 1, "initialize", {}, "initialize");
-    if (initialized.error) {
-      fail("Dawnsight MCP initialize failed", {
-        code: "mcp_initialize",
-        phase: "initialize",
+    const _meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {},
+    };
+    const initialized = await request(rpc, child, 1, "server/discover", { _meta }, "server/discover");
+    if (initialized.error || !initialized.result?.supportedVersions?.includes(_meta["io.modelcontextprotocol/protocolVersion"])) {
+      fail("Dawnsight MCP discovery failed", {
+        code: "mcp_discover",
+        phase: "server/discover",
         action: "rebuild the Dawnsight MCP executable and inspect its diagnostic log",
       });
     }
@@ -336,13 +340,13 @@ async function verifyMcpCatalog(snapshotPath) {
       if (!instructions.includes(required)) {
         fail(`Dawnsight MCP instructions omitted ${required}`, {
           code: "mcp_instructions",
-          phase: "initialize",
+          phase: "server/discover",
           action: "verify the stable MCP instructions contain the current tool directory",
         });
       }
     }
 
-    const listed = await request(rpc, child, 2, "tools/list", {}, "tools/list");
+    const listed = await request(rpc, child, 2, "tools/list", { _meta }, "tools/list");
     if (listed.error) {
       fail("Dawnsight MCP tools/list failed", {
         code: "mcp_tools_list",
@@ -373,7 +377,7 @@ async function verifyMcpCatalog(snapshotPath) {
       child,
       3,
       "tools/call",
-      { name: "dawnsight_get_playback_context", arguments: {} },
+      { _meta, name: "dawnsight_get_playback_context", arguments: {} },
       "snapshot playback context",
     );
     assertToolSuccess(playback, "dawnsight_get_playback_context", "snapshot playback context");
@@ -391,7 +395,7 @@ async function verifyMcpCatalog(snapshotPath) {
       child,
       4,
       "tools/call",
-      { name: "dawnsight_get_transcript_window", arguments: { beforeSec: 30, afterSec: 30 } },
+      { _meta, name: "dawnsight_get_transcript_window", arguments: { beforeSec: 30, afterSec: 30 } },
       "snapshot transcript context",
     );
     assertToolSuccess(transcript, "dawnsight_get_transcript_window", "snapshot transcript context");
@@ -403,7 +407,7 @@ async function verifyMcpCatalog(snapshotPath) {
         action: "select/cache a subtitle track before starting the ACP session",
       });
     }
-    console.error("[ok] MCP initialize + instructions + tools/list + media snapshot verified");
+    console.error("[ok] MCP discovery + instructions + tools/list + media snapshot verified");
   } finally {
     rpc.closed = true;
     rpc.close();

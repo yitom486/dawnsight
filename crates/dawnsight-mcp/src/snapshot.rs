@@ -204,6 +204,24 @@ pub fn write_chapter_task_snapshot(
     fs::write(path, payload).map_err(|error| format!("write chapter task snapshot: {error}"))
 }
 
+/// Keep media identity and task authority tied to the same file revision.
+pub(crate) fn read_snapshot_bundle(
+    path: &Path,
+) -> Result<(DawnsightMcpSnapshot, Option<ChapterTaskContext>), String> {
+    let raw = fs::read(path).map_err(|error| format!("read snapshot: {error}"))?;
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|error| format!("parse snapshot: {error}"))?;
+    let task = value
+        .as_object_mut()
+        .and_then(|obj| obj.remove("chapterTask"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse chapter task snapshot: {error}"))?;
+    let snapshot =
+        serde_json::from_value(value).map_err(|error| format!("parse snapshot: {error}"))?;
+    Ok((snapshot, task))
+}
+
 pub fn read_chapter_task_context(path: &Path) -> Result<Option<ChapterTaskContext>, String> {
     let raw = fs::read_to_string(path).map_err(|error| format!("read snapshot: {error}"))?;
     let value: serde_json::Value =

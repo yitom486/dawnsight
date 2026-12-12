@@ -134,6 +134,87 @@ pub fn within_budget(
         && window_sec <= budget.max_window_sec
 }
 
+/// Re-encode only the requested interval. Discard container metadata, chapters,
+/// attachments and subtitles. Never forward the original media file.
+pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Vec<u8>> {
+    use std::process::Stdio;
+    const MAX_BYTES: u64 = DEFAULT_FRAME_BUDGET.max_total_bytes;
+    let length = end_ms.checked_sub(start_ms)?;
+    if length == 0 || length > 2_000 * u64::from(MAX_CAPTURE_SPAN_SEC) || !media.is_file() {
+        return None;
+    }
+    let dir = tempfile::tempdir().ok()?;
+    let output = dir.path().join("clip.mp4");
+    let mut child = command(resolve_ffmpeg().ok()?)
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-ss",
+        ])
+        .arg(format!("{start_ms}ms"))
+        .arg("-i")
+        .arg(media)
+        .arg("-t")
+        .arg(format!("{length}ms"))
+        .args([
+            "-map",
+            "0:V:0",
+            "-map",
+            "0:a:0?",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-vf",
+            "fps=12,scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            "-maxrate",
+            "1200k",
+            "-bufsize",
+            "1200k",
+            "-threads",
+            "2",
+            "-c:a",
+            "aac",
+            "-ac",
+            "1",
+            "-b:a",
+            "64k",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&output)
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    if !(1..=MAX_BYTES).contains(&std::fs::metadata(&output).ok()?.len()) {
+        return None;
+    }
+    std::fs::read(output).ok()
+}
+
 pub fn capture_frames(
     media_path: &Path,
     sample_times_sec: &[f64],

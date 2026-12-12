@@ -88,6 +88,40 @@ fn workspace_from_snapshot_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位 Agent 工作目录".to_string())
 }
 
+pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Option<Value> {
+    let anchor = snapshot.anchor.as_ref()?;
+    let duration = snapshot_duration_ms(snapshot)?;
+    let center = parse_time_center_ms(args, anchor.position_ms, Some(duration));
+    let (before, after) = parse_capture_window_args(args);
+    let start = center.saturating_sub(u64::from(before) * 1000);
+    let end = center.saturating_add(u64::from(after) * 1000).min(duration);
+    if end <= start || end > anchor.position_ms || parse_capture_mode(args) {
+        return None;
+    }
+    let media = std::path::Path::new(&anchor.media_path);
+    if !media.is_file() {
+        return None;
+    }
+    let bytes = clip_bytes(media, start, end)?;
+    Some(json!({"isError": false, "content": [
+        {"type":"text","text":format!("anchorMs: {}, startMs: {start}, endMs: {end}", anchor.position_ms)},
+        {"type":"resource","resource":{
+            "uri":format!("dawnsight://clip/{}/{start}-{end}", anchor.sent_at_ms),
+            "mimeType":"video/mp4","blob":STANDARD.encode(bytes)
+        }}
+    ]}))
+}
+
+fn clip_bytes(media: &std::path::Path, start: u64, end: u64) -> Option<Vec<u8>> {
+    #[cfg(feature = "test-support")]
+    if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
+        return fs::read(PathBuf::from(dir).join("clip.mp4"))
+            .ok()
+            .filter(|bytes| !bytes.is_empty());
+    }
+    dawnsight_media::frame_capture::capture_video_clip(media, start, end)
+}
+
 pub(super) fn capture_frame_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,

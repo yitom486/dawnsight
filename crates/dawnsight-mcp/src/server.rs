@@ -1,8 +1,10 @@
 //! Minimal MCP stdio server exposing Dawnsight context tools.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,13 +13,16 @@ use serde_json::{json, Value};
 use super::executor::TaskExecutor;
 use super::policy::{tool_profile_from_env, McpToolProfile, ToolPolicy};
 use super::snapshot::{
-    read_chapter_task_context, read_snapshot, resolve_snapshot_path, ChapterTaskContext,
-    DawnsightMcpSnapshot, CONTEXT_FILE_ENV,
+    read_snapshot_bundle, resolve_snapshot_path, ChapterTaskContext, DawnsightMcpSnapshot,
+    CONTEXT_FILE_ENV,
 };
 use super::tools::handle_tool_call_with_context;
 use crate::{DIAGNOSTIC_ID_ENV, DIAGNOSTIC_LOG_ENV, TIMING_STDERR_ENV};
 
-const PROTOCOL_VERSION: &str = "2024-11-05";
+const MODERN_VERSION: &str = "2026-07-28";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const LEGACY_VERSION: &str = "2024-11-05";
 const TOOL_WORKER_COUNT: usize = 4;
 const HEAVY_TOOL_CONCURRENCY: usize = 2;
 
@@ -146,24 +151,94 @@ pub fn run_stdio_server() -> Result<(), String> {
     let heavy_limiter = Arc::new(HeavyToolLimiter::new(HEAVY_TOOL_CONCURRENCY));
     let executor = TaskExecutor::new(TOOL_WORKER_COUNT);
 
+    let pending = Arc::new(Mutex::new(HashMap::<Value, Arc<AtomicBool>>::new()));
+    let mut legacy_initialized = false;
     for line in stdin.lock().lines() {
         let line = line.map_err(|error| format!("stdin read: {error}"))?;
         if line.trim().is_empty() {
             continue;
         }
-        let request: Value =
-            serde_json::from_str(&line).map_err(|error| format!("invalid json: {error}"))?;
-        if request.get("method").and_then(Value::as_str) == Some("notifications/initialized") {
+        let request: Value = match serde_json::from_str(&line) {
+            Ok(value) => value,
+            Err(_) => {
+                write_response(&output, error(Value::Null, -32700, "Parse error"))?;
+                continue;
+            }
+        };
+        if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
+            write_response(&output, error(Value::Null, -32600, "Invalid request"))?;
+            continue;
+        }
+        if request.get("id").is_none() {
+            if request["method"] == "notifications/cancelled" {
+                if let Some(cancelled) = pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&request["params"]["requestId"])
+                {
+                    cancelled.store(true, Ordering::Release);
+                }
+            }
             continue;
         }
         let id = request.get("id").cloned().unwrap_or(Value::Null);
+        if !(id.is_string() || id.is_i64() || id.is_u64()) {
+            write_response(&output, error(Value::Null, -32600, "Invalid request ID"))?;
+            continue;
+        }
         let method = request
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let params = request.get("params").cloned().unwrap_or(Value::Null);
+        if !params.is_null() && !params.is_object() {
+            write_response(&output, error(id, -32602, "Invalid request parameters"))?;
+            continue;
+        }
+        let meta = &params["_meta"];
+        let modern = meta.get(VERSION_KEY).is_some()
+            || meta.get(CAPS_KEY).is_some()
+            || method == "server/discover"
+            || (!legacy_initialized && method != "initialize");
+        if modern {
+            let Some(version) = meta[VERSION_KEY].as_str() else {
+                write_response(&output, error(id, -32602, "Missing protocol version"))?;
+                continue;
+            };
+            if version != MODERN_VERSION {
+                let mut response = error(id, -32022, "Unsupported protocol version");
+                response["error"]["data"] =
+                    json!({"requested":version,"supported":[MODERN_VERSION, LEGACY_VERSION]});
+                write_response(&output, response)?;
+                continue;
+            }
+            if !meta[CAPS_KEY].is_object() {
+                write_response(&output, error(id, -32602, "Missing client capabilities"))?;
+                continue;
+            }
+        }
+        let respond = |response| write_response(&output, versioned_response(response, modern));
         match method {
-            "initialize" => {
+            "server/discover" => {
+                let mut info = server_info_for_profile();
+                log_timing(
+                    "discover_received",
+                    &id,
+                    tool_profile_from_env().env_value(),
+                    None,
+                );
+                if tool_profile_from_env() == McpToolProfile::Chat
+                    && std::env::var(crate::VIDEO_CLIPS_ENV).as_deref() == Ok("1")
+                {
+                    info["capabilities"]["extensions"]
+                        [dawnsight_core::tool_contract::VIDEO_CLIP_EXTENSION] =
+                        json!({"mimeType":"video/mp4"});
+                }
+                info["supportedVersions"] = json!([MODERN_VERSION, LEGACY_VERSION]);
+                respond(success(id, info))?;
+            }
+            "initialize" if !modern => {
+                legacy_initialized = true;
                 // Receipt probe: proves the harness fetched instructions
                 // before the first turn was answered (stderr and diagnostic file).
                 log_timing(
@@ -172,14 +247,17 @@ pub fn run_stdio_server() -> Result<(), String> {
                     tool_profile_from_env().env_value(),
                     None,
                 );
-                write_response(&output, success(id, initialize_result(params)))?
+                let mut info = server_info_for_profile();
+                info["protocolVersion"] = json!(LEGACY_VERSION);
+                info["serverInfo"] = server_identity();
+                respond(success(id, info))?
             }
             "tools/list" => {
                 let profile = tool_profile_from_env();
                 // Tool-free tasks never load the Chat snapshot file.
                 if profile == McpToolProfile::NoTools {
                     log_timing("tools_list_served", &id, "profile=no-tools tools=0", None);
-                    write_response(&output, success(id, json!({ "tools": [] })))?;
+                    respond(success(id, json!({ "tools": [] })))?;
                 } else {
                     match load_snapshot_bundle() {
                         Ok((snapshot, chapter_task)) => {
@@ -196,7 +274,7 @@ pub fn run_stdio_server() -> Result<(), String> {
                                 &format!("profile={} tools={count}", profile.env_value()),
                                 None,
                             );
-                            write_response(&output, success(id, result))?;
+                            respond(success(id, result))?;
                         }
                         Err(message) => {
                             log_timing("tools_list_failed", &id, &message, None);
@@ -212,31 +290,55 @@ pub fn run_stdio_server() -> Result<(), String> {
                     params.get("name").and_then(Value::as_str).unwrap_or(""),
                     None,
                 );
+                if modern
+                    && (!params["name"].is_string()
+                        || params
+                            .get("arguments")
+                            .is_some_and(|args| !args.is_object()))
+                {
+                    write_response(&output, error(id, -32602, "Invalid tool parameters"))?;
+                    continue;
+                }
                 let profile = tool_profile_from_env();
                 let response_output = Arc::clone(&output);
                 let response_state = Arc::clone(&state);
                 let response_limiter = Arc::clone(&heavy_limiter);
                 let response_id = id.clone();
+                let active = Arc::clone(&pending);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                {
+                    let mut requests = pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if requests.contains_key(&id) {
+                        write_response(&output, error(id, -32600, "Duplicate request ID"))?;
+                        continue;
+                    }
+                    requests.insert(id.clone(), Arc::clone(&cancelled));
+                }
                 let submit = executor.submit(move || {
                     let response = execute_tool_call(
-                        id,
-                        profile,
-                        params,
-                        &response_state,
-                        &response_limiter,
+                        id, profile, params, &response_state, &response_limiter, &cancelled,
                     );
-                    if let Err(message) = write_response(&response_output, response) {
+                    let mut requests = active.lock().unwrap_or_else(|e| e.into_inner());
+                    requests.remove(&response["id"]);
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    drop(requests);
+                    if let Err(message) = write_response(&response_output, versioned_response(response, modern)) {
                         tracing::error!(reason = %message, "dawnsight MCP failed to write tool response");
                     }
                 });
                 if let Err(message) = submit {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&response_id);
                     log_timing("tools_call_submit_failed", &response_id, &message, None);
                     write_response(&output, error(response_id, -32000, &message))?;
                 }
                 continue;
             }
-            "ping" => write_response(&output, success(id, json!({})))?,
-            _ if id.is_null() => continue,
+            "ping" => respond(success(id, json!({})))?,
             other => write_response(
                 &output,
                 error(id, -32601, &format!("Method not found: {other}")),
@@ -246,8 +348,11 @@ pub fn run_stdio_server() -> Result<(), String> {
     Ok(())
 }
 
-fn initialize_result(params: Value) -> Value {
-    let _ = params;
+fn server_identity() -> Value {
+    json!({"name":"dawnsight","version":env!("CARGO_PKG_VERSION")})
+}
+
+fn server_info_for_profile() -> Value {
     let profile = tool_profile_from_env();
     let (chapter_task_enabled, subtitle_workshop_enabled) = match profile {
         McpToolProfile::Chat => load_snapshot_bundle()
@@ -262,18 +367,16 @@ fn initialize_result(params: Value) -> Value {
         McpToolProfile::SubtitleWorkshop => (false, true),
         McpToolProfile::MetadataResolver | McpToolProfile::NoTools => (false, false),
     };
-    initialize_result_for_scope(profile, chapter_task_enabled, subtitle_workshop_enabled)
+    server_info_for_scope(profile, chapter_task_enabled, subtitle_workshop_enabled)
 }
 
-fn initialize_result_for_scope(
+fn server_info_for_scope(
     profile: McpToolProfile,
     chapter_task_enabled: bool,
     subtitle_workshop_enabled: bool,
 ) -> Value {
     let mut result = json!({
-        "protocolVersion": PROTOCOL_VERSION,
-        "capabilities": { "tools": {} },
-        "serverInfo": { "name": "dawnsight", "version": env!("CARGO_PKG_VERSION") }
+        "capabilities": { "tools": {} }
     });
     if let Some(instructions) =
         mcp_instructions_for_scope(profile, chapter_task_enabled, subtitle_workshop_enabled)
@@ -653,6 +756,16 @@ fn handle_tool_call_request(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if name == dawnsight_core::tool_contract::TOOL_CAPTURE_FRAMES
+        && params["_meta"][CAPS_KEY]["extensions"]
+            [dawnsight_core::tool_contract::VIDEO_CLIP_EXTENSION]["mimeType"]
+            == "video/mp4"
+        && super::policy::video_clips_allowed(profile, snapshot, chapter_task.is_some())
+    {
+        if let Some(clip) = super::tools::media::video_clip(snapshot, &args) {
+            return Ok(clip);
+        }
+    }
     handle_tool_call_with_context(snapshot, chapter_task, name, &args)
 }
 
@@ -662,10 +775,17 @@ fn execute_tool_call(
     params: Value,
     state: &ToolState,
     heavy_limiter: &Arc<HeavyToolLimiter>,
+    cancelled: &AtomicBool,
 ) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let started = std::time::Instant::now();
     log_timing("tool started", &id, name, None);
+    let dispatch = || {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("请求已取消".to_string());
+        }
+        dispatch_tool_call(profile, &params)
+    };
     let result = if is_read_only_tool(name) {
         let _state_guard = match state.read() {
             Ok(guard) => guard,
@@ -673,9 +793,9 @@ fn execute_tool_call(
         };
         if is_heavy_read_only_tool(name) {
             let _heavy_permit = heavy_limiter.acquire();
-            dispatch_tool_call(profile, &params)
+            dispatch()
         } else {
-            dispatch_tool_call(profile, &params)
+            dispatch()
         }
     } else {
         // Writes and unknown tools take the exclusive path. Treating unknown
@@ -685,7 +805,7 @@ fn execute_tool_call(
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        dispatch_tool_call(profile, &params)
+        dispatch()
     };
 
     log_timing(
@@ -764,6 +884,16 @@ fn is_heavy_read_only_tool(name: &str) -> bool {
     .contains(&name)
 }
 
+fn versioned_response(mut response: Value, modern: bool) -> Value {
+    if modern {
+        if let Some(result) = response.get_mut("result") {
+            result["resultType"] = json!("complete");
+            result["_meta"]["io.modelcontextprotocol/serverInfo"] = server_identity();
+        }
+    }
+    response
+}
+
 fn write_response(output: &Output, response: Value) -> Result<(), String> {
     let mut stdout = match output.lock() {
         Ok(guard) => guard,
@@ -833,9 +963,7 @@ fn tool_error_result(message: &str) -> Value {
 fn load_snapshot_bundle() -> Result<(DawnsightMcpSnapshot, Option<ChapterTaskContext>), String> {
     let path = resolve_snapshot_path()
         .ok_or_else(|| "DAWNSIGHT_MCP_CONTEXT_FILE or cwd unavailable".to_string())?;
-    let snapshot = read_snapshot(&path)?;
-    let chapter_task = read_chapter_task_context(&path)?;
-    Ok((snapshot, chapter_task))
+    read_snapshot_bundle(&path)
 }
 
 fn success(id: Value, result: Value) -> Value {
@@ -854,8 +982,9 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
     use crate::snapshot::{
-        sync_snapshot_capabilities, write_chapter_task_snapshot, AgentCapabilities,
-        ChapterTaskContext, DawnsightMcpSnapshot, SNAPSHOT_SCHEMA_VERSION,
+        read_chapter_task_context, read_snapshot, sync_snapshot_capabilities,
+        write_chapter_task_snapshot, AgentCapabilities, ChapterTaskContext, DawnsightMcpSnapshot,
+        SNAPSHOT_SCHEMA_VERSION,
     };
 
     #[test]
@@ -996,7 +1125,7 @@ mod tests {
 
     #[test]
     fn initialize_exposes_stable_instructions_only_for_tool_profiles() {
-        let result = initialize_result_for_scope(McpToolProfile::Chat, false, false);
+        let result = server_info_for_scope(McpToolProfile::Chat, false, false);
         let instructions = result
             .get("instructions")
             .and_then(Value::as_str)
@@ -1039,7 +1168,7 @@ mod tests {
         }
 
         // Chapter-scoped chat includes chapter workflow instructions and all 4 chapter tools.
-        let chapter_result = initialize_result_for_scope(McpToolProfile::Chat, true, false);
+        let chapter_result = server_info_for_scope(McpToolProfile::Chat, true, false);
         let chapter_instructions = chapter_result
             .get("instructions")
             .and_then(Value::as_str)
@@ -1052,8 +1181,7 @@ mod tests {
         }
 
         // Subtitle workshop profile exposes only subtitle tools, not chapter tools.
-        let workshop_result =
-            initialize_result_for_scope(McpToolProfile::SubtitleWorkshop, false, true);
+        let workshop_result = server_info_for_scope(McpToolProfile::SubtitleWorkshop, false, true);
         let workshop_instructions = workshop_result
             .get("instructions")
             .and_then(Value::as_str)
@@ -1081,9 +1209,9 @@ mod tests {
             );
         }
 
-        let restricted = initialize_result_for_scope(McpToolProfile::NoTools, false, false);
+        let restricted = server_info_for_scope(McpToolProfile::NoTools, false, false);
         assert!(restricted.get("instructions").is_none());
-        let resolver = initialize_result_for_scope(McpToolProfile::MetadataResolver, false, false);
+        let resolver = server_info_for_scope(McpToolProfile::MetadataResolver, false, false);
         assert!(resolver.get("instructions").is_none());
     }
 

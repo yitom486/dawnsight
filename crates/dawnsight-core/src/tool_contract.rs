@@ -22,6 +22,9 @@ pub const TOOL_EPISODE_TRANSCRIPT: &str = "dawnsight_get_episode_transcript";
 pub const TOOL_AUDIO_MARKS: &str = "dawnsight_get_audio_marks";
 pub const TOOL_SUBTITLE_CUES: &str = "dawnsight_get_subtitle_cues";
 pub const TOOL_WRITE_SUBTITLE_TRACK: &str = "dawnsight_write_subtitle_track";
+/// Optional per-request MCP extension. A capable adapter consumes MP4 resources
+/// for a bounded time window. Single-frame requests always return JPEG.
+pub const VIDEO_CLIP_EXTENSION: &str = "io.github.yitom486/video-clip";
 pub const TOOL_CAPTURE_FRAMES: &str = "dawnsight_capture_frames";
 pub const TOOL_PROPOSE_ANNOTATION: &str = "dawnsight_propose_video_annotation";
 pub const TOOL_SEEK_PLAYBACK: &str = "dawnsight_seek_playback";
