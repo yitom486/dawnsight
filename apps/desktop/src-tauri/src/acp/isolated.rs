@@ -34,6 +34,7 @@ pub struct IsolatedSessionSpec<'a> {
     pub profiles: &'a AgentProfilesHint,
     pub workspace: &'a Path,
     pub mcp_servers: Value,
+    pub code_mode: Option<bool>,
     pub model_id: Option<&'a str>,
     pub reasoning_effort: Option<&'a str>,
 }
@@ -61,7 +62,8 @@ impl IsolatedSession {
             }
         })?;
         Self::connect_runtime(&engine, spec.workspace, profile, on_event)?;
-        let (session_id, advertised) = Self::open_task_session(&engine, &spec.mcp_servers)?;
+        let (session_id, advertised) =
+            Self::open_task_session(&engine, &spec.mcp_servers, spec.code_mode)?;
         Self::apply_model_selection(
             &engine,
             &session_id,
@@ -205,15 +207,17 @@ impl IsolatedSession {
     fn open_task_session(
         engine: &SidecarEngine,
         mcp_servers: &Value,
+        code_mode: Option<bool>,
     ) -> Result<(String, super::AcpSessionModelOptions), AcpError> {
+        let mut params = json!({
+            "resumeSessionId": Value::Null,
+            "mcpServers": mcp_servers,
+        });
+        if let Some(enabled) = code_mode {
+            params["codeMode"] = json!(if enabled { "on" } else { "off" });
+        }
         let result = engine
-            .call(
-                "session/open",
-                json!({
-                    "resumeSessionId": Value::Null,
-                    "mcpServers": mcp_servers,
-                }),
-            )
+            .call("session/open", params)
             .inspect_err(|error| {
                 tracing::warn!(code = ?error.code, details = ?error.details, "isolated engine session/open failed");
             })?;

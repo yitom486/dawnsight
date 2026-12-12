@@ -139,8 +139,12 @@ sequenceDiagram
 ```
 
 
-## 视频片段协商
+## 视频与音频片段工具
 
-主聊天可在连接前通过 Agent 设置中的「原生视频片段」允许或拒绝发送本地音视频。跟随启动授权时，仅在启动环境变量 `DAWNSIGHT_ALLOW_VIDEO_CLIPS=1` 时允许。界面选择不会持久化，切换 Agent 后恢复启动配置。默认沿用字幕和 JPEG。仅当适配器确认当前模型能读取 MP4 时，才在 MCP 的 `tools/list` 和每次 `tools/call` 请求的 `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions` 中声明 Dawnsight 扩展 `{"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}}`。
+主聊天可在连接前通过 Agent 设置中的「原生音视频片段」允许或拒绝发送本地音视频。跟随启动授权时，仅在启动环境变量 `DAWNSIGHT_ALLOW_VIDEO_CLIPS=1` 时允许。界面选择不会持久化，切换 Agent 后恢复启动配置。章节任务与在线源保持禁用。
 
-对 `dawnsight_capture_frames` 请求指定 `beforeSec`（例如 2 秒），窗口终点须在本轮播放锚点及以前。成功时返回原片毫秒范围和带有 `video/mp4` 的内嵌 MCP 资源。适配器负责把资源交给模型，引用时间须加上 `startMs`。单帧、场景模式、在线资源、章节任务、无能力声明或本地编码失败均走原截图路径。模型端拒绝视频时，适配器可省略该扩展重试同一只读调用。窗口两侧各上限 7 秒，成品上限 4 MiB。
+授权后，一级目录直接开放两个独立工具（`dawnsight_capture_frames` 保持 JPEG 截图保底，同时保留旧扩展协商兼容）：
+- **`dawnsight_capture_audio_clip`**：按 `startMs`/`endMs` 或 `centerMs`/`atSec` + `beforeSec`/`afterSec` 截取本地单声道音频（默认 `mp3` 64kbps，可选 `wav` 16kHz PCM；默认 `audioTrackIndex=0`，可由模型指定音轨；最长 60 秒、上限 4 MiB，窗口终点不得超过当前播放锚点），返回标准 MCP `type: "audio"` 块。
+- **`dawnsight_capture_video_clip`**：按时间区间截取本地 H.264/AAC MP4 片段，支持 `quality` 档位（`low` 360p@6fps 最长 20s、`standard` 默认 480p@12fps 最长 15s、`high` 720p@15fps 最长 10s；超体积预算自动降档一次）与可选 `audioTrackIndex`（默认 0），返回内嵌 `video/mp4` MCP 资源。
+
+在支持 Code Mode 的 Agent 中，跨集检索与信号初筛（`library_context`、`episode_index`、`entity_timeline`、`episode_transcript`、`collect_chapter_evidence`、`audio_marks`）作为 Code Mode 编排域使用，可在 Agent 设置的「Code Mode 工具编排」中切换自动或关闭。

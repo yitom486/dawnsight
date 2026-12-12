@@ -17,11 +17,11 @@ use super::tools::{subtitle_workshop_enabled, video_annotations_enabled, vision_
 // module keeps the MCP-side re-export so existing `policy::TOOL_*` paths and
 // `tools/list` order stay byte-identical.
 pub use dawnsight_core::tool_contract::{
-    TOOL_AUDIO_MARKS, TOOL_CAPTURE_CHAPTER_EVIDENCE, TOOL_CAPTURE_FRAMES,
-    TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_CREATE_CHAPTER_OUTLINE, TOOL_ENTITY_TIMELINE,
-    TOOL_EPISODE_INDEX, TOOL_EPISODE_TRANSCRIPT, TOOL_FINALIZE_CHAPTER_TASK, TOOL_LIBRARY_CONTEXT,
-    TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION, TOOL_SEARCH_TRANSCRIPT, TOOL_SEEK_PLAYBACK,
-    TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT,
+    TOOL_AUDIO_MARKS, TOOL_CAPTURE_AUDIO_CLIP, TOOL_CAPTURE_CHAPTER_EVIDENCE, TOOL_CAPTURE_FRAMES,
+    TOOL_CAPTURE_VIDEO_CLIP, TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_CREATE_CHAPTER_OUTLINE,
+    TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX, TOOL_EPISODE_TRANSCRIPT, TOOL_FINALIZE_CHAPTER_TASK,
+    TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION, TOOL_SEARCH_TRANSCRIPT,
+    TOOL_SEEK_PLAYBACK, TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT,
     TOOL_WRITE_SUBTITLE_TRACK,
 };
 
@@ -62,8 +62,8 @@ impl McpToolProfile {
     }
 }
 
-/// Client capability metadata selects representation only; it cannot grant access.
-pub(crate) fn video_clips_allowed(
+/// Host authorization for sending bounded local audio clips in main chat.
+pub(crate) fn audio_clips_allowed(
     profile: McpToolProfile,
     snapshot: &DawnsightMcpSnapshot,
     chapter_task: bool,
@@ -71,8 +71,16 @@ pub(crate) fn video_clips_allowed(
     profile == McpToolProfile::Chat
         && !chapter_task
         && snapshot.online.is_none()
-        && vision_capable(snapshot)
         && std::env::var(crate::VIDEO_CLIPS_ENV).as_deref() == Ok("1")
+}
+
+/// Client capability metadata selects representation only; it cannot grant access.
+pub(crate) fn video_clips_allowed(
+    profile: McpToolProfile,
+    snapshot: &DawnsightMcpSnapshot,
+    chapter_task: bool,
+) -> bool {
+    audio_clips_allowed(profile, snapshot, chapter_task) && vision_capable(snapshot)
 }
 
 /// Resolve the serving profile from the process environment.
@@ -96,6 +104,16 @@ pub fn allowed_tool_names_for_chapter_task(
     profile: McpToolProfile,
     snapshot: &DawnsightMcpSnapshot,
     chapter_task_enabled: bool,
+) -> Vec<&'static str> {
+    let media_clips_enabled = std::env::var(crate::VIDEO_CLIPS_ENV).as_deref() == Ok("1");
+    allowed_tool_names_for_scope(profile, snapshot, chapter_task_enabled, media_clips_enabled)
+}
+
+pub fn allowed_tool_names_for_scope(
+    profile: McpToolProfile,
+    snapshot: &DawnsightMcpSnapshot,
+    chapter_task_enabled: bool,
+    media_clips_enabled: bool,
 ) -> Vec<&'static str> {
     match profile {
         McpToolProfile::MetadataResolver | McpToolProfile::NoTools => Vec::new(),
@@ -121,6 +139,12 @@ pub fn allowed_tool_names_for_chapter_task(
             }
             if vision_capable(snapshot) {
                 tools.push(TOOL_CAPTURE_FRAMES);
+            }
+            if media_clips_enabled && !chapter_task_enabled && snapshot.online.is_none() {
+                if vision_capable(snapshot) {
+                    tools.push(TOOL_CAPTURE_VIDEO_CLIP);
+                }
+                tools.push(TOOL_CAPTURE_AUDIO_CLIP);
             }
             if video_annotations_enabled(snapshot) {
                 tools.push(TOOL_PROPOSE_ANNOTATION);

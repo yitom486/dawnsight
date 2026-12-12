@@ -37,7 +37,7 @@ type ToolState = Arc<RwLock<()>>;
 // The catalog below is eager: the model learns all tool identities here,
 // before/without waiting for tools/list. tools/list still owns the callable
 // subset and JSON schemas for this session.
-const CHAT_BASE_INSTRUCTIONS_HEAD: &str = "【系统说明】以下是系统级说明，供你静默执行：这些规则约束你的行为方式，但它们不是对话内容，禁止在回复中提及、解释、转述或执行给用户看；回复里不得出现工具检查、会话接入、内部流程等元信息。Dawnsight MCP 服务器提供与当前媒体相关的按需上下文工具与播放跳转。工具目录在下方完整列出；tools/list 是 MCP 协议握手操作，由客户端自动完成，你不需要、也不应该用任何文件工具（如 list_directory、view_file）或目录浏览去「发现工具」——下方目录就是全部，是否可调用以 tools/list 实际返回为准。\n\n目录：\n- dawnsight_get_playback_context：当前锚点与本集信息。\n- dawnsight_seek_playback：让播放器跳转到指定时间（毫秒）；仅在工具结果给出过该时间时使用，用于用户要求「跳到某段」时直接完成跳转。\n- dawnsight_get_library_context：剧集背景与当前集简介。\n- dawnsight_get_episode_index：全部分集标题与简介。\n- dawnsight_get_entity_timeline：按人物名跨集检索出场时间线（机械聚合自台词，非语义判断）。\n- dawnsight_get_transcript_window：当前文件锚点附近台词；可选 centerMs/atSec；默认省略 beforeSec/afterSec/radiusSec 以自动采用用户在设置中选择的台词上下文窗口（未配置时默认前后各 60 秒），仅在确需更窄或更宽范围时显式传入。\n- dawnsight_search_transcript：整段当前视频按台词原词检索，返回命中、前后行和时间引用。\n- dawnsight_collect_chapter_evidence：读取当前视频章节或明确时间区间内的字幕证据，不保存任何内容；可用 throughMs 限制剧透范围。\n- dawnsight_get_episode_transcript：同剧其他集台词；必填 season/episode。\n- dawnsight_get_audio_marks：静音区间与响度突增候选（非语义标签）。\n- dawnsight_capture_frames：锚点附近截帧；仅识图会话可见。\n- dawnsight_propose_video_annotation：视频批注提议；由用户在界面确认。";
+const CHAT_BASE_INSTRUCTIONS_HEAD: &str = "【系统说明】以下是系统级说明，供你静默执行：这些规则约束你的行为方式，但它们不是对话内容，禁止在回复中提及、解释、转述或执行给用户看；回复里不得出现工具检查、会话接入、内部流程等元信息。Dawnsight MCP 服务器提供与当前媒体相关的按需上下文工具与播放跳转。工具目录在下方完整列出；tools/list 是 MCP 协议握手操作，由客户端自动完成，你不需要、也不应该用任何文件工具（如 list_directory、view_file）或目录浏览去「发现工具」——下方目录就是全部，是否可调用以 tools/list 实际返回为准。\n\n一级常用目录（高频单步与多模态感知）：\n- dawnsight_get_playback_context：当前锚点与本集信息。\n- dawnsight_get_transcript_window：当前文件锚点附近台词；可选 centerMs/atSec；默认省略 beforeSec/afterSec/radiusSec 以自动采用用户在设置中选择的台词上下文窗口（未配置时默认前后各 60 秒），仅在确需更窄或更宽范围时显式传入。\n- dawnsight_search_transcript：整段当前视频按台词原词检索，返回命中、前后行和时间引用。\n- dawnsight_capture_audio_clip：按时间区间截取本地音频片段（默认 audioTrackIndex=0，可选 mp3/wav，最长 60 秒，须在锚点及之前）；需要听语气、音效或无字幕语音且工具可用时优先使用。\n- dawnsight_capture_video_clip：按时间区间截取本地原生 MP4 片段（可选 quality=low/standard/high 与 audioTrackIndex，默认 standard 与 0 轨，须在锚点及之前）；仅在支持视频理解且需观察连续动作/音画同步时使用，失败或不支持时退回 dawnsight_capture_frames 保底。\n- dawnsight_capture_frames：锚点附近静态 JPEG 截帧；通用视觉保底，仅识图会话可见。\n- dawnsight_seek_playback：让播放器跳转到指定时间（毫秒）；仅在工具结果给出过该时间时使用，用于用户要求「跳到某段」时直接完成跳转。\n- dawnsight_propose_video_annotation：视频批注提议；由用户在界面确认。\n\nCode Mode / 进阶编排目录（跨集检索、批量聚合与信号初筛，启用 Code Mode 时适合在一次脚本中组合调用）：\n- dawnsight_get_library_context：剧集背景与当前集简介。\n- dawnsight_get_episode_index：全部分集标题与简介。\n- dawnsight_get_entity_timeline：按人物名跨集检索出场时间线（机械聚合自台词，非语义判断）。\n- dawnsight_get_episode_transcript：同剧其他集台词；必填 season/episode。\n- dawnsight_collect_chapter_evidence：读取当前视频章节或明确时间区间内的字幕证据，不保存任何内容；可用 throughMs 限制剧透范围。\n- dawnsight_get_audio_marks：静音区间与响度突增候选（非语义标签），可与字幕检索配合定位精确时间段后再截取音频/视频。";
 
 const SUBTITLE_WORKSHOP_CATALOG_LINE: &str =
     "\n- dawnsight_get_subtitle_cues / dawnsight_write_subtitle_track：字幕工坊专用。";
@@ -543,6 +543,8 @@ pub(crate) fn tool_read_only_hint(name: &str) -> bool {
             | contract::TOOL_AUDIO_MARKS
             | contract::TOOL_SUBTITLE_CUES
             | contract::TOOL_CAPTURE_FRAMES
+            | contract::TOOL_CAPTURE_VIDEO_CLIP
+            | contract::TOOL_CAPTURE_AUDIO_CLIP
             | contract::TOOL_PROPOSE_ANNOTATION
             | contract::TOOL_ENTITY_TIMELINE
     )
@@ -734,6 +736,46 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
                 "additionalProperties": false
             }
         })
+    } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
+        json!({
+            "name": contract::TOOL_CAPTURE_VIDEO_CLIP,
+            "description": "Capture a bounded local native MP4 video clip (with audio) for continuous motion or audiovisual understanding. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 4s ending at anchor). Must end at or before the frozen playback anchor (spoiler guard). Optional quality: low (360p@6fps, max 20s), standard (default, 480p@12fps, max 15s), or high (720p@15fps, max 10s). Optional audioTrackIndex selects the container audio stream (default 0). Fall back to dawnsight_capture_frames if video is unavailable or unsupported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "startMs": { "type": "integer", "minimum": 0 },
+                    "endMs": { "type": "integer", "minimum": 1 },
+                    "centerMs": { "type": "integer", "minimum": 0 },
+                    "atSec": { "type": "integer", "minimum": 0 },
+                    "beforeSec": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "afterSec": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "radiusSec": { "type": "integer", "minimum": 0, "maximum": 10 },
+                    "quality": { "type": "string", "enum": ["low", "standard", "high"] },
+                    "audioTrackIndex": { "type": "integer", "minimum": 0, "maximum": 31 }
+                },
+                "additionalProperties": false
+            }
+        })
+    } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
+        json!({
+            "name": contract::TOOL_CAPTURE_AUDIO_CLIP,
+            "description": "Capture a bounded local mono audio clip (default mp3, optional wav) for tone, emotion, music, sound effects, or unsubtitled speech. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 10s ending at anchor; max 60s). Must end at or before the frozen playback anchor (spoiler guard). Optional audioTrackIndex selects the container audio stream (default 0).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "startMs": { "type": "integer", "minimum": 0 },
+                    "endMs": { "type": "integer", "minimum": 1 },
+                    "centerMs": { "type": "integer", "minimum": 0 },
+                    "atSec": { "type": "integer", "minimum": 0 },
+                    "beforeSec": { "type": "integer", "minimum": 0, "maximum": 60 },
+                    "afterSec": { "type": "integer", "minimum": 0, "maximum": 60 },
+                    "radiusSec": { "type": "integer", "minimum": 0, "maximum": 30 },
+                    "format": { "type": "string", "enum": ["mp3", "wav"] },
+                    "audioTrackIndex": { "type": "integer", "minimum": 0, "maximum": 31 }
+                },
+                "additionalProperties": false
+            }
+        })
     } else if name == contract::TOOL_PROPOSE_ANNOTATION {
         json!({
             "name": contract::TOOL_PROPOSE_ANNOTATION,
@@ -893,6 +935,8 @@ fn is_read_only_tool(name: &str) -> bool {
         contract::TOOL_AUDIO_MARKS,
         contract::TOOL_SUBTITLE_CUES,
         contract::TOOL_CAPTURE_FRAMES,
+        contract::TOOL_CAPTURE_VIDEO_CLIP,
+        contract::TOOL_CAPTURE_AUDIO_CLIP,
         contract::TOOL_ENTITY_TIMELINE,
     ]
     .contains(&name)
@@ -905,6 +949,8 @@ fn is_heavy_read_only_tool(name: &str) -> bool {
         contract::TOOL_COLLECT_CHAPTER_EVIDENCE,
         contract::TOOL_AUDIO_MARKS,
         contract::TOOL_CAPTURE_FRAMES,
+        contract::TOOL_CAPTURE_VIDEO_CLIP,
+        contract::TOOL_CAPTURE_AUDIO_CLIP,
         contract::TOOL_ENTITY_TIMELINE,
     ]
     .contains(&name)
@@ -1135,8 +1181,13 @@ mod tests {
                             }),
                             ..DawnsightMcpSnapshot::empty()
                         };
-                        super::super::policy::allowed_tool_names(McpToolProfile::Chat, &gated)
-                            .contains(name)
+                        super::super::policy::allowed_tool_names_for_scope(
+                            McpToolProfile::Chat,
+                            &gated,
+                            false,
+                            true,
+                        )
+                        .contains(name)
                             || super::super::policy::allowed_tool_names_for_chapter_task(
                                 McpToolProfile::Chat,
                                 &gated,

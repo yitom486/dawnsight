@@ -25,7 +25,11 @@ pub const TOOL_WRITE_SUBTITLE_TRACK: &str = "dawnsight_write_subtitle_track";
 /// Optional per-request MCP extension. A capable adapter consumes MP4 resources
 /// for a bounded time window. Single-frame requests always return JPEG.
 pub const VIDEO_CLIP_EXTENSION: &str = "io.github.yitom486/video-clip";
+/// Optional per-request MCP extension for native audio clip support.
+pub const AUDIO_CLIP_EXTENSION: &str = "io.github.yitom486/audio-clip";
 pub const TOOL_CAPTURE_FRAMES: &str = "dawnsight_capture_frames";
+pub const TOOL_CAPTURE_VIDEO_CLIP: &str = "dawnsight_capture_video_clip";
+pub const TOOL_CAPTURE_AUDIO_CLIP: &str = "dawnsight_capture_audio_clip";
 pub const TOOL_PROPOSE_ANNOTATION: &str = "dawnsight_propose_video_annotation";
 pub const TOOL_SEEK_PLAYBACK: &str = "dawnsight_seek_playback";
 pub const TOOL_ENTITY_TIMELINE: &str = "dawnsight_get_entity_timeline";
@@ -47,6 +51,8 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_SUBTITLE_CUES,
     TOOL_WRITE_SUBTITLE_TRACK,
     TOOL_CAPTURE_FRAMES,
+    TOOL_CAPTURE_VIDEO_CLIP,
+    TOOL_CAPTURE_AUDIO_CLIP,
     TOOL_PROPOSE_ANNOTATION,
     TOOL_SEEK_PLAYBACK,
     TOOL_ENTITY_TIMELINE,
@@ -57,7 +63,7 @@ pub const ALL_TOOLS: &[&str] = &[
 ];
 
 /// Number of known tools (locked: adding a tool is a contract change).
-pub const TOOL_COUNT: usize = 18;
+pub const TOOL_COUNT: usize = 20;
 
 /// True for the canonical names, false for anything else (including the
 /// historical `Unknown tool` path, which MCP preserves verbatim).
@@ -75,6 +81,8 @@ pub fn is_known_tool(name: &str) -> bool {
             | TOOL_SUBTITLE_CUES
             | TOOL_WRITE_SUBTITLE_TRACK
             | TOOL_CAPTURE_FRAMES
+            | TOOL_CAPTURE_VIDEO_CLIP
+            | TOOL_CAPTURE_AUDIO_CLIP
             | TOOL_PROPOSE_ANNOTATION
             | TOOL_SEEK_PLAYBACK
             | TOOL_ENTITY_TIMELINE
@@ -83,6 +91,45 @@ pub fn is_known_tool(name: &str) -> bool {
             | TOOL_UPDATE_CHAPTER_DRAFT
             | TOOL_FINALIZE_CHAPTER_TASK
     )
+}
+
+/// Exposure tier guiding top-level vs Code Mode (PTC) organization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolTier {
+    /// High-frequency, multimodal perception, or side-effecting primary tools.
+    Primary,
+    /// Cross-episode retrieval, bulk aggregation, and signal pre-filtering
+    /// well suited for programmatic orchestration in Code Mode (PTC).
+    CodeMode,
+    /// Task-scoped tools exposed only inside dedicated workshop/chapter tasks.
+    Scoped,
+}
+
+/// Classify a known Dawnsight tool into its exposure tier.
+pub fn tool_tier(name: &str) -> Option<ToolTier> {
+    match name {
+        TOOL_PLAYBACK_CONTEXT
+        | TOOL_TRANSCRIPT_WINDOW
+        | TOOL_SEARCH_TRANSCRIPT
+        | TOOL_CAPTURE_FRAMES
+        | TOOL_CAPTURE_VIDEO_CLIP
+        | TOOL_CAPTURE_AUDIO_CLIP
+        | TOOL_SEEK_PLAYBACK
+        | TOOL_PROPOSE_ANNOTATION => Some(ToolTier::Primary),
+        TOOL_LIBRARY_CONTEXT
+        | TOOL_EPISODE_INDEX
+        | TOOL_ENTITY_TIMELINE
+        | TOOL_EPISODE_TRANSCRIPT
+        | TOOL_COLLECT_CHAPTER_EVIDENCE
+        | TOOL_AUDIO_MARKS => Some(ToolTier::CodeMode),
+        TOOL_SUBTITLE_CUES
+        | TOOL_WRITE_SUBTITLE_TRACK
+        | TOOL_CREATE_CHAPTER_OUTLINE
+        | TOOL_CAPTURE_CHAPTER_EVIDENCE
+        | TOOL_UPDATE_CHAPTER_DRAFT
+        | TOOL_FINALIZE_CHAPTER_TASK => Some(ToolTier::Scoped),
+        _ => None,
+    }
 }
 
 // --- Argument bounds (frozen; mirror the MCP `inputSchema` limits) ---
@@ -250,6 +297,167 @@ pub fn validate_write_cues_len(len: usize) -> Result<(), WriteCuesError> {
 /// Opt-in scene sampling: only `"scene"` (any case) enables it.
 pub fn is_scene_mode(mode: Option<&str>) -> bool {
     mode.is_some_and(|mode| mode.eq_ignore_ascii_case("scene"))
+}
+
+/// Default audio stream index (0 = first audio track in container).
+pub const DEFAULT_AUDIO_TRACK_INDEX: u32 = 0;
+/// Maximum allowed audio stream index.
+pub const MAX_AUDIO_TRACK_INDEX: u32 = 31;
+
+/// Default backward window (seconds) for `dawnsight_capture_video_clip`.
+pub const VIDEO_CLIP_DEFAULT_BEFORE_SEC: u32 = 4;
+/// Default forward window (seconds) for `dawnsight_capture_video_clip`.
+pub const VIDEO_CLIP_DEFAULT_AFTER_SEC: u32 = 0;
+
+/// Default backward window (seconds) for `dawnsight_capture_audio_clip`.
+pub const AUDIO_CLIP_DEFAULT_BEFORE_SEC: u32 = 10;
+/// Default forward window (seconds) for `dawnsight_capture_audio_clip`.
+pub const AUDIO_CLIP_DEFAULT_AFTER_SEC: u32 = 0;
+/// Maximum audio clip duration (seconds).
+pub const AUDIO_CLIP_MAX_DURATION_SEC: u32 = 60;
+/// Maximum encoded audio clip size (bytes).
+pub const AUDIO_CLIP_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Quality presets for `dawnsight_capture_video_clip`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoClipQuality {
+    /// 360p @ 6fps, max 20s, max 4 MiB (token-saving motion overview).
+    Low,
+    /// 480p @ 12fps, max 15s, max 6 MiB (balanced default).
+    #[default]
+    Standard,
+    /// 720p @ 15fps, max 10s, max 8 MiB (fine text/visual detail).
+    High,
+}
+
+impl VideoClipQuality {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "standard" | "medium" => Some(Self::Standard),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Standard => "standard",
+            Self::High => "high",
+        }
+    }
+
+    pub fn max_duration_sec(self) -> u32 {
+        match self {
+            Self::Low => 20,
+            Self::Standard => 15,
+            Self::High => 10,
+        }
+    }
+
+    pub fn max_bytes(self) -> u64 {
+        match self {
+            Self::Low => 4 * 1024 * 1024,
+            Self::Standard => 6 * 1024 * 1024,
+            Self::High => 8 * 1024 * 1024,
+        }
+    }
+
+    pub fn step_down(self) -> Option<Self> {
+        match self {
+            Self::High => Some(Self::Standard),
+            Self::Standard => Some(Self::Low),
+            Self::Low => None,
+        }
+    }
+}
+
+/// Output format options for `dawnsight_capture_audio_clip`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioClipFormat {
+    /// Compact mono MP3 (default, 64kbps @ 24kHz).
+    #[default]
+    Mp3,
+    /// Uncompressed 16kHz mono PCM WAV for wav-only consumers.
+    Wav,
+}
+
+impl AudioClipFormat {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mp3" => Some(Self::Mp3),
+            "wav" => Some(Self::Wav),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Mp3 => "audio/mpeg",
+            Self::Wav => "audio/wav",
+        }
+    }
+}
+
+/// Validation failure for media clip interval arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipIntervalError {
+    MissingPair,
+    InvalidRange,
+    ExceedsSpoilerAnchor,
+    ExceedsMaxDuration,
+}
+
+/// Resolve and validate `[start_ms, end_ms]` for a native video or audio clip.
+///
+/// Accepts either an explicit `(start_ms, end_ms)` pair OR a relative window
+/// around `center_ms` (`before_sec`, `after_sec`). Enforces `end_ms > start_ms`,
+/// spoiler cap (`end_ms <= anchor_ms`), media duration clamp, and `max_duration_sec`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_clip_interval(
+    explicit_start_ms: Option<u64>,
+    explicit_end_ms: Option<u64>,
+    center_ms: u64,
+    before_sec: u32,
+    after_sec: u32,
+    anchor_ms: u64,
+    duration_ms: Option<u64>,
+    max_duration_sec: u32,
+) -> Result<(u64, u64), ClipIntervalError> {
+    let (start_ms, end_ms) = match (explicit_start_ms, explicit_end_ms) {
+        (Some(start), Some(end)) => (start, end),
+        (Some(_), None) | (None, Some(_)) => return Err(ClipIntervalError::MissingPair),
+        (None, None) => {
+            let start = center_ms.saturating_sub(u64::from(before_sec) * 1000);
+            let mut end = center_ms.saturating_add(u64::from(after_sec) * 1000);
+            if let Some(duration) = duration_ms {
+                end = end.min(duration);
+            }
+            (start, end)
+        }
+    };
+    let end_ms = match duration_ms {
+        Some(duration) => end_ms.min(duration),
+        None => end_ms,
+    };
+    if end_ms <= start_ms {
+        return Err(ClipIntervalError::InvalidRange);
+    }
+    if end_ms > anchor_ms {
+        return Err(ClipIntervalError::ExceedsSpoilerAnchor);
+    }
+    if end_ms - start_ms > u64::from(max_duration_sec) * 1000 {
+        return Err(ClipIntervalError::ExceedsMaxDuration);
+    }
+    Ok((start_ms, end_ms))
 }
 
 /// Clamp a scene threshold into [`SCENE_THRESHOLD_MIN`]..=[`SCENE_THRESHOLD_MAX`];
@@ -442,5 +650,86 @@ mod tests {
         assert_eq!(clamp_scene_threshold(Some(0.7), 0.4), 0.7);
         assert_eq!(clamp_scene_threshold(Some(5.0), 0.4), 0.9);
         assert_eq!(clamp_scene_threshold(Some(-1.0), 0.4), 0.1);
+    }
+
+    #[test]
+    fn every_tool_has_an_explicit_tier() {
+        for name in ALL_TOOLS {
+            assert!(
+                tool_tier(name).is_some(),
+                "every known tool must belong to a tier: {name}"
+            );
+        }
+        assert_eq!(tool_tier(TOOL_CAPTURE_VIDEO_CLIP), Some(ToolTier::Primary));
+        assert_eq!(tool_tier(TOOL_CAPTURE_AUDIO_CLIP), Some(ToolTier::Primary));
+        assert_eq!(tool_tier(TOOL_CAPTURE_FRAMES), Some(ToolTier::Primary));
+        assert_eq!(tool_tier(TOOL_AUDIO_MARKS), Some(ToolTier::CodeMode));
+        assert_eq!(tool_tier(TOOL_ENTITY_TIMELINE), Some(ToolTier::CodeMode));
+        assert_eq!(tool_tier(TOOL_SUBTITLE_CUES), Some(ToolTier::Scoped));
+        assert_eq!(tool_tier("unknown"), None);
+    }
+
+    #[test]
+    fn clip_interval_enforces_spoiler_cap_and_duration_budget() {
+        assert_eq!(
+            resolve_clip_interval(
+                Some(10_000),
+                Some(20_000),
+                30_000,
+                4,
+                0,
+                30_000,
+                Some(60_000),
+                15
+            ),
+            Ok((10_000, 20_000))
+        );
+        assert_eq!(
+            resolve_clip_interval(None, None, 20_000, 4, 0, 20_000, Some(60_000), 15),
+            Ok((16_000, 20_000))
+        );
+        assert_eq!(
+            resolve_clip_interval(Some(10_000), None, 20_000, 4, 0, 20_000, Some(60_000), 15),
+            Err(ClipIntervalError::MissingPair)
+        );
+        assert_eq!(
+            resolve_clip_interval(
+                Some(20_000),
+                Some(10_000),
+                20_000,
+                4,
+                0,
+                20_000,
+                Some(60_000),
+                15
+            ),
+            Err(ClipIntervalError::InvalidRange)
+        );
+        assert_eq!(
+            resolve_clip_interval(
+                Some(15_000),
+                Some(25_000),
+                20_000,
+                4,
+                0,
+                20_000,
+                Some(60_000),
+                15
+            ),
+            Err(ClipIntervalError::ExceedsSpoilerAnchor)
+        );
+        assert_eq!(
+            resolve_clip_interval(
+                Some(0),
+                Some(20_000),
+                20_000,
+                4,
+                0,
+                20_000,
+                Some(60_000),
+                15
+            ),
+            Err(ClipIntervalError::ExceedsMaxDuration)
+        );
     }
 }

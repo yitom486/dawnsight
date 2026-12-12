@@ -77,5 +77,19 @@ describe("useAcpSettingsStore", () => {
 
     expect(merged.permissionMode).toBe("ask");
     expect(merged.transcriptWindowPreset).toBe("standard");
+    expect(merged.codeMode).toBe("auto");
+  });
+
+  it("persists codeMode preference and normalizes unknown values to auto", () => {
+    useAcpSettingsStore.getState().patchSettings({ codeMode: "off" });
+    expect(clientSettingsFromStore(useAcpSettingsStore.getState()).codeMode).toBe("off");
+    const raw = localStorage.getItem("dawnsight-acp-settings");
+    expect(raw).toContain('"codeMode":"off"');
+
+    const merged = mergeAcpSettings(
+      { codeMode: "on" as never },
+      useAcpSettingsStore.getState(),
+    );
+    expect(merged.codeMode).toBe("auto");
   });
 });

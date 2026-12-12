@@ -3,8 +3,10 @@ import { persist } from "zustand/middleware";
 
 import {
   DEFAULT_TRANSCRIPT_WINDOW_PRESET,
+  normalizeCodeModePreference,
   normalizeTranscriptWindowPreset,
   type AcpClientSettings,
+  type CodeModePreference,
   type TranscriptWindowPreset,
 } from "./types";
 
@@ -28,6 +30,7 @@ const DEFAULT_SETTINGS: Omit<AcpSettingsStore, "patchSettings" | "selectModelPro
   thinkingLevel: "minimal",
   agentMode: "default",
   visionCapable: true,
+  codeMode: "auto" as CodeModePreference,
   modelId: "",
   reasoningEffort: "",
   transcriptWindowPreset: DEFAULT_TRANSCRIPT_WINDOW_PRESET,
@@ -51,6 +54,9 @@ export function mergeAcpSettings(
     agentMode: saved.agentMode ?? current.agentMode ?? DEFAULT_SETTINGS.agentMode,
     visionCapable:
       saved.visionCapable ?? current.visionCapable ?? DEFAULT_SETTINGS.visionCapable,
+    codeMode: normalizeCodeModePreference(
+      saved.codeMode ?? current.codeMode ?? DEFAULT_SETTINGS.codeMode,
+    ),
     modelId: saved.modelId ?? current.modelId ?? DEFAULT_SETTINGS.modelId,
     reasoningEffort:
       saved.reasoningEffort ?? current.reasoningEffort ?? DEFAULT_SETTINGS.reasoningEffort,
@@ -78,6 +84,10 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
         set((state) => ({
           ...state,
           ...patch,
+          codeMode:
+            patch.codeMode === undefined
+              ? state.codeMode
+              : normalizeCodeModePreference(patch.codeMode),
           transcriptWindowPreset:
             patch.transcriptWindowPreset === undefined
               ? state.transcriptWindowPreset
@@ -93,6 +103,7 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
         thinkingLevel: state.thinkingLevel,
         agentMode: state.agentMode,
         visionCapable: state.visionCapable,
+        codeMode: state.codeMode,
         modelId: state.modelId,
         reasoningEffort: state.reasoningEffort,
         transcriptWindowPreset: state.transcriptWindowPreset,
@@ -114,6 +125,7 @@ export function clientSettingsFromStore(
     ),
     visionCapable: settings.visionCapable ?? true,
     allowVideoClips: settings.visionCapable === false ? false : settings.allowVideoClips,
+    codeMode: normalizeCodeModePreference(settings.codeMode),
     modelId: settings.modelId?.trim() || null,
     reasoningEffort: settings.reasoningEffort?.trim() || null,
   };

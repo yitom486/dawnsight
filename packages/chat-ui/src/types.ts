@@ -211,6 +211,13 @@ export type AcpConnectionState =
   | "connected"
   | "error";
 
+export type CodeModePreference = "auto" | "off";
+
+export function normalizeCodeModePreference(value: unknown): CodeModePreference {
+  if (value === "off") return "off";
+  return "auto";
+}
+
 export type AcpClientSettings = {
   permissionMode: PermissionMode;
   thinkingLevel: ThinkingLevel;
@@ -218,6 +225,7 @@ export type AcpClientSettings = {
   transcriptWindowPreset?: TranscriptWindowPreset;
   visionCapable?: boolean;
   allowVideoClips?: boolean;
+  codeMode?: CodeModePreference;
   modelId?: string | null;
   reasoningEffort?: string | null;
 };

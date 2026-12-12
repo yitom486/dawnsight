@@ -49,6 +49,10 @@ pub fn handle_tool_call_with_context(
         }
     } else if name == contract::TOOL_CAPTURE_FRAMES {
         media::capture_frame_tool(snapshot, args)
+    } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
+        media::capture_video_clip_tool(snapshot, args)
+    } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
+        media::capture_audio_clip_tool(snapshot, args)
     } else if name == contract::TOOL_AUDIO_MARKS {
         media::audio_marks(snapshot, args)
     } else if name == contract::TOOL_ENTITY_TIMELINE {

@@ -82,6 +82,8 @@ pub struct PoolSpec<'a> {
     pub reasoning_effort: Option<&'a str>,
     pub cwd: Option<&'a Path>,
     pub mcp_servers: Vec<serde_json::Value>,
+    /// Optional Code Mode (PTC) override passed to `session/open.codeMode`.
+    pub code_mode: Option<bool>,
     /// Share one `acp-engine` sidecar across pool workers by default
     /// (multi-threaded concurrency over a single sidecar process).
     /// Set `false` to isolate each worker in its own sidecar process.
@@ -151,6 +153,7 @@ where
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     config.mcp_servers = spec.mcp_servers.clone();
+    config.code_mode = spec.code_mode;
     config.host_capabilities = Some(serde_json::json!({
         "elicitation": { "form": false, "url": false }
     }));
@@ -216,6 +219,7 @@ pub fn workshop_invoker(
         reasoning_effort,
         cwd,
         mcp_servers: Vec::new(),
+        code_mode: None,
         shared_process: true,
     })
 }
@@ -360,6 +364,7 @@ mod tests {
                 reasoning_effort: Some("high"),
                 cwd: None,
                 mcp_servers: Vec::new(),
+                code_mode: None,
                 shared_process: true,
             };
             let cfg = build_engine_config(&spec, || Ok(PathBuf::from("/mock/acp-engine")))
@@ -395,6 +400,7 @@ mod tests {
                 reasoning_effort: None,
                 cwd: None,
                 mcp_servers: Vec::new(),
+                code_mode: None,
                 shared_process: true,
             },
             || Ok(exe.clone()),
@@ -417,6 +423,7 @@ mod tests {
                     reasoning_effort: None,
                     cwd: None,
                     mcp_servers: Vec::new(),
+                    code_mode: None,
                     shared_process: true,
                 },
                 || Ok(exe.clone()),
@@ -443,6 +450,7 @@ mod tests {
                 reasoning_effort: Some("medium"),
                 cwd: None,
                 mcp_servers: Vec::new(),
+                code_mode: None,
                 shared_process: true,
             },
             || Ok(exe.clone()),
@@ -458,6 +466,7 @@ mod tests {
                 reasoning_effort: Some("medium"),
                 cwd: None,
                 mcp_servers: Vec::new(),
+                code_mode: None,
                 shared_process: false,
             },
             || Ok(exe),

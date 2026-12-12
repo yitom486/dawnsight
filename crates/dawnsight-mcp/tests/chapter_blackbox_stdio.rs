@@ -1593,3 +1593,168 @@ fn cancelled_call_cannot_emit_a_late_response() {
     log.final_status(driver.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
+
+#[test]
+fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
+    let fixture = fixture("av-clips");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "av_clips",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("snapshot");
+    snapshot.online = None;
+    if let Some(anchor) = snapshot.anchor.as_mut() {
+        anchor.position_ms = 6_000;
+    }
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("local chat snapshot");
+
+    fs::write(fixture.capture_dir.join("clip.mp4"), b"fixture-mp4-data").expect("mp4 fixture");
+    fs::write(fixture.capture_dir.join("clip.mp3"), b"fixture-mp3-data").expect("mp3 fixture");
+    fs::write(fixture.capture_dir.join("clip.wav"), b"RIFFfixture-wav").expect("wav fixture");
+
+    let list_names = |driver: &mut McpDriver, log: &mut JsonlLog| -> Vec<String> {
+        let res = driver.request("tools/list", json!({}), "list", None, log);
+        res["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|item| item["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    // 1. Authorized local Chat session exposes both tools in tools/list.
+    let mut chat = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    let names = list_names(&mut chat, &mut log);
+    assert!(names.contains(&"dawnsight_capture_video_clip".to_string()));
+    assert!(names.contains(&"dawnsight_capture_audio_clip".to_string()));
+
+    // 2. Happy paths: video (with quality + audioTrackIndex) & audio (mp3 + wav + default track 0).
+    let video = chat.call(
+        "dawnsight_capture_video_clip",
+        json!({
+            "startMs": 1_000,
+            "endMs": 3_000,
+            "quality": "high",
+            "audioTrackIndex": 0
+        }),
+        "video_clip",
+        &mut log,
+    );
+    assert!(!is_tool_error(&video), "video clip failed: {video}");
+    assert_eq!(video["content"][1]["type"], "resource");
+    assert_eq!(video["content"][1]["resource"]["mimeType"], "video/mp4");
+    assert_eq!(
+        video["content"][1]["resource"]["blob"],
+        "Zml4dHVyZS1tcDQtZGF0YQ=="
+    );
+    assert!(video["content"][0]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("quality: high") && t.contains("audioTrackIndex: 0")));
+    assert!(!video.to_string().contains("Fixture.Show"));
+
+    let mp3 = chat.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "startMs": 1_000, "endMs": 4_000 }),
+        "audio_clip_mp3",
+        &mut log,
+    );
+    assert!(!is_tool_error(&mp3), "mp3 clip failed: {mp3}");
+    assert_eq!(mp3["content"][1]["type"], "audio");
+    assert_eq!(mp3["content"][1]["mimeType"], "audio/mpeg");
+    assert_eq!(mp3["content"][1]["data"], "Zml4dHVyZS1tcDMtZGF0YQ==");
+    assert!(mp3["content"][0]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("format: mp3") && t.contains("audioTrackIndex: 0")));
+
+    let wav = chat.call(
+        "dawnsight_capture_audio_clip",
+        json!({
+            "beforeSec": 3,
+            "format": "wav",
+            "audioTrackIndex": 1
+        }),
+        "audio_clip_wav",
+        &mut log,
+    );
+    assert!(!is_tool_error(&wav), "wav clip failed: {wav}");
+    assert_eq!(wav["content"][1]["type"], "audio");
+    assert_eq!(wav["content"][1]["mimeType"], "audio/wav");
+    assert!(wav["content"][0]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("format: wav") && t.contains("audioTrackIndex: 1")));
+
+    // 3. Boundary & invalid input checks (spoiler, bad range, over-duration, bad enum/track).
+    for (tool, args) in [
+        (
+            "dawnsight_capture_video_clip",
+            json!({ "startMs": 1_000, "endMs": 9_999_999 }),
+        ),
+        (
+            "dawnsight_capture_video_clip",
+            json!({ "startMs": 4_000, "endMs": 2_000 }),
+        ),
+        ("dawnsight_capture_video_clip", json!({ "startMs": 1_000 })),
+        (
+            "dawnsight_capture_video_clip",
+            json!({ "startMs": 0, "endMs": 3_000, "quality": "4k" }),
+        ),
+        (
+            "dawnsight_capture_audio_clip",
+            json!({ "startMs": 0, "endMs": 3_000, "format": "flac" }),
+        ),
+        (
+            "dawnsight_capture_audio_clip",
+            json!({ "startMs": 0, "endMs": 3_000, "audioTrackIndex": 99 }),
+        ),
+    ] {
+        let err = chat.call(tool, args, "boundary", &mut log);
+        assert!(is_tool_error(&err), "expected error for {tool}: {err}");
+        assert!(!err.to_string().contains("Fixture.Show"));
+    }
+
+    // 4. Unauthorized contexts: consent off, subtitle-workshop, and chapter task reject both tools.
+    let mut no_consent = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", false);
+    let no_consent_names = list_names(&mut no_consent, &mut log);
+    assert!(!no_consent_names.contains(&"dawnsight_capture_video_clip".to_string()));
+    assert!(!no_consent_names.contains(&"dawnsight_capture_audio_clip".to_string()));
+    assert!(is_tool_error(&no_consent.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "beforeSec": 2 }),
+        "denied",
+        &mut log,
+    )));
+    assert!(is_tool_error(&no_consent.call(
+        "dawnsight_capture_video_clip",
+        json!({ "beforeSec": 2 }),
+        "denied",
+        &mut log,
+    )));
+
+    let mut workshop =
+        McpDriver::spawn_profile_with_video(&fixture, &mut log, "subtitle-workshop", true);
+    let workshop_names = list_names(&mut workshop, &mut log);
+    assert!(!workshop_names.contains(&"dawnsight_capture_video_clip".to_string()));
+    assert!(!workshop_names.contains(&"dawnsight_capture_audio_clip".to_string()));
+    assert!(is_tool_error(&workshop.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "beforeSec": 2 }),
+        "denied",
+        &mut log,
+    )));
+
+    let mut chapter = McpDriver::spawn(&fixture, &mut log);
+    let chapter_names = list_names(&mut chapter, &mut log);
+    assert!(!chapter_names.contains(&"dawnsight_capture_video_clip".to_string()));
+    assert!(!chapter_names.contains(&"dawnsight_capture_audio_clip".to_string()));
+    assert!(is_tool_error(&chapter.call(
+        "dawnsight_capture_video_clip",
+        json!({ "beforeSec": 2 }),
+        "denied",
+        &mut log,
+    )));
+
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}

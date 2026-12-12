@@ -5,8 +5,15 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 use crate::snapshot::{ephemeral_tmp_dir, resolve_snapshot_path, DawnsightMcpSnapshot};
+use dawnsight_core::tool_contract::{
+    resolve_clip_interval, AudioClipFormat, ClipIntervalError, VideoClipQuality,
+    AUDIO_CLIP_DEFAULT_AFTER_SEC, AUDIO_CLIP_DEFAULT_BEFORE_SEC, AUDIO_CLIP_MAX_DURATION_SEC,
+    DEFAULT_AUDIO_TRACK_INDEX, MAX_AUDIO_TRACK_INDEX, VIDEO_CLIP_DEFAULT_AFTER_SEC,
+    VIDEO_CLIP_DEFAULT_BEFORE_SEC,
+};
 use dawnsight_media::frame_capture::{
-    detect_scene_times, sample_times_for_window, select_keyframes, DEFAULT_FRAME_BUDGET,
+    detect_scene_times, sample_times_for_window, select_keyframes, AudioClipEncoding,
+    AudioClipOptions, VideoClipOptions, VideoClipPreset, DEFAULT_FRAME_BUDGET,
     DEFAULT_SCENE_THRESHOLD,
 };
 use dawnsight_notes::proposal::{build_proposal, save_latest_proposal};
@@ -113,13 +120,259 @@ pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Optio
 }
 
 fn clip_bytes(media: &std::path::Path, start: u64, end: u64) -> Option<Vec<u8>> {
+    clip_bytes_with_options(
+        media,
+        start,
+        end,
+        VideoClipQuality::Low,
+        DEFAULT_AUDIO_TRACK_INDEX,
+    )
+}
+
+fn clip_bytes_with_options(
+    media: &std::path::Path,
+    start: u64,
+    end: u64,
+    quality: VideoClipQuality,
+    audio_track_index: u32,
+) -> Option<Vec<u8>> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
+        let _ = (quality, audio_track_index);
         return fs::read(PathBuf::from(dir).join("clip.mp4"))
             .ok()
             .filter(|bytes| !bytes.is_empty());
     }
-    dawnsight_media::frame_capture::capture_video_clip(media, start, end)
+    let preset = match quality {
+        VideoClipQuality::Low => VideoClipPreset::Low,
+        VideoClipQuality::Standard => VideoClipPreset::Standard,
+        VideoClipQuality::High => VideoClipPreset::High,
+    };
+    dawnsight_media::frame_capture::capture_video_clip_with_options(
+        media,
+        start,
+        end,
+        VideoClipOptions {
+            preset,
+            audio_track_index,
+        },
+    )
+}
+
+fn audio_clip_bytes(
+    media: &std::path::Path,
+    start: u64,
+    end: u64,
+    format: AudioClipFormat,
+    audio_track_index: u32,
+) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "test-support")]
+    if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
+        let filename = match format {
+            AudioClipFormat::Mp3 => "clip.mp3",
+            AudioClipFormat::Wav => "clip.wav",
+        };
+        let _ = audio_track_index;
+        return fs::read(PathBuf::from(dir).join(filename))
+            .ok()
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| "无法截取当前媒体音频片段，请确认存在可用音轨".to_string());
+    }
+    let encoding = match format {
+        AudioClipFormat::Mp3 => AudioClipEncoding::Mp3,
+        AudioClipFormat::Wav => AudioClipEncoding::Wav,
+    };
+    dawnsight_media::frame_capture::capture_audio_clip(
+        media,
+        start,
+        end,
+        AudioClipOptions {
+            encoding,
+            audio_track_index,
+        },
+    )
+    .map_err(|_| "无法截取当前媒体音频片段，请确认对应音轨存在".to_string())
+}
+
+fn parse_audio_track_index(args: &Value) -> Result<u32, String> {
+    match args.get("audioTrackIndex") {
+        None | Some(Value::Null) => Ok(DEFAULT_AUDIO_TRACK_INDEX),
+        Some(value) => {
+            let index = value
+                .as_u64()
+                .ok_or_else(|| "audioTrackIndex 必须为非负整数".to_string())?;
+            if index > u64::from(MAX_AUDIO_TRACK_INDEX) {
+                return Err(format!("audioTrackIndex 不能超过 {MAX_AUDIO_TRACK_INDEX}"));
+            }
+            Ok(index as u32)
+        }
+    }
+}
+
+fn parse_explicit_bound(args: &Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} 必须为非负整数毫秒")),
+    }
+}
+
+fn parse_video_quality(args: &Value) -> Result<VideoClipQuality, String> {
+    match args.get("quality") {
+        None | Some(Value::Null) => Ok(VideoClipQuality::Standard),
+        Some(value) => value
+            .as_str()
+            .and_then(VideoClipQuality::parse)
+            .ok_or_else(|| "quality 仅支持 low、standard 或 high".to_string()),
+    }
+}
+
+fn parse_audio_format(args: &Value) -> Result<AudioClipFormat, String> {
+    match args.get("format") {
+        None | Some(Value::Null) => Ok(AudioClipFormat::Mp3),
+        Some(value) => value
+            .as_str()
+            .and_then(AudioClipFormat::parse)
+            .ok_or_else(|| "format 仅支持 mp3 或 wav".to_string()),
+    }
+}
+
+fn map_clip_interval_error(error: ClipIntervalError, max_duration_sec: u32) -> String {
+    match error {
+        ClipIntervalError::MissingPair => "startMs 与 endMs 必须同时提供".to_string(),
+        ClipIntervalError::InvalidRange => "片段时间区间无效，endMs 必须大于 startMs".to_string(),
+        ClipIntervalError::ExceedsSpoilerAnchor => {
+            "片段结束时间不能超过当前播放锚点（防剧透限制）".to_string()
+        }
+        ClipIntervalError::ExceedsMaxDuration => {
+            format!("片段时长不能超过 {max_duration_sec} 秒")
+        }
+    }
+}
+
+pub(super) fn capture_video_clip_tool(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+) -> Result<Value, String> {
+    if snapshot.online.is_some() {
+        return Err("在线视频暂不支持截取本地原生视频片段，请改用字幕或截图".to_string());
+    }
+    if !vision_capable(snapshot) {
+        return Err("当前会话未启用画面能力".to_string());
+    }
+    let anchor = require_anchor(snapshot)?;
+    let media = Path::new(&anchor.media_path);
+    if !media.is_file() {
+        return Err("无法读取当前本地视频文件".to_string());
+    }
+    let quality = parse_video_quality(args)?;
+    let audio_track_index = parse_audio_track_index(args)?;
+    let explicit_start = parse_explicit_bound(args, "startMs")?;
+    let explicit_end = parse_explicit_bound(args, "endMs")?;
+    let duration_ms = snapshot_duration_ms(snapshot);
+    let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
+    let (before_sec, after_sec) = parse_window_args(
+        args,
+        VIDEO_CLIP_DEFAULT_BEFORE_SEC,
+        VIDEO_CLIP_DEFAULT_AFTER_SEC,
+    );
+    let (start_ms, end_ms) = resolve_clip_interval(
+        explicit_start,
+        explicit_end,
+        center_ms,
+        before_sec,
+        after_sec,
+        anchor.position_ms,
+        duration_ms,
+        quality.max_duration_sec(),
+    )
+    .map_err(|error| map_clip_interval_error(error, quality.max_duration_sec()))?;
+
+    let bytes = clip_bytes_with_options(media, start_ms, end_ms, quality, audio_track_index)
+        .ok_or_else(|| {
+            "无法截取当前原生视频片段，请改用 dawnsight_capture_frames 截图保底".to_string()
+        })?;
+    let byte_len = bytes.len();
+    Ok(json!({
+        "isError": false,
+        "content": [
+            {
+                "type": "text",
+                "text": format!(
+                    "anchorMs: {}, startMs: {start_ms}, endMs: {end_ms}, quality: {}, audioTrackIndex: {audio_track_index}, bytes: {byte_len}",
+                    anchor.position_ms,
+                    quality.as_str(),
+                )
+            },
+            {
+                "type": "resource",
+                "resource": {
+                    "uri": format!("dawnsight://clip/{}/{start_ms}-{end_ms}", anchor.sent_at_ms),
+                    "mimeType": "video/mp4",
+                    "blob": STANDARD.encode(bytes),
+                }
+            }
+        ]
+    }))
+}
+
+pub(super) fn capture_audio_clip_tool(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+) -> Result<Value, String> {
+    if snapshot.online.is_some() {
+        return Err("在线视频暂不支持截取本地音频片段，请改用字幕".to_string());
+    }
+    let anchor = require_anchor(snapshot)?;
+    let media = Path::new(&anchor.media_path);
+    if !media.is_file() {
+        return Err("无法读取当前本地媒体文件".to_string());
+    }
+    let format = parse_audio_format(args)?;
+    let audio_track_index = parse_audio_track_index(args)?;
+    let explicit_start = parse_explicit_bound(args, "startMs")?;
+    let explicit_end = parse_explicit_bound(args, "endMs")?;
+    let duration_ms = snapshot_duration_ms(snapshot);
+    let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
+    let (before_sec, after_sec) = parse_window_args(
+        args,
+        AUDIO_CLIP_DEFAULT_BEFORE_SEC,
+        AUDIO_CLIP_DEFAULT_AFTER_SEC,
+    );
+    let (start_ms, end_ms) = resolve_clip_interval(
+        explicit_start,
+        explicit_end,
+        center_ms,
+        before_sec,
+        after_sec,
+        anchor.position_ms,
+        duration_ms,
+        AUDIO_CLIP_MAX_DURATION_SEC,
+    )
+    .map_err(|error| map_clip_interval_error(error, AUDIO_CLIP_MAX_DURATION_SEC))?;
+
+    let bytes = audio_clip_bytes(media, start_ms, end_ms, format, audio_track_index)?;
+    let byte_len = bytes.len();
+    Ok(json!({
+        "isError": false,
+        "content": [
+            {
+                "type": "text",
+                "text": format!(
+                    "anchorMs: {}, startMs: {start_ms}, endMs: {end_ms}, format: {}, audioTrackIndex: {audio_track_index}, bytes: {byte_len}",
+                    anchor.position_ms,
+                    format.as_str(),
+                )
+            },
+            {
+                "type": "audio",
+                "data": STANDARD.encode(bytes),
+                "mimeType": format.mime_type(),
+            }
+        ]
+    }))
 }
 
 pub(super) fn capture_frame_tool(

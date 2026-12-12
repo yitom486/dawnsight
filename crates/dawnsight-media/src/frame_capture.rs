@@ -134,18 +134,178 @@ pub fn within_budget(
         && window_sec <= budget.max_window_sec
 }
 
-/// Re-encode only the requested interval. Discard container metadata, chapters,
-/// attachments and subtitles. Never forward the original media file.
+/// Quality preset for [`capture_video_clip_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoClipPreset {
+    /// 360p @ 6fps, ~500kbps video + 48k mono audio, max 20s, max 4 MiB.
+    Low,
+    /// 480p @ 12fps, ~1000kbps video + 64k mono audio, max 15s, max 6 MiB.
+    #[default]
+    Standard,
+    /// 720p @ 15fps, ~2000kbps video + 96k mono audio, max 10s, max 8 MiB.
+    High,
+}
+
+impl VideoClipPreset {
+    fn vf_filter(self) -> &'static str {
+        match self {
+            Self::Low => {
+                "fps=6,scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2"
+            }
+            Self::Standard => {
+                "fps=12,scale=854:480:force_original_aspect_ratio=decrease:force_divisible_by=2"
+            }
+            Self::High => {
+                "fps=15,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
+            }
+        }
+    }
+
+    fn maxrate(self) -> &'static str {
+        match self {
+            Self::Low => "500k",
+            Self::Standard => "1000k",
+            Self::High => "2000k",
+        }
+    }
+
+    fn audio_bitrate(self) -> &'static str {
+        match self {
+            Self::Low => "48k",
+            Self::Standard => "64k",
+            Self::High => "96k",
+        }
+    }
+
+    pub fn max_duration_ms(self) -> u64 {
+        match self {
+            Self::Low => 20_000,
+            Self::Standard => 15_000,
+            Self::High => 10_000,
+        }
+    }
+
+    pub fn max_bytes(self) -> u64 {
+        match self {
+            Self::Low => 4 * 1024 * 1024,
+            Self::Standard => 6 * 1024 * 1024,
+            Self::High => 8 * 1024 * 1024,
+        }
+    }
+
+    fn step_down(self) -> Option<Self> {
+        match self {
+            Self::High => Some(Self::Standard),
+            Self::Standard => Some(Self::Low),
+            Self::Low => None,
+        }
+    }
+}
+
+/// Options for [`capture_video_clip_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoClipOptions {
+    pub preset: VideoClipPreset,
+    pub audio_track_index: u32,
+}
+
+impl Default for VideoClipOptions {
+    fn default() -> Self {
+        Self {
+            preset: VideoClipPreset::Standard,
+            audio_track_index: 0,
+        }
+    }
+}
+
+/// Output encoding for [`capture_audio_clip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioClipEncoding {
+    #[default]
+    Mp3,
+    Wav,
+}
+
+/// Options for [`capture_audio_clip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioClipOptions {
+    pub encoding: AudioClipEncoding,
+    pub audio_track_index: u32,
+}
+
+impl Default for AudioClipOptions {
+    fn default() -> Self {
+        Self {
+            encoding: AudioClipEncoding::Mp3,
+            audio_track_index: 0,
+        }
+    }
+}
+
+const MAX_AUDIO_CLIP_DURATION_MS: u64 = 60_000;
+const MAX_AUDIO_CLIP_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Re-encode only the requested interval with default balanced settings and audio track 0.
+/// Discard container metadata, chapters, attachments and subtitles. Never forward the original media file.
 pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Vec<u8>> {
-    use std::process::Stdio;
-    const MAX_BYTES: u64 = DEFAULT_FRAME_BUDGET.max_total_bytes;
+    capture_video_clip_with_options(
+        media,
+        start_ms,
+        end_ms,
+        VideoClipOptions {
+            preset: VideoClipPreset::Low,
+            audio_track_index: 0,
+        },
+    )
+}
+
+/// Re-encode only the requested interval with explicit quality preset and audio stream index.
+/// If the encoded MP4 exceeds the preset's byte budget, automatically steps down one preset tier once.
+pub fn capture_video_clip_with_options(
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    options: VideoClipOptions,
+) -> Option<Vec<u8>> {
     let length = end_ms.checked_sub(start_ms)?;
-    if length == 0 || length > 2_000 * u64::from(MAX_CAPTURE_SPAN_SEC) || !media.is_file() {
+    if length == 0 || length > options.preset.max_duration_ms() || !media.is_file() {
         return None;
     }
+    let ffmpeg = resolve_ffmpeg().ok()?;
+    if let Some(bytes) = encode_video_clip(
+        &ffmpeg,
+        media,
+        start_ms,
+        length,
+        options.preset,
+        options.audio_track_index,
+    ) {
+        return Some(bytes);
+    }
+    let fallback = options.preset.step_down()?;
+    encode_video_clip(
+        &ffmpeg,
+        media,
+        start_ms,
+        length,
+        fallback,
+        options.audio_track_index,
+    )
+}
+
+fn encode_video_clip(
+    ffmpeg: &Path,
+    media: &Path,
+    start_ms: u64,
+    length_ms: u64,
+    preset: VideoClipPreset,
+    audio_track_index: u32,
+) -> Option<Vec<u8>> {
+    use std::process::Stdio;
     let dir = tempfile::tempdir().ok()?;
     let output = dir.path().join("clip.mp4");
-    let mut child = command(resolve_ffmpeg().ok()?)
+    let audio_map = format!("0:a:{audio_track_index}?");
+    let mut child = command(ffmpeg)
         .args([
             "-nostdin",
             "-loglevel",
@@ -158,18 +318,18 @@ pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Ve
         .arg("-i")
         .arg(media)
         .arg("-t")
-        .arg(format!("{length}ms"))
+        .arg(format!("{length_ms}ms"))
         .args([
             "-map",
             "0:V:0",
             "-map",
-            "0:a:0?",
+            &audio_map,
             "-map_metadata",
             "-1",
             "-map_chapters",
             "-1",
             "-vf",
-            "fps=12,scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            preset.vf_filter(),
             "-c:v",
             "libx264",
             "-preset",
@@ -177,9 +337,9 @@ pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Ve
             "-pix_fmt",
             "yuv420p",
             "-maxrate",
-            "1200k",
+            preset.maxrate(),
             "-bufsize",
-            "1200k",
+            preset.maxrate(),
             "-threads",
             "2",
             "-c:a",
@@ -187,7 +347,7 @@ pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Ve
             "-ac",
             "1",
             "-b:a",
-            "64k",
+            preset.audio_bitrate(),
             "-movflags",
             "+faststart",
         ])
@@ -196,23 +356,116 @@ pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Ve
         .stdout(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    if !wait_with_timeout(&mut child, CAPTURE_TIMEOUT) {
+        return None;
+    }
+    let len = std::fs::metadata(&output).ok()?.len();
+    if !(1..=preset.max_bytes()).contains(&len) {
+        return None;
+    }
+    std::fs::read(output).ok()
+}
+
+/// Extract a bounded mono audio clip (`mp3` or `wav`) from the requested interval and audio stream.
+/// Fails cleanly with a business-facing [`MediaError`] if the media has no audio stream at
+/// `options.audio_track_index`, exceeds duration/size caps, or times out.
+pub fn capture_audio_clip(
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    options: AudioClipOptions,
+) -> Result<Vec<u8>, MediaError> {
+    use std::process::Stdio;
+    let length_ms = end_ms
+        .checked_sub(start_ms)
+        .filter(|len| *len > 0 && *len <= MAX_AUDIO_CLIP_DURATION_MS)
+        .ok_or_else(|| MediaError::internal(Some("invalid audio clip range")))?;
+    if !media.is_file() {
+        return Err(MediaError::internal(Some("media file not found")));
+    }
+    let ffmpeg = resolve_ffmpeg()?;
+    let dir = tempfile::tempdir()
+        .map_err(|error| MediaError::internal(Some(&format!("create audio clip dir: {error}"))))?;
+    let (filename, codec_args): (&str, &[&str]) = match options.encoding {
+        AudioClipEncoding::Mp3 => (
+            "clip.mp3",
+            &[
+                "-c:a",
+                "libmp3lame",
+                "-ac",
+                "1",
+                "-ar",
+                "24000",
+                "-b:a",
+                "64k",
+            ],
+        ),
+        AudioClipEncoding::Wav => (
+            "clip.wav",
+            &["-c:a", "pcm_s16le", "-ac", "1", "-ar", "16000"],
+        ),
+    };
+    let output = dir.path().join(filename);
+    let audio_map = format!("0:a:{}", options.audio_track_index);
+    let mut child = command(&ffmpeg)
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-ss",
+        ])
+        .arg(format!("{start_ms}ms"))
+        .arg("-i")
+        .arg(media)
+        .arg("-t")
+        .arg(format!("{length_ms}ms"))
+        .args([
+            "-vn",
+            "-map",
+            &audio_map,
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+        ])
+        .args(codec_args)
+        .arg(&output)
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|error| MediaError::internal(Some(&format!("spawn ffmpeg audio: {error}"))))?;
+    if !wait_with_timeout(&mut child, CAPTURE_TIMEOUT) {
+        return Err(MediaError::internal(Some(
+            "audio clip encode failed or missing audio track",
+        )));
+    }
+    let len = std::fs::metadata(&output)
+        .map_err(|error| MediaError::internal(Some(&format!("stat audio clip: {error}"))))?
+        .len();
+    if !(1..=MAX_AUDIO_CLIP_BYTES).contains(&len) {
+        return Err(MediaError::internal(Some(&format!(
+            "audio clip size {len} out of budget"
+        ))));
+    }
+    std::fs::read(output)
+        .map_err(|error| MediaError::internal(Some(&format!("read audio clip: {error}"))))
+}
+
+fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
+            Ok(Some(status)) => return status.success(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return false;
             }
         }
     }
-    if !(1..=MAX_BYTES).contains(&std::fs::metadata(&output).ok()?.len()) {
-        return None;
-    }
-    std::fs::read(output).ok()
 }
 
 pub fn capture_frames(
@@ -508,6 +761,111 @@ mod tests {
             total_bytes < 30 * 1024 * 1024,
             "unexpected 15-frame bulk: {total_bytes} bytes"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn captures_video_quality_presets_and_multi_track_audio_clips() {
+        let ffmpeg = match resolve_ffmpeg() {
+            Ok(path) => path,
+            Err(_) => {
+                eprintln!("SKIP clip test: ffmpeg not vendored on this machine");
+                return;
+            }
+        };
+        let dir = std::env::temp_dir().join(format!("dawnsight-av-clip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let media = dir.join("two-track.mkv");
+        let status = command(&ffmpeg)
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=4:size=640x360:rate=15",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:duration=4",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "2:a:0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&media)
+            .output()
+            .expect("spawn ffmpeg");
+        assert!(status.status.success(), "two-track fixture failed");
+
+        for preset in [
+            VideoClipPreset::Low,
+            VideoClipPreset::Standard,
+            VideoClipPreset::High,
+        ] {
+            let mp4 = capture_video_clip_with_options(
+                &media,
+                500,
+                2_500,
+                VideoClipOptions {
+                    preset,
+                    audio_track_index: 1,
+                },
+            )
+            .expect("video clip");
+            assert!(mp4.len() > 1000 && mp4.windows(4).any(|w| w == b"ftyp"));
+        }
+
+        let mp3 = capture_audio_clip(
+            &media,
+            500,
+            2_500,
+            AudioClipOptions {
+                encoding: AudioClipEncoding::Mp3,
+                audio_track_index: 0,
+            },
+        )
+        .expect("mp3 track 0");
+        assert!(mp3.len() > 500);
+
+        let wav = capture_audio_clip(
+            &media,
+            500,
+            2_500,
+            AudioClipOptions {
+                encoding: AudioClipEncoding::Wav,
+                audio_track_index: 1,
+            },
+        )
+        .expect("wav track 1");
+        assert!(wav.starts_with(b"RIFF") && wav.len() > 1000);
+
+        // Requesting a non-existent audio stream fails cleanly instead of returning empty bytes.
+        let missing = capture_audio_clip(
+            &media,
+            500,
+            2_500,
+            AudioClipOptions {
+                encoding: AudioClipEncoding::Mp3,
+                audio_track_index: 5,
+            },
+        );
+        assert!(missing.is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

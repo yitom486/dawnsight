@@ -452,14 +452,15 @@ impl AcpService {
         resume_session_id: Option<&str>,
         resumed_prompt_revision: Option<&str>,
         mcp_servers: Value,
+        code_mode: super::settings::CodeModePreference,
         model_selection: Option<super::model::AcpSessionModelSelection>,
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<LiveSession, AcpError> {
         let result = self.call_with_updates(
             "session/open",
             json!({
-                // The sidecar only requests PTC when the agent advertises it.
-                "codeMode": "on",
+                // The sidecar only requests PTC when the agent advertises it and codeMode is "on".
+                "codeMode": code_mode.wire_value(),
                 "resumeSessionId": resume_session_id,
                 "mcpServers": mcp_servers,
             }),
@@ -701,6 +702,7 @@ impl AcpService {
             resume_id.as_deref(),
             resumed_prompt_revision.as_deref(),
             mcp_servers,
+            client_settings.code_mode,
             client_settings.model_selection(),
             &mut on_event,
         )?;
@@ -746,6 +748,7 @@ impl AcpService {
             None,
             None,
             mcp_servers,
+            client_settings.code_mode,
             client_settings.model_selection(),
             &mut on_event,
         )?;
@@ -891,6 +894,7 @@ impl AcpService {
             resume_id.as_deref(),
             resumed_prompt_revision,
             mcp_servers,
+            client_settings.code_mode,
             client_settings.model_selection(),
             on_event,
         )?;
@@ -964,6 +968,7 @@ impl AcpService {
                     resume_id.as_deref(),
                     resumed_prompt_revision.as_deref(),
                     mcp_servers,
+                    client_settings.code_mode,
                     client_settings.model_selection(),
                     &mut on_event,
                 )?

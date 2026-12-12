@@ -412,6 +412,7 @@ mod tests {
             profiles: &hint,
             workspace: &fixture.root,
             mcp_servers: json!([]),
+            code_mode: None,
             model_id: Some("fixture-model-2"),
             reasoning_effort: Some("max"),
         };

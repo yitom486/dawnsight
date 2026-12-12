@@ -573,6 +573,7 @@ fn execute_attempt(
                 profiles: &profiles,
                 workspace: &cwd,
                 mcp_servers: serde_json::Value::Array(mcp_servers),
+                code_mode: None,
                 model_id: chapter_model_id(request),
                 reasoning_effort: chapter_reasoning_effort(request),
             },

@@ -17,6 +17,26 @@ pub enum ThinkingLevel {
     Verbose,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CodeModePreference {
+    /// Enable Code Mode (PTC) whenever the connected Agent advertises it.
+    #[default]
+    #[serde(alias = "on")]
+    Auto,
+    /// Disable Code Mode and always use native tool calls.
+    Off,
+}
+
+impl CodeModePreference {
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Auto => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpClientSettings {
@@ -30,6 +50,8 @@ pub struct AcpClientSettings {
     pub vision_capable: bool,
     #[serde(default)]
     pub allow_video_clips: Option<bool>,
+    #[serde(default)]
+    pub code_mode: CodeModePreference,
     /// Optional override applied on connect / new chat / live session update.
     #[serde(default)]
     pub model_id: Option<String>,
@@ -64,6 +86,7 @@ impl Default for AcpClientSettings {
             agent_mode: default_agent_mode(),
             vision_capable: true,
             allow_video_clips: None,
+            code_mode: CodeModePreference::Auto,
             model_id: None,
             reasoning_effort: None,
         }
@@ -116,5 +139,21 @@ mod tests {
         let selected = settings.model_selection().expect("effort override");
         assert!(selected.model_id.is_empty());
         assert_eq!(selected.reasoning_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn code_mode_preference_defaults_to_auto_and_maps_wire_values() {
+        let parsed: AcpClientSettings = serde_json::from_str("{}").expect("default json");
+        assert_eq!(parsed.code_mode, CodeModePreference::Auto);
+        assert_eq!(parsed.code_mode.wire_value(), "on");
+
+        let off: AcpClientSettings =
+            serde_json::from_str(r#"{"codeMode":"off"}"#).expect("off json");
+        assert_eq!(off.code_mode, CodeModePreference::Off);
+        assert_eq!(off.code_mode.wire_value(), "off");
+
+        let on_alias: AcpClientSettings =
+            serde_json::from_str(r#"{"codeMode":"on"}"#).expect("on alias");
+        assert_eq!(on_alias.code_mode, CodeModePreference::Auto);
     }
 }

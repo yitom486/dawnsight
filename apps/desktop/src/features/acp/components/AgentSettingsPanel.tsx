@@ -19,6 +19,7 @@ import {
 } from "@dawnsight/chat-ui/acpSettingsStore";
 import {
   TRANSCRIPT_WINDOW_PRESET_OPTIONS,
+  type CodeModePreference,
   type TranscriptWindowPreset,
 } from "@dawnsight/chat-ui/types";
 import type { AgentProfileStatus, ThinkingLevel } from "../types";
@@ -49,6 +50,7 @@ export function AgentSettingsPanel({
   const switchActiveProfileId = useAcpProfilesStore((s) => s.switchActiveProfileId);
   const thinkingLevel = useAcpSettingsStore((s) => s.thinkingLevel);
   const clips = useAcpSettingsStore((s) => s.allowVideoClips);
+  const codeMode = useAcpSettingsStore((s) => s.codeMode ?? "auto");
   const visionCapable = useAcpSettingsStore((s) => s.visionCapable);
   const transcriptWindowPreset = useAcpSettingsStore(
     (s) => s.transcriptWindowPreset,
@@ -201,7 +203,7 @@ export function AgentSettingsPanel({
               </p>
             </div>
 
-            <Field label="原生视频片段" htmlFor="agent-video-clips">
+            <Field label="原生音视频片段" htmlFor="agent-video-clips">
               <NativeSelect
                 id="agent-video-clips"
                 size="sm"
@@ -220,8 +222,30 @@ export function AgentSettingsPanel({
                 <NativeSelectOption value="deny">仅使用截图和字幕</NativeSelectOption>
               </NativeSelect>
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                授权后，支持视频的 Agent 可将最多 14 秒的片段发给模型，其他情况沿用截图和字幕。
-                请在连接前设置，切换 Agent 或重启后恢复启动配置。
+                授权后开放本地音频（最长 60 秒）与原生 MP4 视频片段工具（支持画质与音轨选择），
+                其他情况沿用截图和字幕保底。请在连接前设置，切换 Agent 或重启后恢复启动配置。
+              </p>
+            </Field>
+
+            <Field label="Code Mode 工具编排" htmlFor="agent-code-mode">
+              <NativeSelect
+                id="agent-code-mode"
+                size="sm"
+                className="w-full"
+                value={codeMode}
+                disabled={controlsDisabled || sessionConnected}
+                onChange={(event) => {
+                  patchSettings({
+                    codeMode: event.target.value as CodeModePreference,
+                  });
+                }}
+              >
+                <NativeSelectOption value="auto">自动（Agent 支持时启用）</NativeSelectOption>
+                <NativeSelectOption value="off">关闭（始终使用原生工具调用）</NativeSelectOption>
+              </NativeSelect>
+              <p className="text-[10px] leading-relaxed text-muted-foreground">
+                跨集检索、时间线聚合与音频信号初筛可在支持 Code Mode 的 Agent 中一次编排完成；
+                若当前模型脚本不稳定可关闭退回原生调用。请在连接前设置。
               </p>
             </Field>
 
