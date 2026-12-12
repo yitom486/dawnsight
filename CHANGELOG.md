@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7 — MCP 协议升级、Pi Code Mode 与会话视频授权
+
+- **MCP `2026-07-28` 与本地视频片段协商**：stdio 工具服务端升级支持 MCP `2026-07-28`（兼容存量 `initialize` 客户端），实现快照单次读取、能力感知发现与逐请求权限校验；支持按 Agent 声明的原生视频能力裁剪受限本地 MP4 片段，未声明时自动回退 JPEG 关键帧。
+- **Agent Code Mode 与会话视频授权**：主聊天会话支持向声明 PTC 能力的 Agent 协商开启 Code Mode；Agent 设置新增会话级视频片段授权选项（自动 / 允许 / 禁用，不跨重启或切换保存，章节分段任务保持禁用）。
+- **内置引擎与后端升级**：内置 ACP Client 升级至 `0.4.6`（支持 Pi Code Mode、会话级 MCP 自动挂载与会话隔离），Rust 后台任务池切换至 crates.io 正式版 `agentpools` / `agentpools-acp-engine` `0.1.11`，并清理未使用的开发依赖。
+
 ## 0.4.6 — 应用内自动更新与增量更新
 
 - 聊天组件更新至 Montree Chat `0.5.0`，改善流式回复尾部显示、多行 GenUI 解析和配额徽章状态。
