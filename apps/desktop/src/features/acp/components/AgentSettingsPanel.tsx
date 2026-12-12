@@ -197,9 +197,8 @@ export function AgentSettingsPanel({
                 启用画面截图工具（需视图模型）
               </Label>
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                以发送消息时的播放进度为锚点；默认单帧；前后秒数按约 1 帧/秒采样（单侧最多
-                7 秒、共最多 15 帧）；640px JPEG；工具返回后本地即删。关闭后 MCP
-                不再暴露截图工具；若 Agent 仍看不到变化，请点「新对话」。
+                默认截取当前画面，宽度最多 768 像素。Agent 可按需裁剪、提高画质或批量截图，
+                每次最多 30 张。关闭后若工具仍可见，请点「新对话」。
               </p>
             </div>
 

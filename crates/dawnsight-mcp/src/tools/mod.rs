@@ -3,6 +3,7 @@
 mod chapter;
 mod context;
 pub(crate) mod media;
+pub(crate) mod stills;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -48,7 +49,7 @@ pub fn handle_tool_call_with_context(
             transcript::write_subtitle_track(snapshot, args)
         }
     } else if name == contract::TOOL_CAPTURE_FRAMES {
-        media::capture_frame_tool(snapshot, args)
+        stills::capture_frame_tool(snapshot, args)
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         media::capture_video_clip_tool(snapshot, args)
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
@@ -171,16 +172,6 @@ pub(super) fn resolve_paths(anchor: &PromptAnchor) -> Result<(PathBuf, PathBuf),
     Ok((root, media_path))
 }
 
-pub(super) fn snapshot_cwd() -> Result<PathBuf, String> {
-    crate::snapshot::resolve_snapshot_path()
-        .and_then(|path| {
-            path.parent()
-                .and_then(|parent| parent.parent())
-                .map(Path::to_path_buf)
-        })
-        .ok_or_else(|| "无法定位会话目录".to_string())
-}
-
 pub(crate) fn text_result<T: Serialize>(payload: &T) -> Result<Value, String> {
     let text = serde_json::to_string_pretty(payload).map_err(|error| error.to_string())?;
     Ok(json!({
@@ -201,9 +192,9 @@ use chapter::chapter_evidence_result;
 #[cfg(test)]
 use context::{aggregate_entity_timeline, entity_timeline, playback_context, EpisodeScanInput};
 #[cfg(test)]
-use media::{
-    audio_marks, capture_frame_tool, parse_capture_mode, parse_scene_threshold, seek_playback,
-};
+use media::{audio_marks, parse_capture_mode, parse_scene_threshold, seek_playback};
+#[cfg(test)]
+use stills::capture_frame_tool;
 #[cfg(test)]
 use transcript::{
     episode_transcript_default_center, parse_required_season_episode, parse_time_center_ms,

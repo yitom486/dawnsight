@@ -1508,6 +1508,11 @@ fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
     let mp4 = json!({"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}});
     assert!(catalog(&mut chat, &mut log, mp4.clone()));
     assert!(!catalog(&mut chat, &mut log, json!({})));
+    assert!(has_image(&capture(
+        &mut chat,
+        &mut log,
+        json!({"beforeSec":2,"quality":"high"})
+    )));
     let clip = capture(&mut chat, &mut log, window.clone());
     assert_eq!(clip["content"][1]["resource"]["mimeType"], "video/mp4");
     assert_eq!(clip["content"][1]["resource"]["blob"], "Zml4dHVyZSBjbGlw");
@@ -1755,6 +1760,99 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         &mut log,
     )));
 
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn stills_support_explicit_batches_limits_and_legacy_clients() {
+    let fixture = fixture("adaptive-stills");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "adaptive_stills",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("snapshot");
+    snapshot.online = None;
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("chat snapshot");
+    let name = "dawnsight_capture_frames";
+    let mut chat = McpDriver::spawn(&fixture, &mut log);
+    let mut legacy = McpDriver::spawn(&fixture, &mut log);
+    legacy.modern = false;
+    for driver in [&mut chat, &mut legacy] {
+        let list = driver.initialize(&mut log);
+        let tool = list["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|t| t["name"] == name)
+            .expect("capture");
+        let props = &tool["inputSchema"]["properties"];
+        assert_eq!(props["maxFrames"]["maximum"], 30);
+        assert_eq!(props["fps"]["maximum"], 12.0);
+        assert_eq!(props["quality"]["default"], "standard");
+        let batch=driver.call(name,json!({"timestampsMs":[1250,25],"quality":"high","crop":{"x":0.5,"y":0,"width":0.5,"height":1}}),"batch",&mut log);
+        assert_eq!(batch["content"][2]["text"], "frame 0 @ 0.025s");
+        assert_eq!(batch["content"][4]["text"], "frame 1 @ 1.250s");
+        assert_eq!(batch["content"][1]["mimeType"], "image/jpeg");
+    }
+    let dense = chat.call(
+        name,
+        json!({"centerMs":2000,"radiusSec":1,"fps":12,"maxFrames":30}),
+        "dense",
+        &mut log,
+    );
+    assert_eq!(dense["content"].as_array().expect("content").len(), 51);
+    let capped = chat.call(
+        name,
+        json!({"centerMs":2000,"radiusSec":1,"fps":12}),
+        "cap",
+        &mut log,
+    );
+    assert_eq!(capped["content"].as_array().expect("content").len(), 31);
+    fs::write(fixture.capture_dir.join("frame.png"), b"\x89PNG\r\n\x1a\n").expect("png");
+    let png = chat.call(name, json!({"quality":"original"}), "original", &mut log);
+    assert_eq!(png["content"][1]["mimeType"], "image/png");
+    for args in [
+        json!({"timestampsMs":[]}),
+        json!({"timestampsMs":[2,2]}),
+        json!({"timestampsMs":[0,1],"maxFrames":1}),
+        json!({"timestampsMs":[2],"fps":1}),
+        json!({"quality":"original","format":"jpeg"}),
+        json!({"format":"svg"}),
+        json!({"crop":{"x":0.8,"y":0,"width":0.4,"height":1}}),
+        json!({"width":0}),
+        json!({"maxFrames":31}),
+        json!({"fps":13}),
+        json!({"mode":"bad"}),
+    ] {
+        let result = chat.call(name, args, "invalid", &mut log);
+        assert!(is_tool_error(&result));
+        assert!(!result.to_string().contains("Fixture.Show"));
+    }
+    fs::write(
+        fixture.capture_dir.join("frame.jpg"),
+        vec![1; 3 * 1024 * 1024 + 1],
+    )
+    .expect("oversize");
+    let over = chat.call(name, json!({"timestampsMs":[1,2]}), "budget", &mut log);
+    assert!(is_tool_error(&over));
+    assert!(over["content"][0]["text"]
+        .as_str()
+        .is_some_and(|s| s.contains("超出限制")));
+    let mut denied = McpDriver::spawn_with_profile(&fixture, &mut log, "subtitle-workshop");
+    assert!(!denied.initialize(&mut log)["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .any(|t| t["name"] == name));
+    assert!(is_tool_error(&denied.call(
+        name,
+        json!({"quality":"original"}),
+        "denied",
+        &mut log
+    )));
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }

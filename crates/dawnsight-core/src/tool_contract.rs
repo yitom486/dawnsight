@@ -27,6 +27,7 @@ pub const TOOL_WRITE_SUBTITLE_TRACK: &str = "dawnsight_write_subtitle_track";
 pub const VIDEO_CLIP_EXTENSION: &str = "io.github.yitom486/video-clip";
 /// Optional per-request MCP extension for native audio clip support.
 pub const AUDIO_CLIP_EXTENSION: &str = "io.github.yitom486/audio-clip";
+pub mod stills;
 pub const TOOL_CAPTURE_FRAMES: &str = "dawnsight_capture_frames";
 pub const TOOL_CAPTURE_VIDEO_CLIP: &str = "dawnsight_capture_video_clip";
 pub const TOOL_CAPTURE_AUDIO_CLIP: &str = "dawnsight_capture_audio_clip";

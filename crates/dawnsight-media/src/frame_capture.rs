@@ -1,10 +1,12 @@
-//! Extract compressed JPEG frames via project-local ffmpeg.
+//! Extract media using project-local ffmpeg. Chat stills use the stills module.
 //!
-//! Product rules (`.plan/L1-mcp-adaptive-tools.md`):
+//! Legacy chapter and note rules (`.plan/L1-mcp-adaptive-tools.md`):
 //! - Anchor = playback position when the user starts typing the prompt (10s idle resets)
 //! - Default: one frame at anchor; optional windows sample ~1 frame/sec (max 15)
 //! - Scale to 640px width, JPEG `-q:v 5` for moderate size
 //! - Write under `.dawnsight/tmp/capture-*`; deleted after MCP returns (next prompt also clears tmp)
+
+pub mod stills;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

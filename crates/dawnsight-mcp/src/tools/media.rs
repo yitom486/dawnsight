@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
-use crate::snapshot::{ephemeral_tmp_dir, resolve_snapshot_path, DawnsightMcpSnapshot};
+use crate::snapshot::{resolve_snapshot_path, DawnsightMcpSnapshot};
 use dawnsight_core::tool_contract::{
     resolve_clip_interval, AudioClipFormat, ClipIntervalError, VideoClipQuality,
     AUDIO_CLIP_DEFAULT_AFTER_SEC, AUDIO_CLIP_DEFAULT_BEFORE_SEC, AUDIO_CLIP_MAX_DURATION_SEC,
@@ -12,15 +12,12 @@ use dawnsight_core::tool_contract::{
     VIDEO_CLIP_DEFAULT_BEFORE_SEC,
 };
 use dawnsight_media::frame_capture::{
-    detect_scene_times, sample_times_for_window, select_keyframes, AudioClipEncoding,
-    AudioClipOptions, VideoClipOptions, VideoClipPreset, DEFAULT_FRAME_BUDGET,
-    DEFAULT_SCENE_THRESHOLD,
+    AudioClipEncoding, AudioClipOptions, VideoClipOptions, VideoClipPreset, DEFAULT_SCENE_THRESHOLD,
 };
 use dawnsight_notes::proposal::{build_proposal, save_latest_proposal};
 
-use super::chapter::capture_frames_with_test_seam;
 use super::transcript::{parse_time_center_ms, parse_window_args};
-use super::{require_anchor, snapshot_cwd, snapshot_duration_ms, text_result, vision_capable};
+use super::{require_anchor, snapshot_duration_ms, text_result, vision_capable};
 
 pub(super) fn propose_video_annotation(
     snapshot: &DawnsightMcpSnapshot,
@@ -372,69 +369,6 @@ pub(super) fn capture_audio_clip_tool(
                 "mimeType": format.mime_type(),
             }
         ]
-    }))
-}
-
-pub(super) fn capture_frame_tool(
-    snapshot: &DawnsightMcpSnapshot,
-    args: &Value,
-) -> Result<Value, String> {
-    if !vision_capable(snapshot) {
-        return Err("当前模型不支持识图截图".to_string());
-    }
-    let anchor = require_anchor(snapshot)?;
-    let (before_sec, after_sec) = parse_capture_window_args(args);
-    let media_path = PathBuf::from(&anchor.media_path);
-    if !media_path.is_file() {
-        return Err("无法获取当前画面".to_string());
-    }
-    let duration_ms = snapshot_duration_ms(snapshot);
-    let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
-    let coverage = sample_times_for_window(center_ms, duration_ms, before_sec, after_sec);
-    // Scene mode merges detected cuts into the grid, still capped by budget.
-    // Detection failure degrades to uniform coverage, never to an error.
-    // `sample_times` are seconds; the tool labels below print them as-is.
-    let sample_times = if parse_capture_mode(args) {
-        let window_start = coverage.first().copied().unwrap_or(0.0);
-        let window_end = coverage.last().copied().unwrap_or(f64::MAX);
-        let scenes: Vec<f64> = detect_scene_times(&media_path, parse_scene_threshold(args))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|time| *time >= window_start && *time <= window_end)
-            .collect();
-        select_keyframes(&coverage, &scenes, DEFAULT_FRAME_BUDGET.max_frames)
-    } else {
-        coverage
-    };
-    let cwd = snapshot_cwd()?;
-    let output_dir = ephemeral_tmp_dir(&cwd).join(format!("capture-{}", anchor.sent_at_ms));
-    let frames = capture_frames_with_test_seam(&media_path, &sample_times, &output_dir)
-        .map_err(|_| "无法获取当前画面".to_string())?;
-
-    let mut content = Vec::new();
-    content.push(json!({
-        "type": "text",
-        "text": format!(
-            "anchorMs: {}, centerMs: {}",
-            anchor.position_ms, center_ms
-        ),
-    }));
-    for (index, frame) in frames.iter().enumerate() {
-        let bytes = fs::read(frame).map_err(|_| "无法获取当前画面".to_string())?;
-        content.push(json!({
-            "type": "image",
-            "data": STANDARD.encode(bytes),
-            "mimeType": "image/jpeg",
-        }));
-        content.push(json!({
-            "type": "text",
-            "text": format!("frame {index} @ {:.1}s", sample_times.get(index).copied().unwrap_or(0.0)),
-        }));
-    }
-    let _ = fs::remove_dir_all(&output_dir);
-    Ok(json!({
-        "content": content,
-        "isError": false
     }))
 }
 

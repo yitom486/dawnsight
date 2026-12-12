@@ -424,7 +424,7 @@ fn tools_list_result(
                 tool["description"] = json!(concat!(
                     "For motion or audio, use beforeSec (1–7) for a video/mp4 clip ending at the playback anchor. ",
                     "Optional centerMs or atSec with beforeSec/afterSec (max 7 each) must end at or before the anchor. ",
-                    "Add startMs to clip timestamps. Single frames and fallback use JPEG."
+                    "Add startMs to clip timestamps. Set mode=uniform or any still option for images. Default 768px JPEG, 1 fps, 15 frames, 6 MiB total."
                 ));
             }
             Some(tool)
@@ -723,18 +723,8 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
     } else if name == contract::TOOL_CAPTURE_FRAMES {
         json!({
             "name": contract::TOOL_CAPTURE_FRAMES,
-            "description": "Capture temporary JPEG frames (~1 per second) around a time point on the anchor media file. Defaults to the frozen prompt anchor; optional centerMs or atSec overrides the center. Default is a single frame at center. Use radiusSec or beforeSec/afterSec (each capped at 7s, max 15 frames). Files are discarded after the tool returns.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "centerMs": { "type": "integer", "minimum": 0 },
-                    "atSec": { "type": "integer", "minimum": 0 },
-                    "beforeSec": { "type": "integer", "minimum": 0, "maximum": 7 },
-                    "afterSec": { "type": "integer", "minimum": 0, "maximum": 7 },
-                    "radiusSec": { "type": "integer", "minimum": 0, "maximum": 7 }
-                },
-                "additionalProperties": false
-            }
+            "description": "Capture one still at the playback anchor or centerMs/atSec. For a window use radiusSec or beforeSec/afterSec (7s per side), or pass timestampsMs for separate positions. Default 768px JPEG, 1 fps, max 15 frames. Use crop for small details. Combined image limit 6 MiB.",
+            "inputSchema": super::tools::stills::schema()
         })
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         json!({
@@ -828,6 +818,7 @@ fn handle_tool_call_request(
         .cloned()
         .unwrap_or_else(|| json!({}));
     if name == dawnsight_core::tool_contract::TOOL_CAPTURE_FRAMES
+        && super::tools::stills::legacy_window(&args)
         && video_negotiated(profile, snapshot, chapter_task.is_some(), params)
     {
         if let Some(clip) = super::tools::media::video_clip(snapshot, &args) {

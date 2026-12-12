@@ -38,7 +38,7 @@
     6. `dawnsight_get_audio_marks`：获取当前视频的音频能量与静音区间。
     7. `dawnsight_get_subtitle_cues`：结构化获取字幕行（支持按区间范围过滤）。
     8. `dawnsight_write_subtitle_track`：允许 Agent 写入或导出校对后的字幕轨。
-    9. `dawnsight_capture_frames`：按时间戳请求截取一帧或多帧视频画面。
+    9. `dawnsight_capture_frames`：按时间戳、时间窗口或场景切换采集画面，支持局部裁剪与多档画质。
     10. `dawnsight_propose_video_annotation`：向用户提出视频笔记标注建议。
   - 双重拦截与最小权限策略（`policy`）：确保 `tools/call` 无法绕过 `tools/list` 声明的范围；支持按任务场景（如仅字幕工作台、仅剧集元信息查询）分发不同的工具策略。
 - **硬约束**：
@@ -148,3 +148,20 @@ sequenceDiagram
 - **`dawnsight_capture_video_clip`**：按时间区间截取本地 H.264/AAC MP4 片段，支持 `quality` 档位（`low` 360p@6fps 最长 20s、`standard` 默认 480p@12fps 最长 15s、`high` 720p@15fps 最长 10s；超体积预算自动降档一次）与可选 `audioTrackIndex`（默认 0），返回内嵌 `video/mp4` MCP 资源。
 
 在支持 Code Mode 的 Agent 中，跨集检索与信号初筛（`library_context`、`episode_index`、`entity_timeline`、`episode_transcript`、`collect_chapter_evidence`、`audio_marks`）作为 Code Mode 编排域使用，可在 Agent 设置的「Code Mode 工具编排」中切换自动或关闭。
+
+## 按需截图
+
+`dawnsight_capture_frames` 只在允许识图的会话中提供。默认截取锚点的一张 JPEG，宽度上限 768 像素。先裁剪再等比缩小，不放大低分辨率画面。参数由 Agent 按本轮任务选择。
+
+| 需求 | 调用参数 |
+| --- | --- |
+| 查看原片小字 | `{"quality":"original","crop":{"x":0.5,"y":0.5,"width":0.5,"height":0.5}}` |
+| 比较不连续的三个位置 | `{"timestampsMs":[1234,2510,8000],"quality":"high","format":"webp"}` |
+| 观察过去两秒的连续动作 | `{"beforeSec":2,"fps":12,"maxFrames":25}` |
+| 优先选取切镜画面 | `{"radiusSec":3,"mode":"scene","sceneThreshold":0.4}` |
+
+- `quality` 的 low、standard、high、ultra 分别限制宽度为 480、768、1280、1920 像素。可用 `width`（64 至 3840）覆盖，`format` 支持 jpeg、png、webp。original 保留裁剪后的原始尺寸，固定 PNG，不能指定宽度或有损格式。
+- `crop` 从左上角起算，四个数值都是相对原画面的比例，矩形不得越界。
+- `centerMs` 优先于 `atSec`。窗口每侧最多 7 秒，`fps` 范围 0.2 至 12，默认 1。窗口保留中心点，按帧数预算优先选场景切换，再补均匀采样。场景检测失败时使用均匀采样。
+- `timestampsMs` 使用互不重复的非负整数，按时间升序返回。不能与中心、窗口、采样率或场景参数混用。标签表示请求的采样时间，实际画面取决于源视频帧时间。
+- `maxFrames` 默认 15，最大 30。显式时间点超出帧数上限或单次图片合计超过 6 MiB（Base64 前）时返回错误，请减少张数或裁剪后重试。显式图片选项始终返回截图，旧式仅带时间窗口的请求保留视频协商行为。
