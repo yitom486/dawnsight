@@ -249,6 +249,33 @@ fn map_clip_interval_error(error: ClipIntervalError, max_duration_sec: u32) -> S
     }
 }
 
+/// How `dawnsight_capture_audio_clip` delivers encoded audio bytes.
+///
+/// Standard MCP 2025-03-26+ clients (`codex-mcp-client`, `gemini-cli`, etc.)
+/// consume `type: "audio"` directly. Clients that drop `type: "audio"` but
+/// offload binary `type: "resource"` blocks to local files readable by the
+/// model (e.g. `antigravity-client`) receive an embedded audio resource instead
+/// with zero payload duplication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AudioDeliveryMode {
+    #[default]
+    InlineAudio,
+    EmbeddedResource,
+}
+
+impl AudioDeliveryMode {
+    pub(crate) fn for_client_name(client_name: Option<&str>) -> Self {
+        let Some(name) = client_name.map(str::trim) else {
+            return Self::InlineAudio;
+        };
+        if name.to_ascii_lowercase().starts_with("antigravity") {
+            Self::EmbeddedResource
+        } else {
+            Self::InlineAudio
+        }
+    }
+}
+
 pub(super) fn capture_video_clip_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
@@ -306,7 +333,7 @@ pub(super) fn capture_video_clip_tool(
             {
                 "type": "resource",
                 "resource": {
-                    "uri": format!("dawnsight://clip/{}/{start_ms}-{end_ms}", anchor.sent_at_ms),
+                    "uri": format!("dawnsight://clip/{}/{start_ms}-{end_ms}.mp4", anchor.sent_at_ms),
                     "mimeType": "video/mp4",
                     "blob": STANDARD.encode(bytes),
                 }
@@ -315,9 +342,10 @@ pub(super) fn capture_video_clip_tool(
     }))
 }
 
-pub(super) fn capture_audio_clip_tool(
+pub(crate) fn capture_audio_clip_tool_with_delivery(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+    delivery: AudioDeliveryMode,
 ) -> Result<Value, String> {
     if snapshot.online.is_some() {
         return Err("在线视频暂不支持截取本地音频片段，请改用字幕".to_string());
@@ -352,6 +380,26 @@ pub(super) fn capture_audio_clip_tool(
 
     let bytes = audio_clip_bytes(media, start_ms, end_ms, format, audio_track_index)?;
     let byte_len = bytes.len();
+    let encoded = STANDARD.encode(bytes);
+    let media_block = match delivery {
+        AudioDeliveryMode::InlineAudio => json!({
+            "type": "audio",
+            "data": encoded,
+            "mimeType": format.mime_type(),
+        }),
+        AudioDeliveryMode::EmbeddedResource => json!({
+            "type": "resource",
+            "resource": {
+                "uri": format!(
+                    "dawnsight://audio/{}/{start_ms}-{end_ms}.{}",
+                    anchor.sent_at_ms,
+                    format.as_str(),
+                ),
+                "mimeType": format.mime_type(),
+                "blob": encoded,
+            }
+        }),
+    };
     Ok(json!({
         "isError": false,
         "content": [
@@ -363,11 +411,7 @@ pub(super) fn capture_audio_clip_tool(
                     format.as_str(),
                 )
             },
-            {
-                "type": "audio",
-                "data": STANDARD.encode(bytes),
-                "mimeType": format.mime_type(),
-            }
+            media_block
         ]
     }))
 }

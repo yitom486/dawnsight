@@ -19,11 +19,28 @@ use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_subtitle::model::Transcript;
 use dawnsight_subtitle::SubtitleService;
 
+#[cfg(test)]
 pub fn handle_tool_call_with_context(
     snapshot: &DawnsightMcpSnapshot,
     chapter_task: Option<&ChapterTaskContext>,
     name: &str,
     args: &Value,
+) -> Result<Value, String> {
+    handle_tool_call_with_delivery(
+        snapshot,
+        chapter_task,
+        name,
+        args,
+        media::AudioDeliveryMode::InlineAudio,
+    )
+}
+
+pub(crate) fn handle_tool_call_with_delivery(
+    snapshot: &DawnsightMcpSnapshot,
+    chapter_task: Option<&ChapterTaskContext>,
+    name: &str,
+    args: &Value,
+    audio_delivery: media::AudioDeliveryMode,
 ) -> Result<Value, String> {
     use dawnsight_core::tool_contract as contract;
     let result = if name == contract::TOOL_PLAYBACK_CONTEXT {
@@ -53,7 +70,7 @@ pub fn handle_tool_call_with_context(
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         media::capture_video_clip_tool(snapshot, args)
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
-        media::capture_audio_clip_tool(snapshot, args)
+        media::capture_audio_clip_tool_with_delivery(snapshot, args, audio_delivery)
     } else if name == contract::TOOL_AUDIO_MARKS {
         media::audio_marks(snapshot, args)
     } else if name == contract::TOOL_ENTITY_TIMELINE {

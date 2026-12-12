@@ -1650,6 +1650,9 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     assert!(!is_tool_error(&video), "video clip failed: {video}");
     assert_eq!(video["content"][1]["type"], "resource");
     assert_eq!(video["content"][1]["resource"]["mimeType"], "video/mp4");
+    assert!(video["content"][1]["resource"]["uri"]
+        .as_str()
+        .is_some_and(|uri| uri.ends_with(".mp4")));
     assert_eq!(
         video["content"][1]["resource"]["blob"],
         "Zml4dHVyZS1tcDQtZGF0YQ=="
@@ -1759,6 +1762,113 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         "denied",
         &mut log,
     )));
+
+    // 5. Standard MCP initialize negotiates 2025-03-26+ versions and adapts
+    //    audio delivery cleanly for Antigravity (offloaded resource) vs Codex (inline audio).
+    let mut codex_client = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    codex_client.modern = false;
+    let codex_init = codex_client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "codex-mcp-client", "version": "0.177.1" }
+        }),
+        "codex_init",
+        None,
+        &mut log,
+    );
+    assert_eq!(codex_init["result"]["protocolVersion"], "2025-06-18");
+    codex_client.notify(
+        "notifications/initialized",
+        json!({}),
+        "initialized",
+        &mut log,
+    );
+    let codex_audio = codex_client.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "startMs": 1_000, "endMs": 3_000 }),
+        "codex_audio",
+        &mut log,
+    );
+    assert!(
+        !is_tool_error(&codex_audio),
+        "codex audio failed: {codex_audio}"
+    );
+    assert_eq!(codex_audio["content"][1]["type"], "audio");
+    assert_eq!(codex_audio["content"][1]["mimeType"], "audio/mpeg");
+
+    let mut agy_client = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    agy_client.modern = false;
+    let agy_init = agy_client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "antigravity-client", "version": "v1.0.0" }
+        }),
+        "agy_init",
+        None,
+        &mut log,
+    );
+    assert_eq!(agy_init["result"]["protocolVersion"], "2025-11-25");
+    agy_client.notify(
+        "notifications/initialized",
+        json!({}),
+        "initialized",
+        &mut log,
+    );
+    let agy_audio = agy_client.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "startMs": 1_000, "endMs": 3_000 }),
+        "agy_audio",
+        &mut log,
+    );
+    assert!(!is_tool_error(&agy_audio), "agy audio failed: {agy_audio}");
+    assert_eq!(agy_audio["content"][1]["type"], "resource");
+    assert_eq!(
+        agy_audio["content"][1]["resource"]["mimeType"],
+        "audio/mpeg"
+    );
+    assert!(agy_audio["content"][1]["resource"]["uri"]
+        .as_str()
+        .is_some_and(|uri| uri.ends_with(".mp3")));
+    assert_eq!(
+        agy_audio["content"][1]["resource"]["blob"],
+        "Zml4dHVyZS1tcDMtZGF0YQ=="
+    );
+
+    // 6. Modern MCP 2026-07-28 server/discover returns ttlMs + cacheScope
+    //    (required by strict rmcp clients like Codex) and honors clientInfo
+    //    from _meta for audio delivery adaptation.
+    let mut modern_agy = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    let discover = modern_agy.request(
+        "server/discover",
+        json!({
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { "name": "antigravity-client", "version": "v1.0.0" }
+            }
+        }),
+        "modern_discover",
+        None,
+        &mut log,
+    );
+    assert_eq!(discover["result"]["ttlMs"], 0);
+    assert_eq!(discover["result"]["cacheScope"], "private");
+    let modern_agy_audio = modern_agy.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "startMs": 1_000, "endMs": 3_000 }),
+        "modern_agy_audio",
+        &mut log,
+    );
+    assert!(!is_tool_error(&modern_agy_audio));
+    assert_eq!(modern_agy_audio["content"][1]["type"], "resource");
+    assert_eq!(
+        modern_agy_audio["content"][1]["resource"]["mimeType"],
+        "audio/mpeg"
+    );
 
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");

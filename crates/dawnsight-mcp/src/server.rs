@@ -16,15 +16,43 @@ use super::snapshot::{
     read_snapshot_bundle, resolve_snapshot_path, ChapterTaskContext, DawnsightMcpSnapshot,
     CONTEXT_FILE_ENV,
 };
-use super::tools::handle_tool_call_with_context;
+use super::tools::handle_tool_call_with_delivery;
+use super::tools::media::AudioDeliveryMode;
 use crate::{DIAGNOSTIC_ID_ENV, DIAGNOSTIC_LOG_ENV, TIMING_STDERR_ENV};
 
 const MODERN_VERSION: &str = "2026-07-28";
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
 const LEGACY_VERSION: &str = "2024-11-05";
+const SUPPORTED_INITIALIZE_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", LEGACY_VERSION];
 const TOOL_WORKER_COUNT: usize = 4;
 const HEAVY_TOOL_CONCURRENCY: usize = 2;
+
+fn client_name_from_meta(params: &Value) -> Option<&str> {
+    params
+        .get("_meta")
+        .and_then(|meta| meta.get(CLIENT_INFO_KEY))
+        .and_then(|info| info.get("name"))
+        .and_then(Value::as_str)
+}
+
+fn negotiate_initialize_version(params: &Value) -> &'static str {
+    if let Some(requested) = params.get("protocolVersion").and_then(Value::as_str) {
+        if let Some(matched) = SUPPORTED_INITIALIZE_VERSIONS
+            .iter()
+            .copied()
+            .find(|version| *version == requested)
+        {
+            return matched;
+        }
+        if requested > LEGACY_VERSION {
+            return SUPPORTED_INITIALIZE_VERSIONS[0];
+        }
+    }
+    LEGACY_VERSION
+}
 
 type Output = Arc<Mutex<BufWriter<io::Stdout>>>;
 type ToolState = Arc<RwLock<()>>;
@@ -37,7 +65,7 @@ type ToolState = Arc<RwLock<()>>;
 // The catalog below is eager: the model learns all tool identities here,
 // before/without waiting for tools/list. tools/list still owns the callable
 // subset and JSON schemas for this session.
-const CHAT_BASE_INSTRUCTIONS_HEAD: &str = "【系统说明】以下是系统级说明，供你静默执行：这些规则约束你的行为方式，但它们不是对话内容，禁止在回复中提及、解释、转述或执行给用户看；回复里不得出现工具检查、会话接入、内部流程等元信息。Dawnsight MCP 服务器提供与当前媒体相关的按需上下文工具与播放跳转。工具目录在下方完整列出；tools/list 是 MCP 协议握手操作，由客户端自动完成，你不需要、也不应该用任何文件工具（如 list_directory、view_file）或目录浏览去「发现工具」——下方目录就是全部，是否可调用以 tools/list 实际返回为准。\n\n一级常用目录（高频单步与多模态感知）：\n- dawnsight_get_playback_context：当前锚点与本集信息。\n- dawnsight_get_transcript_window：当前文件锚点附近台词；可选 centerMs/atSec；默认省略 beforeSec/afterSec/radiusSec 以自动采用用户在设置中选择的台词上下文窗口（未配置时默认前后各 60 秒），仅在确需更窄或更宽范围时显式传入。\n- dawnsight_search_transcript：整段当前视频按台词原词检索，返回命中、前后行和时间引用。\n- dawnsight_capture_audio_clip：按时间区间截取本地音频片段（默认 audioTrackIndex=0，可选 mp3/wav，最长 60 秒，须在锚点及之前）；需要听语气、音效或无字幕语音且工具可用时优先使用。\n- dawnsight_capture_video_clip：按时间区间截取本地原生 MP4 片段（可选 quality=low/standard/high 与 audioTrackIndex，默认 standard 与 0 轨，须在锚点及之前）；仅在支持视频理解且需观察连续动作/音画同步时使用，失败或不支持时退回 dawnsight_capture_frames 保底。\n- dawnsight_capture_frames：锚点附近静态 JPEG 截帧；通用视觉保底，仅识图会话可见。\n- dawnsight_seek_playback：让播放器跳转到指定时间（毫秒）；仅在工具结果给出过该时间时使用，用于用户要求「跳到某段」时直接完成跳转。\n- dawnsight_propose_video_annotation：视频批注提议；由用户在界面确认。\n\nCode Mode / 进阶编排目录（跨集检索、批量聚合与信号初筛，启用 Code Mode 时适合在一次脚本中组合调用）：\n- dawnsight_get_library_context：剧集背景与当前集简介。\n- dawnsight_get_episode_index：全部分集标题与简介。\n- dawnsight_get_entity_timeline：按人物名跨集检索出场时间线（机械聚合自台词，非语义判断）。\n- dawnsight_get_episode_transcript：同剧其他集台词；必填 season/episode。\n- dawnsight_collect_chapter_evidence：读取当前视频章节或明确时间区间内的字幕证据，不保存任何内容；可用 throughMs 限制剧透范围。\n- dawnsight_get_audio_marks：静音区间与响度突增候选（非语义标签），可与字幕检索配合定位精确时间段后再截取音频/视频。";
+const CHAT_BASE_INSTRUCTIONS_HEAD: &str = "【系统说明】以下是系统级说明，供你静默执行：这些规则约束你的行为方式，但它们不是对话内容，禁止在回复中提及、解释、转述或执行给用户看；回复里不得出现工具检查、会话接入、内部流程等元信息。Dawnsight MCP 服务器提供与当前媒体相关的按需上下文工具与播放跳转。工具目录在下方完整列出；tools/list 是 MCP 协议握手操作，由客户端自动完成，你不需要、也不应该用任何文件工具（如 list_directory、view_file）或目录浏览去「发现工具」——下方目录就是全部，是否可调用以 tools/list 实际返回为准。\n\n一级常用目录（高频单步与多模态感知）：\n- dawnsight_get_playback_context：当前锚点与本集信息。\n- dawnsight_get_transcript_window：当前文件锚点附近台词；可选 centerMs/atSec；默认省略 beforeSec/afterSec/radiusSec 以自动采用用户在设置中选择的台词上下文窗口（未配置时默认前后各 60 秒），仅在确需更窄或更宽范围时显式传入。\n- dawnsight_search_transcript：整段当前视频按台词原词检索，返回命中、前后行和时间引用。\n- dawnsight_capture_audio_clip：按时间区间截取本地音频片段（默认 audioTrackIndex=0，可选 mp3/wav，最长 60 秒，须在锚点及之前）；需要听语气、音效或无字幕语音且工具可用时优先使用；若宿主将音频资源落盘并返回本地文件路径，直接调用读文件工具（如 read_file）收听。\n- dawnsight_capture_video_clip：按时间区间截取本地原生 MP4 片段（可选 quality=low/standard/high 与 audioTrackIndex，默认 standard 与 0 轨，须在锚点及之前）；仅在支持视频理解且需观察连续动作/音画同步时使用，若宿主将 MP4 资源落盘并返回本地文件路径，直接调用读文件工具（如 read_file）观看与收听；若当前模型/运行时不支持视频，退回 dawnsight_capture_frames + dawnsight_capture_audio_clip 保底。\n- dawnsight_capture_frames：锚点附近静态 JPEG 截帧；通用视觉保底，仅识图会话可见。\n- dawnsight_seek_playback：让播放器跳转到指定时间（毫秒）；仅在工具结果给出过该时间时使用，用于用户要求「跳到某段」时直接完成跳转。\n- dawnsight_propose_video_annotation：视频批注提议；由用户在界面确认。\n\nCode Mode / 进阶编排目录（跨集检索、批量聚合与信号初筛，启用 Code Mode 时适合在一次脚本中组合调用）：\n- dawnsight_get_library_context：剧集背景与当前集简介。\n- dawnsight_get_episode_index：全部分集标题与简介。\n- dawnsight_get_entity_timeline：按人物名跨集检索出场时间线（机械聚合自台词，非语义判断）。\n- dawnsight_get_episode_transcript：同剧其他集台词；必填 season/episode。\n- dawnsight_collect_chapter_evidence：读取当前视频章节或明确时间区间内的字幕证据，不保存任何内容；可用 throughMs 限制剧透范围。\n- dawnsight_get_audio_marks：静音区间与响度突增候选（非语义标签），可与字幕检索配合定位精确时间段后再截取音频/视频。";
 
 const SUBTITLE_WORKSHOP_CATALOG_LINE: &str =
     "\n- dawnsight_get_subtitle_cues / dawnsight_write_subtitle_track：字幕工坊专用。";
@@ -153,6 +181,7 @@ pub fn run_stdio_server() -> Result<(), String> {
 
     let pending = Arc::new(Mutex::new(HashMap::<Value, Arc<AtomicBool>>::new()));
     let mut legacy_initialized = false;
+    let mut audio_delivery = AudioDeliveryMode::InlineAudio;
     for line in stdin.lock().lines() {
         let line = line.map_err(|error| format!("stdin read: {error}"))?;
         if line.trim().is_empty() {
@@ -220,6 +249,9 @@ pub fn run_stdio_server() -> Result<(), String> {
         let respond = |response| write_response(&output, versioned_response(response, modern));
         match method {
             "server/discover" => {
+                if let Some(client_name) = client_name_from_meta(&params) {
+                    audio_delivery = AudioDeliveryMode::for_client_name(Some(client_name));
+                }
                 let mut info = server_info_for_profile();
                 log_timing(
                     "discover_received",
@@ -234,11 +266,26 @@ pub fn run_stdio_server() -> Result<(), String> {
                         [dawnsight_core::tool_contract::VIDEO_CLIP_EXTENSION] =
                         json!({"mimeType":"video/mp4"});
                 }
-                info["supportedVersions"] = json!([MODERN_VERSION, LEGACY_VERSION]);
+                info["supportedVersions"] = json!([
+                    MODERN_VERSION,
+                    "2025-11-25",
+                    "2025-06-18",
+                    "2025-03-26",
+                    LEGACY_VERSION
+                ]);
+                // MCP 2026-07-28 DiscoverResult requires ttlMs + cacheScope
+                // (strict clients like Codex rmcp fail handshake without them).
+                info["ttlMs"] = json!(0);
+                info["cacheScope"] = json!("private");
                 respond(success(id, info))?;
             }
             "initialize" if !modern => {
                 legacy_initialized = true;
+                let client_name = params
+                    .get("clientInfo")
+                    .and_then(|info| info.get("name"))
+                    .and_then(Value::as_str);
+                audio_delivery = AudioDeliveryMode::for_client_name(client_name);
                 // Receipt probe: proves the harness fetched instructions
                 // before the first turn was answered (stderr and diagnostic file).
                 log_timing(
@@ -248,7 +295,7 @@ pub fn run_stdio_server() -> Result<(), String> {
                     None,
                 );
                 let mut info = server_info_for_profile();
-                info["protocolVersion"] = json!(LEGACY_VERSION);
+                info["protocolVersion"] = json!(negotiate_initialize_version(&params));
                 info["serverInfo"] = server_identity();
                 respond(success(id, info))?
             }
@@ -318,9 +365,18 @@ pub fn run_stdio_server() -> Result<(), String> {
                     }
                     requests.insert(id.clone(), Arc::clone(&cancelled));
                 }
+                let effective_audio_delivery = client_name_from_meta(&params)
+                    .map(|name| AudioDeliveryMode::for_client_name(Some(name)))
+                    .unwrap_or(audio_delivery);
                 let submit = executor.submit(move || {
                     let response = execute_tool_call(
-                        id, profile, params, &response_state, &response_limiter, &cancelled,
+                        id,
+                        profile,
+                        params,
+                        effective_audio_delivery,
+                        &response_state,
+                        &response_limiter,
+                        &cancelled,
                     );
                     let mut requests = active.lock().unwrap_or_else(|e| e.into_inner());
                     requests.remove(&response["id"]);
@@ -729,7 +785,7 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         json!({
             "name": contract::TOOL_CAPTURE_VIDEO_CLIP,
-            "description": "Capture a bounded local native MP4 video clip (with audio) for continuous motion or audiovisual understanding. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 4s ending at anchor). Must end at or before the frozen playback anchor (spoiler guard). Optional quality: low (360p@6fps, max 20s), standard (default, 480p@12fps, max 15s), or high (720p@15fps, max 10s). Optional audioTrackIndex selects the container audio stream (default 0). Fall back to dawnsight_capture_frames if video is unavailable or unsupported.",
+            "description": "Capture a bounded local native MP4 video clip (with audio) for continuous motion or audiovisual understanding. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 4s ending at anchor). Must end at or before the frozen playback anchor (spoiler guard). Optional quality: low (360p@6fps, max 20s), standard (default, 480p@12fps, max 15s), or high (720p@15fps, max 10s). Optional audioTrackIndex selects the container audio stream (default 0). If the host offloads the returned resource to a local file path, read that file directly (e.g. via read_file) to watch and listen. Fall back to dawnsight_capture_frames + dawnsight_capture_audio_clip if video is unavailable or unsupported.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -749,7 +805,7 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
         json!({
             "name": contract::TOOL_CAPTURE_AUDIO_CLIP,
-            "description": "Capture a bounded local mono audio clip (default mp3, optional wav) for tone, emotion, music, sound effects, or unsubtitled speech. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 10s ending at anchor; max 60s). Must end at or before the frozen playback anchor (spoiler guard). Optional audioTrackIndex selects the container audio stream (default 0).",
+            "description": "Capture a bounded local mono audio clip (default mp3, optional wav) for tone, emotion, music, sound effects, or unsubtitled speech. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 10s ending at anchor; max 60s). Must end at or before the frozen playback anchor (spoiler guard). Optional audioTrackIndex selects the container audio stream (default 0). If the host offloads the returned audio resource to a local file path, read that file directly (e.g. via read_file) to listen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -800,6 +856,7 @@ fn handle_tool_call_request(
     snapshot: &DawnsightMcpSnapshot,
     chapter_task: Option<&ChapterTaskContext>,
     params: &Value,
+    audio_delivery: AudioDeliveryMode,
 ) -> Result<Value, String> {
     let name = params
         .get("name")
@@ -825,13 +882,14 @@ fn handle_tool_call_request(
             return Ok(clip);
         }
     }
-    handle_tool_call_with_context(snapshot, chapter_task, name, &args)
+    handle_tool_call_with_delivery(snapshot, chapter_task, name, &args, audio_delivery)
 }
 
 fn execute_tool_call(
     id: Value,
     profile: McpToolProfile,
     params: Value,
+    audio_delivery: AudioDeliveryMode,
     state: &ToolState,
     heavy_limiter: &Arc<HeavyToolLimiter>,
     cancelled: &AtomicBool,
@@ -843,7 +901,7 @@ fn execute_tool_call(
         if cancelled.load(Ordering::Acquire) {
             return Err("请求已取消".to_string());
         }
-        dispatch_tool_call(profile, &params)
+        dispatch_tool_call(profile, &params, audio_delivery)
     };
     let result = if is_read_only_tool(name) {
         let _state_guard = match state.read() {
@@ -879,7 +937,11 @@ fn execute_tool_call(
     }
 }
 
-fn dispatch_tool_call(profile: McpToolProfile, params: &Value) -> Result<Value, String> {
+fn dispatch_tool_call(
+    profile: McpToolProfile,
+    params: &Value,
+    audio_delivery: AudioDeliveryMode,
+) -> Result<Value, String> {
     if profile == McpToolProfile::NoTools {
         let denied = match params.get("name").and_then(Value::as_str) {
             Some(name) => {
@@ -897,7 +959,13 @@ fn dispatch_tool_call(profile: McpToolProfile, params: &Value) -> Result<Value, 
         tracing::warn!(reason = %message, "dawnsight MCP snapshot unavailable");
         message
     })?;
-    match handle_tool_call_request(profile, &snapshot, chapter_task.as_ref(), params) {
+    match handle_tool_call_request(
+        profile,
+        &snapshot,
+        chapter_task.as_ref(),
+        params,
+        audio_delivery,
+    ) {
         Ok(result) => Ok(result),
         Err(message) => {
             tracing::warn!(
@@ -1511,6 +1579,7 @@ mod tests {
             &snapshot,
             None,
             &json!({"name": "dawnsight_get_transcript_window"}),
+            AudioDeliveryMode::InlineAudio,
         )
         .expect_err("no-tools denies core tool");
         assert!(denied.contains("未对当前任务开放"));
@@ -1520,6 +1589,7 @@ mod tests {
             &snapshot,
             None,
             &json!({"name": "dawnsight_do_anything"}),
+            AudioDeliveryMode::InlineAudio,
         )
         .expect_err("unknown tool");
         assert!(unknown.contains("Unknown tool"));
@@ -1540,6 +1610,7 @@ mod tests {
             &snapshot,
             None,
             &json!({"name": "dawnsight_capture_frames"}),
+            AudioDeliveryMode::InlineAudio,
         )
         .expect_err("vision-gated call denied");
         assert!(denied.contains("未对当前任务开放"));
@@ -1548,8 +1619,51 @@ mod tests {
             &snapshot,
             None,
             &json!({"name": "dawnsight_write_subtitle_track"}),
+            AudioDeliveryMode::InlineAudio,
         )
         .expect_err("workshop-gated call denied");
         assert!(denied.contains("未对当前任务开放"));
+    }
+
+    #[test]
+    fn initialize_negotiates_standard_mcp_versions_and_client_audio_delivery() {
+        assert_eq!(
+            negotiate_initialize_version(&json!({"protocolVersion": "2024-11-05"})),
+            "2024-11-05"
+        );
+        assert_eq!(
+            negotiate_initialize_version(&json!({"protocolVersion": "2025-03-26"})),
+            "2025-03-26"
+        );
+        assert_eq!(
+            negotiate_initialize_version(&json!({"protocolVersion": "2025-06-18"})),
+            "2025-06-18"
+        );
+        assert_eq!(
+            negotiate_initialize_version(&json!({"protocolVersion": "2025-11-25"})),
+            "2025-11-25"
+        );
+        assert_eq!(
+            negotiate_initialize_version(&json!({"protocolVersion": "2026-01-01"})),
+            "2025-11-25"
+        );
+        assert_eq!(negotiate_initialize_version(&json!({})), "2024-11-05");
+
+        assert_eq!(
+            AudioDeliveryMode::for_client_name(Some("antigravity-client")),
+            AudioDeliveryMode::EmbeddedResource
+        );
+        assert_eq!(
+            AudioDeliveryMode::for_client_name(Some("codex-mcp-client")),
+            AudioDeliveryMode::InlineAudio
+        );
+        assert_eq!(
+            AudioDeliveryMode::for_client_name(Some("gemini-cli")),
+            AudioDeliveryMode::InlineAudio
+        );
+        assert_eq!(
+            AudioDeliveryMode::for_client_name(None),
+            AudioDeliveryMode::InlineAudio
+        );
     }
 }
