@@ -22,13 +22,14 @@ mod wikitext;
 
 pub use credentials::{CredentialKind, CredentialSaveInput, CredentialStatus};
 pub use database::{
-    AcpSessionHintRecord, AgentAttemptRecord, AgentTaskKeyMigration, AgentTaskRecord,
-    ChapterAssetRecord, ChapterRecord, ChapterRevisionRecord, ChatSnapshotRecord, Database,
-    DatabaseError, DatabaseErrorCode, DatabaseResult, EpisodeMigrationReport,
-    EpisodeMigrationStatus, EpisodeRecord, LegacyEpisodeMigration, NewAgentAttempt, NewAgentTask,
-    NewChapter, NewChapterAsset, NewChapterRevision, NewEpisode, NewQuestionCandidate, NewSeries,
-    NewWatchFeedItem, QuestionCandidateRecord, Repository, SeriesRecord, WatchFeedItemRecord,
-    CURRENT_SCHEMA_VERSION,
+    resolve_series_stable_id, AcpSessionHintRecord, AgentAttemptRecord, AgentTaskKeyMigration,
+    AgentTaskRecord, ChapterAssetRecord, ChapterRecord, ChapterRevisionRecord, ChatSnapshotRecord,
+    Database, DatabaseError, DatabaseErrorCode, DatabaseResult, EntitySubtitleEpisodeHit,
+    EpisodeMigrationReport, EpisodeMigrationStatus, EpisodeRecord, LegacyEpisodeMigration,
+    NewAgentAttempt, NewAgentTask, NewChapter, NewChapterAsset, NewChapterRevision, NewEpisode,
+    NewQuestionCandidate, NewSeries, NewWatchFeedItem, QuestionCandidateRecord, Repository,
+    SeriesRecord, StorySpoilerScope, SubtitleCueInput, SubtitleIndexSourceRecord,
+    SubtitleSearchHit, WatchFeedItemRecord, CURRENT_SCHEMA_VERSION,
 };
 pub use error::{LibraryError, LibraryErrorCode};
 pub use metadata::{

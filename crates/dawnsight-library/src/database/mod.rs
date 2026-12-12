@@ -10,6 +10,7 @@ mod episodes;
 mod migration;
 mod models;
 mod schema;
+mod subtitle_index;
 mod tasks;
 #[cfg(test)]
 #[allow(clippy::drop_non_drop)]
@@ -25,6 +26,10 @@ pub use models::{
     NewWatchFeedItem, QuestionCandidateRecord, SeriesRecord, WatchFeedItemRecord,
 };
 pub use schema::CURRENT_SCHEMA_VERSION;
+pub use subtitle_index::{
+    resolve_series_stable_id, EntitySubtitleEpisodeHit, StorySpoilerScope, SubtitleCueInput,
+    SubtitleIndexSourceRecord, SubtitleSearchHit,
+};
 
 use std::fmt;
 use std::path::Path;
@@ -35,7 +40,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::model::{GroupResolution, LibraryIndex, MediaGroupKind, MetadataMediaType};
 use migration::validate_episode_migration;
 use models::*;
-use schema::{MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL};
+use schema::{MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -326,6 +331,33 @@ impl Database {
                         DatabaseErrorCode::MigrationFailed,
                         "应用数据存储初始化失败，请重试",
                         "record session hint prompt revision migration",
+                        error,
+                    )
+                })?;
+        }
+
+        if current_version < 6 {
+            transaction
+                .execute_batch(MIGRATION_6_SQL)
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "add subtitle fts5 index migration",
+                        error,
+                    )
+                })?;
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+                     VALUES (?1, ?2)",
+                    params![6_i64, now_ms()],
+                )
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "record subtitle fts5 index migration",
                         error,
                     )
                 })?;

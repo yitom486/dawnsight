@@ -1277,13 +1277,45 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
     );
     let entity_payload = text_payload(&entity_timeline);
     assert_eq!(entity_payload["derived"], json!(true));
-    // A local sidecar choice ID is path-scoped.  The tool must still return a
-    // successful, honest result for the current episode and report the other
-    // episode as skipped rather than inventing cross-episode subtitle data.
+    assert_eq!(entity_payload["spoilerScope"], json!("up_to_anchor"));
+    // Default scope enforces spoiler safety: only S01E01 up to anchor is scanned;
+    // future S01E02 is excluded instead of leaked.
     assert_eq!(entity_payload["entities"][0]["episodeCount"], json!(1));
     assert_eq!(
         entity_payload["skippedEpisodes"].as_array().map(Vec::len),
-        Some(1)
+        Some(0)
+    );
+
+    // Explicit full_series scope crosses into S01E02 and automatically matches
+    // S01E02's own sidecar subtitle without leaking it in the default scope.
+    let entity_timeline_full = chat.call(
+        "dawnsight_get_entity_timeline",
+        json!({
+            "names": ["固定角色"],
+            "scope": "full_series",
+            "subtitleChoiceId": format!(
+                "sidecar:{}",
+                fixture
+                    .root
+                    .join("Fixture.Show.S01E01.srt")
+                    .to_string_lossy()
+            )
+        }),
+        "entity_timeline_full_series",
+        &mut chat_log,
+    );
+    assert!(
+        !is_tool_error(&entity_timeline_full),
+        "entity timeline full_series failed: {entity_timeline_full}"
+    );
+    let entity_full_payload = text_payload(&entity_timeline_full);
+    assert_eq!(entity_full_payload["spoilerScope"], json!("full_series"));
+    assert_eq!(entity_full_payload["entities"][0]["episodeCount"], json!(2));
+    assert_eq!(
+        entity_full_payload["skippedEpisodes"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
     );
 
     for (tool, arguments) in [

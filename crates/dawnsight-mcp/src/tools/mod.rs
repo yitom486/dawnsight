@@ -74,7 +74,7 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else if name == contract::TOOL_AUDIO_MARKS {
         media::audio_marks(snapshot, args)
     } else if name == contract::TOOL_ENTITY_TIMELINE {
-        context::entity_timeline(snapshot, args)
+        context::entity_timeline(snapshot, chapter_task, args)
     } else if name == contract::TOOL_SEEK_PLAYBACK {
         media::seek_playback(snapshot, args)
     } else if name == contract::TOOL_PROPOSE_ANNOTATION {
@@ -173,6 +173,19 @@ pub(crate) fn require_anchor(snapshot: &DawnsightMcpSnapshot) -> Result<&PromptA
         .as_ref()
         .filter(|anchor| !anchor.media_path.trim().is_empty())
         .ok_or_else(|| "当前没有可用的播放锚点".to_string())
+}
+
+pub(super) fn resolve_database_path(chapter_task: Option<&ChapterTaskContext>) -> Option<PathBuf> {
+    if let Ok(path) = std::env::var(crate::DATABASE_PATH_ENV) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    chapter_task
+        .map(|task| task.database_path.trim())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 pub(super) fn resolve_paths(anchor: &PromptAnchor) -> Result<(PathBuf, PathBuf), String> {

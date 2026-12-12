@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -201,4 +201,58 @@ CREATE TABLE IF NOT EXISTS acp_session_hints (
 
 pub(super) const MIGRATION_5_SQL: &str = r#"
 ALTER TABLE acp_session_hints ADD COLUMN prompt_revision TEXT;
+"#;
+
+pub(super) const MIGRATION_6_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS subtitle_index_sources (
+    id INTEGER PRIMARY KEY,
+    series_stable_id TEXT NOT NULL,
+    season_number INTEGER NOT NULL CHECK (season_number >= 0),
+    episode_number INTEGER NOT NULL CHECK (episode_number >= 0),
+    subtitle_choice_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    cue_count INTEGER NOT NULL DEFAULT 0 CHECK (cue_count >= 0),
+    indexed_at_ms INTEGER NOT NULL,
+    UNIQUE (series_stable_id, season_number, episode_number)
+);
+
+CREATE TABLE IF NOT EXISTS subtitle_cues (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL,
+    series_stable_id TEXT NOT NULL,
+    season_number INTEGER NOT NULL CHECK (season_number >= 0),
+    episode_number INTEGER NOT NULL CHECK (episode_number >= 0),
+    cue_index INTEGER NOT NULL CHECK (cue_index >= 0),
+    start_ms INTEGER NOT NULL CHECK (start_ms >= 0),
+    end_ms INTEGER NOT NULL CHECK (end_ms >= start_ms),
+    text TEXT NOT NULL,
+    FOREIGN KEY (source_id) REFERENCES subtitle_index_sources(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_subtitle_cues_series_pos
+    ON subtitle_cues(series_stable_id, season_number, episode_number, start_ms, id);
+CREATE INDEX IF NOT EXISTS idx_subtitle_cues_source
+    ON subtitle_cues(source_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS subtitle_cues_fts USING fts5(
+    text,
+    content='subtitle_cues',
+    content_rowid='id',
+    tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS subtitle_cues_ai AFTER INSERT ON subtitle_cues BEGIN
+    INSERT INTO subtitle_cues_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS subtitle_cues_ad AFTER DELETE ON subtitle_cues BEGIN
+    INSERT INTO subtitle_cues_fts(subtitle_cues_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS subtitle_cues_au AFTER UPDATE ON subtitle_cues BEGIN
+    INSERT INTO subtitle_cues_fts(subtitle_cues_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+    INSERT INTO subtitle_cues_fts(rowid, text) VALUES (new.id, new.text);
+END;
 "#;

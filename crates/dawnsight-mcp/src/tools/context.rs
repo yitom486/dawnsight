@@ -1,16 +1,21 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::snapshot::{DawnsightMcpSnapshot, PromptAnchor};
+use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_library::{
     episode_index_for_group, load_context_at_root, load_context_for_group, load_library_index,
-    resolve_media_in_index, series_cache_from_context, MergedMediaContext,
+    resolve_media_in_index, resolve_series_stable_id, series_cache_from_context, Database,
+    LibraryIndex, MergedMediaContext, StorySpoilerScope, SubtitleCueInput,
 };
+use dawnsight_subtitle::{SubtitleService, SubtitleSource};
 
 use super::transcript::resolve_subtitle_choice_id;
-use super::{load_tool_transcript, require_anchor, resolve_paths, text_result};
+use super::{
+    load_tool_transcript, require_anchor, resolve_database_path, resolve_paths, text_result,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,8 +152,8 @@ pub(super) struct EntityHit {
     pub(super) occurrences: u32,
 }
 
-/// 单次时间线扫描最多解析的集数（防长剧全季拉爆 IO）。
-const ENTITY_TIMELINE_MAX_EPISODES: usize = 60;
+/// 无数据库时的单次磁盘扫描集数上限（有 SQLite FTS5 索引时不再受限）。
+const ENTITY_TIMELINE_FALLBACK_MAX_EPISODES: usize = 60;
 
 /// 用户确认的批注（语义知识，与机械聚合的 derived 数据分开承载）。
 pub(super) struct EntityAnnotation {
@@ -164,13 +169,227 @@ pub(super) struct EntityAggregated {
     pub(super) annotations: Vec<EntityAnnotation>,
 }
 
+/// 解析剧透边界范围（默认严格限制在当前观看锚点及之前）。
+pub(super) fn parse_spoiler_scope(
+    args: &Value,
+    anchor: &PromptAnchor,
+) -> Result<StorySpoilerScope, String> {
+    let raw = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let anchor_season = anchor.season.unwrap_or(1);
+    let anchor_episode = anchor.episode.unwrap_or(1);
+    match raw {
+        None | Some("up_to_anchor") => Ok(StorySpoilerScope::UpToAnchor {
+            season: anchor_season,
+            episode: anchor_episode,
+            position_ms: anchor.position_ms,
+        }),
+        Some("up_to_episode") => Ok(StorySpoilerScope::UpToEpisode {
+            season: anchor_season,
+            episode: anchor_episode,
+        }),
+        Some("full_series") => Ok(StorySpoilerScope::FullSeries),
+        Some(_) => Err("scope 仅支持 up_to_anchor、up_to_episode 或 full_series".to_string()),
+    }
+}
+
+/// 为跨集分集解析合适的字幕轨标识。
+///
+/// 锚点选择外挂字幕时，其 `choice_id` 包含当前集的文件路径；跨集查询时
+/// 自动为目标分集匹配同语言（或首个可用）外挂/内嵌字幕轨。
+pub(super) fn resolve_episode_subtitle_choice(
+    episode_media_path: &Path,
+    preferred_choice_id: &str,
+) -> String {
+    if !preferred_choice_id.starts_with("sidecar:") {
+        return preferred_choice_id.to_string();
+    }
+    let preferred_path = Path::new(preferred_choice_id.trim_start_matches("sidecar:"));
+    if same_media_stem(episode_media_path, preferred_path) {
+        return preferred_choice_id.to_string();
+    }
+    let Ok(choices) = SubtitleService::list_choices(episode_media_path) else {
+        return preferred_choice_id.to_string();
+    };
+    let preferred_lang = language_token_from_path(preferred_path);
+    if let Some(lang) = preferred_lang.as_deref() {
+        if let Some(matched) = choices.iter().find(|choice| {
+            choice.supported
+                && choice.source == SubtitleSource::Sidecar
+                && choice
+                    .language
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(lang))
+        }) {
+            return matched.id.clone();
+        }
+    }
+    if let Some(sidecar) = choices
+        .iter()
+        .find(|choice| choice.supported && choice.source == SubtitleSource::Sidecar)
+    {
+        return sidecar.id.clone();
+    }
+    if let Some(embedded) = choices.iter().find(|choice| choice.supported) {
+        return embedded.id.clone();
+    }
+    preferred_choice_id.to_string()
+}
+
+fn same_media_stem(media_path: &Path, sidecar_path: &Path) -> bool {
+    let Some(media_dir) = media_path.parent() else {
+        return false;
+    };
+    let Some(sidecar_dir) = sidecar_path.parent() else {
+        return false;
+    };
+    if media_dir != sidecar_dir {
+        return false;
+    }
+    let Some(media_stem) = media_path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(sidecar_name) = sidecar_path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let media_lower = media_stem.to_ascii_lowercase();
+    let sidecar_lower = sidecar_name.to_ascii_lowercase();
+    sidecar_lower.starts_with(&format!("{media_lower}."))
+}
+
+fn language_token_from_path(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let (_, suffix) = stem.rsplit_once('.')?;
+    let trimmed = suffix.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn subtitle_source_fingerprint(episode_media_path: &Path, choice_id: &str) -> Option<String> {
+    let target_path = if let Some(external) = choice_id.strip_prefix("sidecar:") {
+        Path::new(external)
+    } else {
+        episode_media_path
+    };
+    let metadata = std::fs::metadata(target_path).ok()?;
+    let len = metadata.len();
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    Some(format!("v1:{choice_id}:{len}:{modified_ms}"))
+}
+
+/// 将剧集在防剧透范围内的分集字幕增量同步至 SQLite FTS5 索引。
+///
+/// 文件指纹未变化的分集直接跳过解析，不重复触发磁盘读取或字幕提取。
+pub(super) fn sync_series_subtitles_in_scope(
+    database: &mut Database,
+    series_stable_id: &str,
+    root: &Path,
+    index: &LibraryIndex,
+    group_key: &str,
+    preferred_choice_id: &str,
+    scope: StorySpoilerScope,
+) -> Vec<(u32, u32, String)> {
+    let mut files: Vec<_> = index
+        .files
+        .iter()
+        .filter(|file| file.group_key == group_key && file.episode.is_some())
+        .filter(|file| scope.includes_episode(file.season.unwrap_or(1), file.episode.unwrap_or(0)))
+        .collect();
+    files.sort_by_key(|file| {
+        (
+            file.season.unwrap_or(1),
+            file.episode.unwrap_or(0),
+            file.file_name.clone(),
+        )
+    });
+
+    let mut skipped = Vec::new();
+    for file in files {
+        let season = file.season.unwrap_or(1);
+        let episode = file.episode.unwrap_or(0);
+        let episode_media_path = root.join(&file.relative_path);
+        let resolved_choice =
+            resolve_episode_subtitle_choice(&episode_media_path, preferred_choice_id);
+        let fingerprint = subtitle_source_fingerprint(&episode_media_path, &resolved_choice);
+
+        if let Some(ref fp) = fingerprint {
+            if let Ok(Some(existing)) =
+                database
+                    .repository()
+                    .get_subtitle_index_source(series_stable_id, season, episode)
+            {
+                if existing.subtitle_choice_id == resolved_choice && existing.content_hash == *fp {
+                    continue;
+                }
+            }
+        }
+
+        match load_tool_transcript(&episode_media_path, &resolved_choice) {
+            Ok(transcript) => {
+                let fp = fingerprint.unwrap_or_else(|| {
+                    format!("v1:{resolved_choice}:cues:{}", transcript.cues.len())
+                });
+                let cues: Vec<SubtitleCueInput> = transcript
+                    .cues
+                    .into_iter()
+                    .map(|cue| SubtitleCueInput {
+                        cue_index: cue.index,
+                        start_ms: cue.start_ms,
+                        end_ms: cue.end_ms,
+                        text: cue.text,
+                    })
+                    .collect();
+                if let Err(error) = database.sync_episode_subtitle_index(
+                    series_stable_id,
+                    season,
+                    episode,
+                    &resolved_choice,
+                    &fp,
+                    &cues,
+                ) {
+                    tracing::warn!(
+                        season,
+                        episode,
+                        details = ?error.details,
+                        "failed to persist subtitle fts5 index"
+                    );
+                    skipped.push((season, episode, error.message));
+                }
+            }
+            Err(reason) => {
+                skipped.push((season, episode, reason));
+            }
+        }
+    }
+    skipped
+}
+
 /// 纯函数聚合：名字 × 台词集上做大小写不敏感子串匹配，输出逐集命中
 /// （首次出现锚点 + 次数）、无法加载字幕的集，以及正文提到该名字的
 /// 用户确认批注。台词命中是 derived（机械）；批注是用户确认的知识，
 /// 只读回带，AI 没有任何直写路径。名字由调用方（模型）从上下文挑选。
+#[cfg(test)]
 pub(super) fn aggregate_entity_timeline(
     names: &[String],
     episodes: &[EpisodeScanInput],
+) -> (Vec<EntityAggregated>, Vec<(u32, u32, String)>) {
+    aggregate_entity_timeline_scoped(names, episodes, StorySpoilerScope::FullSeries)
+}
+
+fn aggregate_entity_timeline_scoped(
+    names: &[String],
+    episodes: &[EpisodeScanInput],
+    scope: StorySpoilerScope,
 ) -> (Vec<EntityAggregated>, Vec<(u32, u32, String)>) {
     let mut entities: Vec<EntityAggregated> = names
         .iter()
@@ -183,6 +402,9 @@ pub(super) fn aggregate_entity_timeline(
     let mut skipped: Vec<(u32, u32, String)> = Vec::new();
 
     for entry in episodes {
+        if !scope.includes_episode(entry.season, entry.episode) {
+            continue;
+        }
         if let Err(reason) = &entry.transcript {
             skipped.push((entry.season, entry.episode, reason.clone()));
         }
@@ -191,8 +413,11 @@ pub(super) fn aggregate_entity_timeline(
             if needle.is_empty() {
                 continue;
             }
-            // 用户确认批注：正文提到该名字即回带（独立于台词命中）。
+            // 用户确认批注：正文提到该名字且在防剧透范围内即回带。
             for (position_ms, body) in &entry.notes {
+                if !scope.allows_moment(entry.season, entry.episode, *position_ms) {
+                    continue;
+                }
                 if body.to_lowercase().contains(&needle)
                     && entities[index].annotations.len() < ENTITY_TIMELINE_MAX_NOTES
                 {
@@ -208,6 +433,9 @@ pub(super) fn aggregate_entity_timeline(
                 let mut occurrences = 0u32;
                 let mut first_seen_ms = None;
                 for cue in &transcript.cues {
+                    if !scope.allows_moment(entry.season, entry.episode, cue.start_ms) {
+                        continue;
+                    }
                     if cue.text.to_lowercase().contains(&needle) {
                         occurrences += 1;
                         if first_seen_ms.is_none() {
@@ -229,14 +457,16 @@ pub(super) fn aggregate_entity_timeline(
     (entities, skipped)
 }
 
-/// 全季「角色出场时间线」：逐集检索台词里的名字出现情况。纯只读聚合
-/// （derived=true 标明非语义），数据不足时明说，禁止编造。台词解析是
-/// IO 重操作 → heavy limiter。仅本地媒体库会话可用（在线会话无文件库）。
+/// 跨集「角色出场时间线」：优先接入 SQLite FTS5 增量字幕索引（无 60 集上限），
+/// 并在数据库查询层强制执行防剧透范围（默认 `up_to_anchor`）；无数据库时安全
+/// 降级回文件扫描并同样执行防剧透过滤。仅本地媒体库会话可用。
 pub(super) fn entity_timeline(
     snapshot: &DawnsightMcpSnapshot,
+    chapter_task: Option<&ChapterTaskContext>,
     args: &Value,
 ) -> Result<Value, String> {
     let anchor = require_anchor(snapshot)?;
+    let scope = parse_spoiler_scope(args, anchor)?;
     let names: Vec<String> = args
         .get("names")
         .and_then(Value::as_array)
@@ -265,6 +495,7 @@ pub(super) fn entity_timeline(
         .files
         .iter()
         .filter(|file| file.group_key == group_key && file.episode.is_some())
+        .filter(|file| scope.includes_episode(file.season.unwrap_or(1), file.episode.unwrap_or(0)))
         .collect();
     files.sort_by_key(|file| {
         (
@@ -273,25 +504,77 @@ pub(super) fn entity_timeline(
             file.file_name.clone(),
         )
     });
-    if files.len() > ENTITY_TIMELINE_MAX_EPISODES {
-        files.truncate(ENTITY_TIMELINE_MAX_EPISODES);
-    }
 
-    let scans: Vec<EpisodeScanInput> = files
+    let episode_paths: Vec<(u32, u32, PathBuf)> = files
         .iter()
         .map(|file| {
-            let episode_media_path = root.join(&file.relative_path);
-            EpisodeScanInput {
-                season: file.season.unwrap_or(1),
-                episode: file.episode.unwrap_or(0),
-                media_file_name: file.file_name.clone(),
-                transcript: load_tool_transcript(&episode_media_path, &choice_id),
-                notes: load_group_episode_notes(&episode_media_path),
-            }
+            (
+                file.season.unwrap_or(1),
+                file.episode.unwrap_or(0),
+                root.join(&file.relative_path),
+            )
         })
         .collect();
 
-    let (aggregated, skipped) = aggregate_entity_timeline(&names, &scans);
+    let database = open_optional_database(chapter_task);
+    let (aggregated, skipped, indexed) = if let Some(mut db) = database {
+        let series_stable_id =
+            resolve_series_stable_id(Some(&index), Some(&group_key), None, &media_path);
+        let skipped = sync_series_subtitles_in_scope(
+            &mut db,
+            &series_stable_id,
+            &root,
+            &index,
+            &group_key,
+            &choice_id,
+            scope,
+        );
+        let repo = db.repository();
+        let mut entities = Vec::with_capacity(names.len());
+        for name in &names {
+            let db_hits = repo
+                .aggregate_series_entity_hits(&series_stable_id, name, scope)
+                .map_err(|error| error.message)?;
+            let hits = db_hits
+                .into_iter()
+                .map(|hit| EntityHit {
+                    season: hit.season,
+                    episode: hit.episode,
+                    first_seen_ms: hit.first_seen_ms,
+                    occurrences: hit.occurrences,
+                })
+                .collect();
+            let annotations = collect_confirmed_annotations_for_name(&episode_paths, name, scope);
+            entities.push(EntityAggregated {
+                name: name.clone(),
+                hits,
+                annotations,
+            });
+        }
+        (entities, skipped, true)
+    } else {
+        if files.len() > ENTITY_TIMELINE_FALLBACK_MAX_EPISODES {
+            files.truncate(ENTITY_TIMELINE_FALLBACK_MAX_EPISODES);
+        }
+        let scans: Vec<EpisodeScanInput> = files
+            .iter()
+            .map(|file| {
+                let episode_media_path = root.join(&file.relative_path);
+                let resolved_choice =
+                    resolve_episode_subtitle_choice(&episode_media_path, &choice_id);
+                EpisodeScanInput {
+                    season: file.season.unwrap_or(1),
+                    episode: file.episode.unwrap_or(0),
+                    media_file_name: file.file_name.clone(),
+                    transcript: load_tool_transcript(&episode_media_path, &resolved_choice),
+                    notes: load_group_episode_notes(&episode_media_path),
+                }
+            })
+            .collect();
+        let (entities, skipped) = aggregate_entity_timeline_scoped(&names, &scans, scope);
+        (entities, skipped, false)
+    };
+
     let entities: Vec<Value> = aggregated
         .into_iter()
         .map(|entity| {
@@ -336,11 +619,63 @@ pub(super) fn entity_timeline(
         .collect();
     text_result(&json!({
         "derived": true,
+        "indexed": indexed,
+        "spoilerScope": scope.label(),
         "note": "机械聚合自本机媒体库的台词文本；非语义判断，仅供参考。confirmedAnnotation 为用户确认过的批注，可作为已验证知识。",
         "names": names,
         "entities": entities,
         "skippedEpisodes": skipped,
     }))
+}
+
+pub(super) fn open_optional_database(
+    chapter_task: Option<&ChapterTaskContext>,
+) -> Option<Database> {
+    let path = resolve_database_path(chapter_task)?;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match Database::open(&path) {
+        Ok(db) => Some(db),
+        Err(error) => {
+            tracing::warn!(
+                details = ?error.details,
+                "failed to open MCP SQLite database, falling back to non-indexed path"
+            );
+            None
+        }
+    }
+}
+
+fn collect_confirmed_annotations_for_name(
+    episodes: &[(u32, u32, PathBuf)],
+    name: &str,
+    scope: StorySpoilerScope,
+) -> Vec<EntityAnnotation> {
+    let needle = name.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut annotations = Vec::new();
+    for (season, episode, episode_media_path) in episodes {
+        for (position_ms, body) in load_group_episode_notes(episode_media_path) {
+            if !scope.allows_moment(*season, *episode, position_ms) {
+                continue;
+            }
+            if body.to_lowercase().contains(&needle) {
+                annotations.push(EntityAnnotation {
+                    season: *season,
+                    episode: *episode,
+                    position_ms,
+                    body,
+                });
+                if annotations.len() >= ENTITY_TIMELINE_MAX_NOTES {
+                    return annotations;
+                }
+            }
+        }
+    }
+    annotations
 }
 
 /// 读取一集的用户确认笔记（批注确认后即为 Note）。读失败按无笔记降级——

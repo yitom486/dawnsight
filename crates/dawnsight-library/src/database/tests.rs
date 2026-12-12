@@ -1592,7 +1592,10 @@ fn v4_session_hints_survive_prompt_revision_migration_with_none() {
 
     let mut database = Database { connection };
     value_or_panic(database.migrate());
-    assert_eq!(value_or_panic(database.schema_version()), 5);
+    assert_eq!(
+        value_or_panic(database.schema_version()),
+        CURRENT_SCHEMA_VERSION
+    );
 
     let hint = value_or_panic(database.hint_get("codex")).expect("legacy hint should survive");
     assert_eq!(hint.session_id, "legacy-session");

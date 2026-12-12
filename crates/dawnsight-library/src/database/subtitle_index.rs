@@ -1,0 +1,717 @@
+//! Incremental SQLite FTS5 subtitle index and spoiler-bounded cross-episode search.
+
+use std::path::Path;
+
+use rusqlite::{params, OptionalExtension};
+
+use crate::model::{GroupResolution, LibraryIndex, MetadataMediaType};
+
+use super::{
+    map_read_error, map_write_error, normalized_path_key, now_ms, require_text, Database,
+    DatabaseError, DatabaseResult, Repository,
+};
+
+/// Spoiler visibility ceiling enforced at the SQLite query boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorySpoilerScope {
+    /// Default safe viewing scope: all episodes strictly before `(season, episode)`,
+    /// plus the current episode up to `position_ms` (inclusive).
+    UpToAnchor {
+        season: u32,
+        episode: u32,
+        position_ms: u64,
+    },
+    /// Current episode mode: all episodes up to and including `(season, episode)`.
+    UpToEpisode { season: u32, episode: u32 },
+    /// Explicit full-series opt-in (only when the user explicitly requests spoilers).
+    FullSeries,
+}
+
+impl StorySpoilerScope {
+    /// Whether an episode `(season, episode)` has any content visible in this scope.
+    pub fn includes_episode(self, season: u32, episode: u32) -> bool {
+        match self {
+            Self::UpToAnchor {
+                season: max_s,
+                episode: max_e,
+                ..
+            }
+            | Self::UpToEpisode {
+                season: max_s,
+                episode: max_e,
+            } => (season, episode) <= (max_s, max_e),
+            Self::FullSeries => true,
+        }
+    }
+
+    /// Whether a specific moment `(season, episode, position_ms)` is visible in this scope.
+    pub fn allows_moment(self, season: u32, episode: u32, position_ms: u64) -> bool {
+        match self {
+            Self::UpToAnchor {
+                season: max_s,
+                episode: max_e,
+                position_ms: max_ms,
+            } => {
+                (season, episode) < (max_s, max_e)
+                    || ((season, episode) == (max_s, max_e) && position_ms <= max_ms)
+            }
+            Self::UpToEpisode {
+                season: max_s,
+                episode: max_e,
+            } => (season, episode) <= (max_s, max_e),
+            Self::FullSeries => true,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UpToAnchor { .. } => "up_to_anchor",
+            Self::UpToEpisode { .. } => "up_to_episode",
+            Self::FullSeries => "full_series",
+        }
+    }
+}
+
+/// One normalized cue passed into the incremental subtitle indexer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleCueInput {
+    pub cue_index: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// Stored metadata for an episode's active indexed subtitle track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleIndexSourceRecord {
+    pub id: i64,
+    pub series_stable_id: String,
+    pub season_number: u32,
+    pub episode_number: u32,
+    pub subtitle_choice_id: String,
+    pub content_hash: String,
+    pub cue_count: usize,
+    pub indexed_at_ms: i64,
+}
+
+/// One spoiler-filtered subtitle hit returned by cross-episode FTS5 search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleSearchHit {
+    pub season: u32,
+    pub episode: u32,
+    pub cue_index: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// Per-episode mechanical entity hit count aggregated from indexed subtitles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntitySubtitleEpisodeHit {
+    pub season: u32,
+    pub episode: u32,
+    pub first_seen_ms: u64,
+    pub occurrences: u32,
+}
+
+/// Resolve a stable series identifier usable for subtitle indexing and story memory.
+///
+/// Prefers authoritative TMDB IDs when matched, falls back to local library
+/// group key, then online media ID, and finally a deterministic hash of the
+/// normalized media path for standalone files.
+pub fn resolve_series_stable_id(
+    index: Option<&LibraryIndex>,
+    group_key: Option<&str>,
+    online_media_id: Option<&str>,
+    media_path: &Path,
+) -> String {
+    if let (Some(index), Some(key)) = (index, group_key.map(str::trim).filter(|k| !k.is_empty())) {
+        if let Some(group) = index.groups.iter().find(|group| group.key == key) {
+            if let GroupResolution::Matched {
+                tmdb_id,
+                media_type,
+            } = &group.resolution
+            {
+                return match media_type {
+                    MetadataMediaType::Tv => format!("tmdb:tv:{tmdb_id}"),
+                    MetadataMediaType::Movie => format!("tmdb:movie:{tmdb_id}"),
+                };
+            }
+        }
+    }
+    if let Some(key) = group_key.map(str::trim).filter(|k| !k.is_empty()) {
+        return format!("local:group:{}", key.to_ascii_lowercase());
+    }
+    if let Some(media_id) = online_media_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return format!("online:{media_id}");
+    }
+    let normalized = normalized_path_key(media_path);
+    format!("local:file:{:016x}", fnv1a_64(normalized.as_bytes()))
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn escape_fts5_phrase(raw: &str) -> String {
+    format!("\"{}\"", raw.replace('"', "\"\""))
+}
+
+fn scope_bounds(scope: StorySpoilerScope) -> (i64, i64, i64, i64) {
+    match scope {
+        StorySpoilerScope::UpToAnchor {
+            season,
+            episode,
+            position_ms,
+        } => (
+            0,
+            i64::from(season),
+            i64::from(episode),
+            i64::try_from(position_ms).unwrap_or(i64::MAX),
+        ),
+        StorySpoilerScope::UpToEpisode { season, episode } => {
+            (1, i64::from(season), i64::from(episode), i64::MAX)
+        }
+        StorySpoilerScope::FullSeries => (2, i64::MAX, i64::MAX, i64::MAX),
+    }
+}
+
+const SPOILER_WHERE_SQL: &str = "(
+    ?3 = 2
+    OR (?3 = 1 AND (c.season_number < ?4 OR (c.season_number = ?4 AND c.episode_number <= ?5)))
+    OR (?3 = 0 AND (
+        c.season_number < ?4
+        OR (c.season_number = ?4 AND c.episode_number < ?5)
+        OR (c.season_number = ?4 AND c.episode_number = ?5 AND c.start_ms <= ?6)
+    ))
+)";
+
+impl Database {
+    /// Atomically index or refresh one episode's subtitle cues.
+    ///
+    /// Returns `Ok(true)` if the index was written/updated, or `Ok(false)` when
+    /// the stored `(subtitle_choice_id, content_hash)` already matches.
+    pub fn sync_episode_subtitle_index(
+        &mut self,
+        series_stable_id: &str,
+        season: u32,
+        episode: u32,
+        subtitle_choice_id: &str,
+        content_hash: &str,
+        cues: &[SubtitleCueInput],
+    ) -> DatabaseResult<bool> {
+        self.transaction(|repo| {
+            repo.replace_episode_subtitle_index(
+                series_stable_id,
+                season,
+                episode,
+                subtitle_choice_id,
+                content_hash,
+                cues,
+            )
+        })
+    }
+}
+
+impl Repository<'_> {
+    pub fn get_subtitle_index_source(
+        &self,
+        series_stable_id: &str,
+        season: u32,
+        episode: u32,
+    ) -> DatabaseResult<Option<SubtitleIndexSourceRecord>> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        self.connection
+            .query_row(
+                "SELECT id, series_stable_id, season_number, episode_number,
+                        subtitle_choice_id, content_hash, cue_count, indexed_at_ms
+                 FROM subtitle_index_sources
+                 WHERE series_stable_id = ?1 AND season_number = ?2 AND episode_number = ?3",
+                params![series_stable_id, i64::from(season), i64::from(episode)],
+                |row| {
+                    Ok(SubtitleIndexSourceRecord {
+                        id: row.get(0)?,
+                        series_stable_id: row.get(1)?,
+                        season_number: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                        episode_number: u32::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                        subtitle_choice_id: row.get(4)?,
+                        content_hash: row.get(5)?,
+                        cue_count: usize::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
+                        indexed_at_ms: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| map_read_error("read subtitle index source", error))
+    }
+
+    /// Replace an episode's indexed cues when its source hash changed.
+    ///
+    /// Explicitly deletes old `subtitle_cues` rows so the FTS5 `AFTER DELETE`
+    /// trigger always runs (SQLite `ON DELETE CASCADE` does not invoke triggers).
+    pub fn replace_episode_subtitle_index(
+        &self,
+        series_stable_id: &str,
+        season: u32,
+        episode: u32,
+        subtitle_choice_id: &str,
+        content_hash: &str,
+        cues: &[SubtitleCueInput],
+    ) -> DatabaseResult<bool> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        require_text(subtitle_choice_id, "字幕轨标识不能为空")?;
+        require_text(content_hash, "字幕索引指纹不能为空")?;
+
+        if let Some(existing) = self.get_subtitle_index_source(series_stable_id, season, episode)? {
+            if existing.subtitle_choice_id == subtitle_choice_id
+                && existing.content_hash == content_hash
+            {
+                return Ok(false);
+            }
+            self.connection
+                .execute(
+                    "DELETE FROM subtitle_cues WHERE source_id = ?1",
+                    params![existing.id],
+                )
+                .map_err(|error| map_write_error("delete old subtitle cues", error))?;
+            self.connection
+                .execute(
+                    "UPDATE subtitle_index_sources
+                     SET subtitle_choice_id = ?1, content_hash = ?2, cue_count = ?3, indexed_at_ms = ?4
+                     WHERE id = ?5",
+                    params![
+                        subtitle_choice_id,
+                        content_hash,
+                        i64::try_from(cues.len()).unwrap_or(i64::MAX),
+                        now_ms(),
+                        existing.id,
+                    ],
+                )
+                .map_err(|error| map_write_error("update subtitle index source", error))?;
+            self.insert_subtitle_cues(existing.id, series_stable_id, season, episode, cues)?;
+            return Ok(true);
+        }
+
+        self.connection
+            .execute(
+                "INSERT INTO subtitle_index_sources(
+                    series_stable_id, season_number, episode_number,
+                    subtitle_choice_id, content_hash, cue_count, indexed_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    series_stable_id,
+                    i64::from(season),
+                    i64::from(episode),
+                    subtitle_choice_id,
+                    content_hash,
+                    i64::try_from(cues.len()).unwrap_or(i64::MAX),
+                    now_ms(),
+                ],
+            )
+            .map_err(|error| map_write_error("insert subtitle index source", error))?;
+        let source_id = self.connection.last_insert_rowid();
+        self.insert_subtitle_cues(source_id, series_stable_id, season, episode, cues)?;
+        Ok(true)
+    }
+
+    fn insert_subtitle_cues(
+        &self,
+        source_id: i64,
+        series_stable_id: &str,
+        season: u32,
+        episode: u32,
+        cues: &[SubtitleCueInput],
+    ) -> DatabaseResult<()> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "INSERT INTO subtitle_cues(
+                    source_id, series_stable_id, season_number, episode_number,
+                    cue_index, start_ms, end_ms, text
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(|error| map_write_error("prepare subtitle cue insert", error))?;
+
+        let season_i64 = i64::from(season);
+        let episode_i64 = i64::from(episode);
+        for cue in cues {
+            let trimmed = cue.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let start_ms = i64::try_from(cue.start_ms).unwrap_or(i64::MAX);
+            let end_ms = i64::try_from(cue.end_ms.max(cue.start_ms)).unwrap_or(i64::MAX);
+            statement
+                .execute(params![
+                    source_id,
+                    series_stable_id,
+                    season_i64,
+                    episode_i64,
+                    i64::from(cue.cue_index),
+                    start_ms,
+                    end_ms,
+                    trimmed,
+                ])
+                .map_err(|error| map_write_error("insert subtitle cue", error))?;
+        }
+        Ok(())
+    }
+
+    /// Search indexed subtitles across a series with hard SQL spoiler enforcement.
+    ///
+    /// Queries of length >= 3 characters use the FTS5 `trigram` index; shorter
+    /// queries (1-2 chars, common for Chinese/Korean character names like "恩雅")
+    /// fall back to an exact case-insensitive substring match against `subtitle_cues`.
+    pub fn search_series_subtitles(
+        &self,
+        series_stable_id: &str,
+        query: &str,
+        scope: StorySpoilerScope,
+        limit: usize,
+    ) -> DatabaseResult<Vec<SubtitleSearchHit>> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err(DatabaseError::invalid_input("字幕搜索词不能为空"));
+        }
+        let limit_i64 = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
+
+        let (sql, match_param) = if trimmed.chars().count() >= 3 {
+            (
+                format!(
+                    "SELECT c.season_number, c.episode_number, c.cue_index,
+                            c.start_ms, c.end_ms, c.text
+                     FROM subtitle_cues_fts f
+                     INNER JOIN subtitle_cues c ON c.id = f.rowid
+                     WHERE subtitle_cues_fts MATCH ?2
+                       AND c.series_stable_id = ?1
+                       AND {SPOILER_WHERE_SQL}
+                     ORDER BY c.season_number ASC, c.episode_number ASC, c.start_ms ASC, c.id ASC
+                     LIMIT ?7"
+                ),
+                escape_fts5_phrase(trimmed),
+            )
+        } else {
+            (
+                format!(
+                    "SELECT c.season_number, c.episode_number, c.cue_index,
+                            c.start_ms, c.end_ms, c.text
+                     FROM subtitle_cues c
+                     WHERE c.series_stable_id = ?1
+                       AND INSTR(LOWER(c.text), LOWER(?2)) > 0
+                       AND {SPOILER_WHERE_SQL}
+                     ORDER BY c.season_number ASC, c.episode_number ASC, c.start_ms ASC, c.id ASC
+                     LIMIT ?7"
+                ),
+                trimmed.to_string(),
+            )
+        };
+
+        let mut stmt = self
+            .connection
+            .prepare(&sql)
+            .map_err(|error| map_read_error("prepare subtitle search", error))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    series_stable_id,
+                    match_param,
+                    mode,
+                    max_s,
+                    max_e,
+                    max_ms,
+                    limit_i64
+                ],
+                |row| {
+                    Ok(SubtitleSearchHit {
+                        season: u32::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                        episode: u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                        cue_index: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                        start_ms: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                        end_ms: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                        text: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(|error| map_read_error("query subtitle search", error))?;
+
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row.map_err(|error| map_read_error("read subtitle hit", error))?);
+        }
+        Ok(hits)
+    }
+
+    /// Aggregate per-episode appearance counts and first-seen timestamps for a
+    /// name across all indexed episodes within the spoiler scope.
+    pub fn aggregate_series_entity_hits(
+        &self,
+        series_stable_id: &str,
+        name: &str,
+        scope: StorySpoilerScope,
+    ) -> DatabaseResult<Vec<EntitySubtitleEpisodeHit>> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
+
+        let (sql, match_param) = if trimmed.chars().count() >= 3 {
+            (
+                format!(
+                    "SELECT c.season_number, c.episode_number, MIN(c.start_ms), COUNT(*)
+                     FROM subtitle_cues_fts f
+                     INNER JOIN subtitle_cues c ON c.id = f.rowid
+                     WHERE subtitle_cues_fts MATCH ?2
+                       AND c.series_stable_id = ?1
+                       AND {SPOILER_WHERE_SQL}
+                     GROUP BY c.season_number, c.episode_number
+                     ORDER BY c.season_number ASC, c.episode_number ASC"
+                ),
+                escape_fts5_phrase(trimmed),
+            )
+        } else {
+            (
+                format!(
+                    "SELECT c.season_number, c.episode_number, MIN(c.start_ms), COUNT(*)
+                     FROM subtitle_cues c
+                     WHERE c.series_stable_id = ?1
+                       AND INSTR(LOWER(c.text), LOWER(?2)) > 0
+                       AND {SPOILER_WHERE_SQL}
+                     GROUP BY c.season_number, c.episode_number
+                     ORDER BY c.season_number ASC, c.episode_number ASC"
+                ),
+                trimmed.to_string(),
+            )
+        };
+
+        let mut stmt = self
+            .connection
+            .prepare(&sql)
+            .map_err(|error| map_read_error("prepare entity subtitle aggregation", error))?;
+        let rows = stmt
+            .query_map(
+                params![series_stable_id, match_param, mode, max_s, max_e, max_ms],
+                |row| {
+                    Ok(EntitySubtitleEpisodeHit {
+                        season: u32::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                        episode: u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                        first_seen_ms: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                        occurrences: u32::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                    })
+                },
+            )
+            .map_err(|error| map_read_error("query entity subtitle aggregation", error))?;
+
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row.map_err(|error| map_read_error("read entity subtitle hit", error))?);
+        }
+        Ok(hits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cue(index: u32, start_ms: u64, text: &str) -> SubtitleCueInput {
+        SubtitleCueInput {
+            cue_index: index,
+            start_ms,
+            end_ms: start_ms + 2_000,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn fts5_trigram_supports_cjk_short_long_english_and_special_chars() {
+        let mut db = Database::open_in_memory().expect("open db");
+        let changed = db
+            .sync_episode_subtitle_index(
+                "tmdb:tv:100",
+                1,
+                1,
+                "sidecar:ep1.srt",
+                "hash-v1",
+                &[
+                    cue(1, 5_000, "吴贞喜把神秘信件交给了恩雅"),
+                    cue(2, 12_000, "She said \"Secret Letter\" is 100% real_proof"),
+                    cue(3, 20_000, "林远在雨夜出现"),
+                ],
+            )
+            .expect("index ep1");
+        assert!(changed);
+
+        let repo = db.repository();
+        // 3+ char CJK -> trigram FTS5
+        let hits = repo
+            .search_series_subtitles("tmdb:tv:100", "吴贞喜", StorySpoilerScope::FullSeries, 10)
+            .expect("3-char cjk");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start_ms, 5_000);
+
+        // 2-char CJK -> INSTR fallback (trigram would miss < 3 chars)
+        let hits = repo
+            .search_series_subtitles("tmdb:tv:100", "恩雅", StorySpoilerScope::FullSeries, 10)
+            .expect("2-char cjk");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start_ms, 5_000);
+
+        // 1-char CJK
+        let hits = repo
+            .search_series_subtitles("tmdb:tv:100", "信", StorySpoilerScope::FullSeries, 10)
+            .expect("1-char cjk");
+        assert_eq!(hits.len(), 1);
+
+        // Mixed-case English + quotes + SQL wildcard chars
+        let hits = repo
+            .search_series_subtitles(
+                "tmdb:tv:100",
+                "\"secret letter\"",
+                StorySpoilerScope::FullSeries,
+                10,
+            )
+            .expect("quoted english");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start_ms, 12_000);
+
+        let hits = repo
+            .search_series_subtitles(
+                "tmdb:tv:100",
+                "100% real_proof",
+                StorySpoilerScope::FullSeries,
+                10,
+            )
+            .expect("wildcard chars");
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn incremental_reindex_skips_unchanged_and_preserves_fts_integrity() {
+        let mut db = Database::open_in_memory().expect("open db");
+        assert!(db
+            .sync_episode_subtitle_index(
+                "local:group:demo",
+                1,
+                2,
+                "embedded:2",
+                "fp-1",
+                &[cue(1, 1_000, "旧版本神秘台词")],
+            )
+            .expect("initial index"));
+
+        // Same choice + hash is a no-op
+        assert!(!db
+            .sync_episode_subtitle_index(
+                "local:group:demo",
+                1,
+                2,
+                "embedded:2",
+                "fp-1",
+                &[cue(1, 1_000, "不应覆盖")],
+            )
+            .expect("noop reindex"));
+
+        // Changed hash replaces cues cleanly
+        assert!(db
+            .sync_episode_subtitle_index(
+                "local:group:demo",
+                1,
+                2,
+                "embedded:2",
+                "fp-2",
+                &[cue(1, 3_000, "新版本关键线索")],
+            )
+            .expect("changed reindex"));
+
+        // Verify FTS5 internal integrity check passes after delete + reinsert
+        db.connection
+            .execute(
+                "INSERT INTO subtitle_cues_fts(subtitle_cues_fts) VALUES('integrity-check')",
+                [],
+            )
+            .expect("fts5 integrity-check");
+
+        let repo = db.repository();
+        assert!(repo
+            .search_series_subtitles(
+                "local:group:demo",
+                "旧版本神秘",
+                StorySpoilerScope::FullSeries,
+                10
+            )
+            .expect("old search")
+            .is_empty());
+        let hits = repo
+            .search_series_subtitles(
+                "local:group:demo",
+                "新版本关键",
+                StorySpoilerScope::FullSeries,
+                10,
+            )
+            .expect("new search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start_ms, 3_000);
+    }
+
+    #[test]
+    fn spoiler_scope_enforces_episode_and_intra_episode_cutoff_beyond_60_episodes() {
+        let mut db = Database::open_in_memory().expect("open db");
+        for ep in 1..=75_u32 {
+            db.sync_episode_subtitle_index(
+                "tmdb:tv:longshow",
+                1,
+                ep,
+                "embedded:2",
+                &format!("h-{ep}"),
+                &[
+                    cue(1, 10_000, &format!("第{ep}集前半段吴贞喜出场")),
+                    cue(2, 50_000, &format!("第{ep}集后半段吴贞喜揭晓真相")),
+                ],
+            )
+            .expect("index ep");
+        }
+
+        let repo = db.repository();
+        // UpToAnchor at E05 30_000ms: sees E01..E04 both cues, E05 only 10_000ms, never E06..E75
+        let up_to_anchor = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 5,
+            position_ms: 30_000,
+        };
+        let hits = repo
+            .search_series_subtitles("tmdb:tv:longshow", "吴贞喜", up_to_anchor, 200)
+            .expect("anchor search");
+        assert_eq!(hits.len(), 9);
+        assert!(hits
+            .iter()
+            .all(|h| h.episode < 5 || (h.episode == 5 && h.start_ms <= 30_000)));
+
+        let agg = repo
+            .aggregate_series_entity_hits("tmdb:tv:longshow", "吴贞喜", up_to_anchor)
+            .expect("anchor agg");
+        assert_eq!(agg.len(), 5);
+        assert_eq!(agg[4].episode, 5);
+        assert_eq!(agg[4].occurrences, 1);
+
+        // FullSeries spans all 75 episodes (> 60 old cap)
+        let full = repo
+            .aggregate_series_entity_hits(
+                "tmdb:tv:longshow",
+                "吴贞喜",
+                StorySpoilerScope::FullSeries,
+            )
+            .expect("full agg");
+        assert_eq!(full.len(), 75);
+        assert_eq!(full[74].episode, 75);
+        assert_eq!(full[74].occurrences, 2);
+    }
+}

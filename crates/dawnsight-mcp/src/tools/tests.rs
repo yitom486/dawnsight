@@ -111,8 +111,148 @@ fn seek_scan_helper(season: u32, episode: u32, cues: &[(&str, u64)]) -> EpisodeS
 #[test]
 fn entity_timeline_requires_names() {
     let snapshot = seek_snapshot();
-    let err = entity_timeline(&snapshot, &json!({})).expect_err("names required");
+    let err = entity_timeline(&snapshot, None, &json!({})).expect_err("names required");
     assert!(err.contains("names"));
+}
+
+#[test]
+fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() {
+    let _context_guard = context_env_lock();
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!("dawnsight-fts-timeline-{suffix}"));
+    let dawnsight_dir = root.join(".dawnsight");
+    std::fs::create_dir_all(&dawnsight_dir).expect("mkdir");
+    let ep1 = root.join("Demo.S01E01.mkv");
+    let ep2 = root.join("Demo.S01E02.mkv");
+    std::fs::write(&ep1, b"ep1").expect("ep1");
+    std::fs::write(&ep2, b"ep2").expect("ep2");
+    std::fs::write(
+        root.join("Demo.S01E01.zh.srt"),
+        "1\n00:00:05,000 --> 00:00:07,000\n吴贞喜第一次出现\n\n2\n00:00:50,000 --> 00:00:52,000\n吴贞喜在第一集末尾揭晓秘密\n",
+    )
+    .expect("ep1 srt");
+    std::fs::write(
+        root.join("Demo.S01E02.zh.srt"),
+        "1\n00:00:10,000 --> 00:00:12,000\n吴贞喜在第二集再次现身\n",
+    )
+    .expect("ep2 srt");
+    let index = serde_json::json!({
+        "schemaVersion": 1,
+        "root": root.to_string_lossy(),
+        "updatedAtMs": 1,
+        "files": [
+            {
+                "relativePath": "Demo.S01E01.mkv",
+                "fileName": "Demo.S01E01.mkv",
+                "sizeBytes": 3,
+                "modifiedAtMs": 1,
+                "groupKey": "Demo",
+                "season": 1,
+                "episode": 1
+            },
+            {
+                "relativePath": "Demo.S01E02.mkv",
+                "fileName": "Demo.S01E02.mkv",
+                "sizeBytes": 3,
+                "modifiedAtMs": 1,
+                "groupKey": "Demo",
+                "season": 1,
+                "episode": 2
+            }
+        ],
+        "groups": [
+            {
+                "key": "Demo",
+                "displayName": "Demo",
+                "kind": "series",
+                "files": ["Demo.S01E01.mkv", "Demo.S01E02.mkv"],
+                "resolution": { "state": "pending" }
+            }
+        ]
+    });
+    std::fs::write(dawnsight_dir.join("index.json"), index.to_string()).expect("index");
+
+    let db_path = root.join("dawnsight.sqlite3");
+    let previous_db = std::env::var(crate::DATABASE_PATH_ENV).ok();
+    std::env::set_var(crate::DATABASE_PATH_ENV, &db_path);
+
+    let snapshot = DawnsightMcpSnapshot {
+        anchor: Some(PromptAnchor {
+            media_path: ep1.to_string_lossy().into_owned(),
+            media_title: Some("Demo S01E01".into()),
+            library_root: Some(root.to_string_lossy().into_owned()),
+            group_key: Some("Demo".into()),
+            season: Some(1),
+            episode: Some(1),
+            position_ms: 20_000,
+            duration_ms: Some(60_000),
+            sent_at_ms: 1,
+            subtitle_choice_id: Some(format!(
+                "sidecar:{}",
+                root.join("Demo.S01E01.zh.srt").to_string_lossy()
+            )),
+            transcript_window_radius_sec: None,
+        }),
+        ..DawnsightMcpSnapshot::empty()
+    };
+
+    // Default scope (up_to_anchor): S01E01 <= 20s only (1 occurrence), S01E02 excluded!
+    let anchor_res = entity_timeline(&snapshot, None, &json!({ "names": ["吴贞喜"] }))
+        .expect("default anchor timeline");
+    let anchor_payload: Value =
+        serde_json::from_str(anchor_res["content"][0]["text"].as_str().expect("text"))
+            .expect("json");
+    assert_eq!(anchor_payload["indexed"], json!(true));
+    assert_eq!(anchor_payload["spoilerScope"], json!("up_to_anchor"));
+    assert_eq!(anchor_payload["entities"][0]["episodeCount"], json!(1));
+    assert_eq!(
+        anchor_payload["entities"][0]["episodes"][0]["occurrences"],
+        json!(1)
+    );
+
+    // Explicit full_series scope: spans both S01E01 (2 hits) and S01E02 (auto-matched sidecar, 1 hit)
+    let full_res = entity_timeline(
+        &snapshot,
+        None,
+        &json!({ "names": ["吴贞喜"], "scope": "full_series" }),
+    )
+    .expect("full series timeline");
+    let full_payload: Value =
+        serde_json::from_str(full_res["content"][0]["text"].as_str().expect("text")).expect("json");
+    assert_eq!(full_payload["indexed"], json!(true));
+    assert_eq!(full_payload["spoilerScope"], json!("full_series"));
+    assert_eq!(full_payload["entities"][0]["episodeCount"], json!(2));
+    assert_eq!(
+        full_payload["entities"][0]["episodes"][0]["occurrences"],
+        json!(2)
+    );
+    assert_eq!(
+        full_payload["entities"][0]["episodes"][1]["episode"],
+        json!(2)
+    );
+    assert_eq!(
+        full_payload["entities"][0]["episodes"][1]["occurrences"],
+        json!(1)
+    );
+
+    // Invalid scope is rejected cleanly
+    let bad = entity_timeline(
+        &snapshot,
+        None,
+        &json!({ "names": ["吴贞喜"], "scope": "invalid" }),
+    )
+    .expect_err("invalid scope");
+    assert!(bad.contains("scope"));
+
+    if let Some(prev) = previous_db {
+        std::env::set_var(crate::DATABASE_PATH_ENV, prev);
+    } else {
+        std::env::remove_var(crate::DATABASE_PATH_ENV);
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

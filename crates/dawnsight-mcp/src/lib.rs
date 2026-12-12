@@ -60,6 +60,10 @@ pub fn run_if_invoked() -> bool {
 /// Host authorization for sending bounded audiovisual clips to a capable adapter.
 pub const VIDEO_CLIPS_ENV: &str = "DAWNSIGHT_ALLOW_VIDEO_CLIPS";
 
+/// Trusted SQLite database path supplied by the desktop host for incremental
+/// cross-episode subtitle FTS5 indexing and structured story memory.
+pub const DATABASE_PATH_ENV: &str = "DAWNSIGHT_MCP_DATABASE_PATH";
+
 pub fn dawnsight_mcp_server_entry(snapshot_path: &Path) -> Value {
     let executable = std::env::current_exe()
         .map(|path| path.to_string_lossy().to_string())

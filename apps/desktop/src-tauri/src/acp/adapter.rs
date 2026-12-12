@@ -96,6 +96,15 @@ impl SessionEnvironment for AppSessionEnvironment {
                 "name": crate::mcp::DIAGNOSTIC_ID_ENV,
                 "value": diagnostic_id,
             }));
+            if let Some(data_dir) = crate::commands::system::data_dir() {
+                env.push(serde_json::json!({
+                    "name": crate::mcp::DATABASE_PATH_ENV,
+                    "value": data_dir
+                        .join("dawnsight")
+                        .join("dawnsight.sqlite3")
+                        .to_string_lossy(),
+                }));
+            }
         }
         servers
     }
