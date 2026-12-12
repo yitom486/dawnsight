@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 应用内自动更新与增量更新
+## 0.4.6 — 应用内自动更新与增量更新
 
 - 聊天组件更新至 Montree Chat `0.5.0`，改善流式回复尾部显示、多行 GenUI 解析和配额徽章状态。
 - 内置 ACP Client 更新至 `0.4.5`，修复 OpenCode 额度查询选中失效凭据时的回退。
