@@ -342,6 +342,7 @@ mod tests {
             sent_at_ms: 0,
             subtitle_choice_id: Some(format!("sidecar:{}", subtitles.display())),
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         });
         let page = payload(
             search_transcript(&snapshot, &json!({"query":"go now","offset":1,"limit":1})).unwrap(),

@@ -70,6 +70,85 @@ impl StorySpoilerScope {
             Self::FullSeries => "full_series",
         }
     }
+
+    /// Intersect a requested scope with the host-authorized maximum scope.
+    ///
+    /// Returns `(effective_scope, clamped)` where `clamped == true` whenever
+    /// the request exceeded `max_allowed` and was narrowed back down.
+    pub fn intersect(self, max_allowed: Self) -> (Self, bool) {
+        match (self, max_allowed) {
+            (_, Self::FullSeries) => (self, false),
+            (Self::FullSeries, cap) => (cap, true),
+            (
+                Self::UpToEpisode {
+                    season: rs,
+                    episode: re,
+                },
+                Self::UpToEpisode {
+                    season: ms,
+                    episode: me,
+                },
+            ) => {
+                if (rs, re) > (ms, me) {
+                    (max_allowed, true)
+                } else {
+                    (self, false)
+                }
+            }
+            (
+                Self::UpToEpisode {
+                    season: rs,
+                    episode: re,
+                },
+                Self::UpToAnchor {
+                    season: ms,
+                    episode: me,
+                    ..
+                },
+            ) => {
+                if (rs, re) >= (ms, me) {
+                    (max_allowed, true)
+                } else {
+                    (self, false)
+                }
+            }
+            (
+                Self::UpToAnchor {
+                    season: rs,
+                    episode: re,
+                    ..
+                },
+                Self::UpToEpisode {
+                    season: ms,
+                    episode: me,
+                },
+            ) => {
+                if (rs, re) > (ms, me) {
+                    (max_allowed, true)
+                } else {
+                    (self, false)
+                }
+            }
+            (
+                Self::UpToAnchor {
+                    season: rs,
+                    episode: re,
+                    position_ms: rms,
+                },
+                Self::UpToAnchor {
+                    season: ms,
+                    episode: me,
+                    position_ms: mms,
+                },
+            ) => {
+                if (rs, re, rms) > (ms, me, mms) {
+                    (max_allowed, true)
+                } else {
+                    (self, false)
+                }
+            }
+        }
+    }
 }
 
 /// One normalized cue passed into the incremental subtitle indexer.
@@ -515,6 +594,34 @@ impl Repository<'_> {
             hits.push(row.map_err(|error| map_read_error("read entity subtitle hit", error))?);
         }
         Ok(hits)
+    }
+
+    /// Count how many distinct episodes for `series_stable_id` already have
+    /// indexed subtitle cues within `scope`.
+    pub fn count_indexed_subtitle_episodes(
+        &self,
+        series_stable_id: &str,
+        scope: StorySpoilerScope,
+    ) -> DatabaseResult<usize> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let (mode, max_s, max_e, _) = scope_bounds(scope);
+        let count: i64 = self
+            .connection
+            .query_row(
+                "SELECT COUNT(*)
+                 FROM subtitle_index_sources
+                 WHERE series_stable_id = ?1
+                   AND cue_count > 0
+                   AND (
+                       ?2 = 2
+                       OR season_number < ?3
+                       OR (season_number = ?3 AND episode_number <= ?4)
+                   )",
+                params![series_stable_id, mode, max_s, max_e],
+                |row| row.get(0),
+            )
+            .map_err(|error| map_read_error("count indexed subtitle episodes", error))?;
+        Ok(usize::try_from(count).unwrap_or(0))
     }
 }
 

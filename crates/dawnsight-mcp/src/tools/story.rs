@@ -1,22 +1,24 @@
 //! Optional, model-driven structured story memory MCP tools.
 //!
 //! Exposes two tightly scoped tools:
-//! - `dawnsight_query_story`: read spoiler-bounded structured entities & claims,
-//!   auto-seeding from TMDB/Wiki cast metadata on first touch and falling back
-//!   to SQLite FTS5 cross-episode subtitle search when structured memory is sparse.
+//! - `dawnsight_query_story`: read spoiler-bounded structured entities, aliases,
+//!   claims, published chapter summaries, and coverage metrics, auto-seeding
+//!   neutral cast metadata on first touch and falling back to SQLite FTS5
+//!   cross-episode subtitle search when structured memory is sparse.
 //! - `dawnsight_record_story_memory`: voluntarily persist high-value long-term
-//!   plot knowledge (characters, aliases, relationships, events, foreshadowing,
-//!   reveals) with strict Rust-enforced spoiler ceilings and evidence grounding.
+//!   plot knowledge (characters, spoiler-gated aliases, relationships, events,
+//!   foreshadowing, reveals) with per-item Rust validation, spoiler ceilings,
+//!   and evidence grounding.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 use dawnsight_core::tool_contract as contract;
 use dawnsight_library::{
-    load_library_index, resolve_series_stable_id, Database, MediaMetadataContext, StoryClaimInput,
-    StoryEntityInput, StoryEvidenceInput, StoryQueryParams, StorySpoilerScope, SubtitleSearchHit,
-    VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
-    VALID_EVIDENCE_MEDIA_TYPES,
+    load_library_index, resolve_series_stable_id, Database, MediaMetadataContext, StoryAliasInput,
+    StoryClaimInput, StoryEntityInput, StoryEvidenceInput, StoryItemOutcome, StoryQueryParams,
+    StorySpoilerScope, SubtitleSearchHit, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
+    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -24,7 +26,7 @@ use serde_json::{json, Value};
 use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 
 use super::context::{
-    load_media_context, open_optional_database, parse_spoiler_scope, resolve_group_key,
+    load_media_context, open_optional_database, resolve_effective_spoiler_scope, resolve_group_key,
     sync_series_subtitles_in_scope,
 };
 use super::{require_anchor, resolve_paths, text_result};
@@ -34,16 +36,18 @@ const MAX_ENTITY_FILTER: usize = 8;
 const MAX_WRITE_ENTITIES: usize = 12;
 const MAX_WRITE_CLAIMS: usize = 12;
 const MAX_FALLBACK_HITS: usize = 8;
+const MAX_CHAPTER_SUMMARIES: usize = 10;
 
 pub(crate) fn tool_json(name: &str) -> Option<Value> {
     if name == contract::TOOL_QUERY_STORY {
         return Some(json!({
             "name": contract::TOOL_QUERY_STORY,
-            "description": "Query the current series' persistent structured story memory (characters, aliases, relationships, key events, foreshadowing, reveals) strictly filtered by spoiler scope (defaults to up_to_anchor). Automatically seeds cast metadata on first touch and falls back to cross-episode SQLite FTS5 subtitle search when structured memory is sparse so cold-start queries still return grounded clues in one call. Optional — call only when cross-episode plot context helps answer the user's question.",
+            "description": "Query the current series' persistent structured story memory (characters, spoiler-gated aliases, relationships, key events, foreshadowing, reveals), published chapter summaries, and indexing coverage — strictly intersected with the host's maximum spoiler scope (defaults to up_to_anchor; models cannot expand beyond host authorization). Automatically seeds neutral cast metadata on first touch and falls back to cross-episode SQLite FTS5 subtitle search when structured memory is sparse so cold-start queries still return grounded clues in one call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS },
+                    "entity": { "type": "string", "minLength": 1, "maxLength": 120 },
                     "entities": {
                         "type": "array",
                         "maxItems": MAX_ENTITY_FILTER,
@@ -68,6 +72,22 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
         }));
     }
     if name == contract::TOOL_RECORD_STORY_MEMORY {
+        let alias_item_schema = json!({
+            "oneOf": [
+                { "type": "string", "minLength": 1, "maxLength": 120 },
+                {
+                    "type": "object",
+                    "properties": {
+                        "alias": { "type": "string", "minLength": 1, "maxLength": 120 },
+                        "revealedSeason": { "type": "integer", "minimum": 0 },
+                        "revealedEpisode": { "type": "integer", "minimum": 0 },
+                        "revealedMs": { "type": "integer", "minimum": 0 }
+                    },
+                    "required": ["alias"],
+                    "additionalProperties": false
+                }
+            ]
+        });
         let entity_item_schema = json!({
             "type": "object",
             "properties": {
@@ -76,7 +96,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
                 "aliases": {
                     "type": "array",
                     "maxItems": 12,
-                    "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                    "items": alias_item_schema
                 },
                 "summary": { "type": "string", "maxLength": 2000 },
                 "firstSeenSeason": { "type": "integer", "minimum": 0 },
@@ -128,7 +148,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
         });
         return Some(json!({
             "name": contract::TOOL_RECORD_STORY_MEMORY,
-            "description": "Voluntarily record high-value, long-term structured story knowledge (new important characters/items, aliases, relationship shifts, major plot events, foreshadowing, reveals) into Dawnsight's shared series story memory (separate from user personal notes). Entities resolve by natural name/alias — never invent IDs. Observed claims MUST include grounded evidence timestamps. Revealed coordinates and evidence cannot exceed the current viewing anchor. Do not record casual chatter and never mention writing memory in user-facing replies.",
+            "description": "Voluntarily record high-value, long-term structured story knowledge (new important characters/items, spoiler-gated aliases, relationship shifts, major plot events, foreshadowing, reveals) into Dawnsight's shared series story memory (separate from user personal notes). Entities resolve by natural name/alias — never invent IDs. Batch submissions are validated and persisted per item so one invalid entry never drops other valid entries. Observed claims MUST include grounded evidence timestamps within the current viewing ceiling. Do not record casual chatter and never mention writing memory in user-facing replies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -156,6 +176,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct QueryStoryArgs {
     query: Option<String>,
+    entity: Option<String>,
     #[serde(default)]
     entities: Vec<String>,
     #[serde(default)]
@@ -175,12 +196,27 @@ struct RecordStoryArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum RecordAliasArg {
+    Plain(String),
+    Detailed {
+        alias: String,
+        #[serde(rename = "revealedSeason")]
+        revealed_season: Option<u32>,
+        #[serde(rename = "revealedEpisode")]
+        revealed_episode: Option<u32>,
+        #[serde(rename = "revealedMs")]
+        revealed_ms: Option<u64>,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecordEntityArg {
     name: String,
     kind: Option<String>,
     #[serde(default)]
-    aliases: Vec<String>,
+    aliases: Vec<RecordAliasArg>,
     summary: Option<String>,
     first_seen_season: Option<u32>,
     first_seen_episode: Option<u32>,
@@ -298,60 +334,40 @@ fn resolve_series_scope(
     }
 }
 
+/// Sanitize a cast character label to prevent credit-list identity spoilers
+/// (e.g. `"神秘人 / 幕后主使"` -> `"神秘人"`).
+fn sanitize_cast_character_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let primary = trimmed
+        .split(['/', '／', '|'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    primary.to_string()
+}
+
+/// Build spoiler-safe cast seed entities from TMDB/Wiki metadata.
+///
+/// Deliberately omits free-form Wiki biographies and slash-delimited secondary
+/// identities so cast seeding never spoils late-series twists on Episode 1.
 fn build_cast_seed_entities(context: &MediaMetadataContext) -> Vec<StoryEntityInput> {
     let mut seeds = Vec::new();
     let mut seen_names = HashSet::new();
 
     if let Some(wiki) = context.wiki.as_ref() {
-        for character in &wiki.zh_cast {
-            let name = character.name.trim();
+        for character in wiki.zh_cast.iter().chain(wiki.characters.iter()) {
+            let name = sanitize_cast_character_name(&character.name);
             if name.is_empty() || !seen_names.insert(name.to_lowercase()) {
                 continue;
             }
-            let summary = match (
-                character.actor.trim().is_empty(),
-                character
-                    .bio
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-            ) {
-                (false, Some(bio)) => Some(format!("演员：{}；{}", character.actor.trim(), bio)),
-                (false, None) => Some(format!("演员：{}", character.actor.trim())),
-                (true, Some(bio)) => Some(bio.to_string()),
-                (true, None) => None,
+            let actor = character.actor.trim();
+            let summary = if !actor.is_empty() {
+                Some(format!("演员：{actor}"))
+            } else {
+                None
             };
             seeds.push(StoryEntityInput {
-                name: name.to_string(),
-                kind: "character".to_string(),
-                aliases: Vec::new(),
-                summary,
-                first_seen_season: None,
-                first_seen_episode: None,
-                first_seen_ms: None,
-                source: "metadata_cast".to_string(),
-            });
-        }
-        for character in &wiki.characters {
-            let name = character.name.trim();
-            if name.is_empty() || !seen_names.insert(name.to_lowercase()) {
-                continue;
-            }
-            let summary = match (
-                character.actor.trim().is_empty(),
-                character
-                    .bio
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-            ) {
-                (false, Some(bio)) => Some(format!("演员：{}；{}", character.actor.trim(), bio)),
-                (false, None) => Some(format!("演员：{}", character.actor.trim())),
-                (true, Some(bio)) => Some(bio.to_string()),
-                (true, None) => None,
-            };
-            seeds.push(StoryEntityInput {
-                name: name.to_string(),
+                name,
                 kind: "character".to_string(),
                 aliases: Vec::new(),
                 summary,
@@ -364,10 +380,10 @@ fn build_cast_seed_entities(context: &MediaMetadataContext) -> Vec<StoryEntityIn
     }
 
     for member in context.group.cast.iter().take(24) {
-        let character = member.character.trim();
+        let character = sanitize_cast_character_name(&member.character);
         let actor = member.name.trim();
         let name = if !character.is_empty() {
-            character
+            character.as_str()
         } else {
             actor
         };
@@ -432,6 +448,25 @@ fn format_episode_ref(season: u32, episode: u32, ms: u64) -> String {
     }
 }
 
+fn count_library_episodes_in_scope(
+    resolved: &ResolvedSeriesScope,
+    scope: StorySpoilerScope,
+) -> usize {
+    let (Some(index), Some(group_key)) = (
+        resolved.library_index.as_ref(),
+        resolved.group_key.as_deref(),
+    ) else {
+        return 1;
+    };
+    let count = index
+        .files
+        .iter()
+        .filter(|file| file.group_key == group_key && file.episode.is_some())
+        .filter(|file| scope.includes_episode(file.season.unwrap_or(1), file.episode.unwrap_or(0)))
+        .count();
+    count.max(1)
+}
+
 pub(super) fn query_story(
     snapshot: &DawnsightMcpSnapshot,
     chapter_task: Option<&ChapterTaskContext>,
@@ -451,15 +486,31 @@ pub(super) fn query_story(
             return Err("query 长度不能超过 120 个字符".to_string());
         }
     }
-    if parsed.entities.len() > MAX_ENTITY_FILTER {
+    let mut entity_filters = parsed.entities;
+    if let Some(single) = parsed
+        .entity
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if !entity_filters
+            .iter()
+            .any(|existing| existing.trim().eq_ignore_ascii_case(single))
+        {
+            entity_filters.push(single.to_string());
+        }
+    }
+    if entity_filters.len() > MAX_ENTITY_FILTER {
         return Err("单次查询最多指定 8 个实体名称".to_string());
     }
+
     let scope_arg = parsed
         .scope
         .as_deref()
         .map(|s| json!({ "scope": s }))
         .unwrap_or_else(|| json!({}));
-    let scope = parse_spoiler_scope(&scope_arg, anchor)?;
+    let (scope, max_allowed, scope_clamped) =
+        resolve_effective_spoiler_scope(&scope_arg, anchor, chapter_task)?;
     let include_fallback = parsed.include_transcript_fallback.unwrap_or(true);
     let limit = parsed.limit.unwrap_or(20).clamp(1, 50);
 
@@ -474,7 +525,7 @@ pub(super) fn query_story(
             &resolved.series_stable_id,
             &StoryQueryParams {
                 query: query.clone(),
-                entity_names: parsed.entities.clone(),
+                entity_names: entity_filters.clone(),
                 kinds: parsed.kinds.clone(),
                 scope,
                 limit,
@@ -482,13 +533,23 @@ pub(super) fn query_story(
         )
         .map_err(|error| error.message)?;
 
+    let chapters = database
+        .repository()
+        .list_series_chapters_in_scope(
+            &resolved.series_stable_id,
+            scope,
+            query.as_deref(),
+            MAX_CHAPTER_SUMMARIES,
+        )
+        .unwrap_or_default();
+
     let mut fallback_hits: Vec<SubtitleSearchHit> = Vec::new();
     if include_fallback && memory.claims.len() < 3 {
         let mut terms: Vec<String> = Vec::new();
         if let Some(ref q) = query {
             terms.push(q.clone());
         }
-        for entity in &parsed.entities {
+        for entity in &entity_filters {
             let trimmed = entity.trim();
             if !trimmed.is_empty() && !terms.iter().any(|existing| existing == trimmed) {
                 terms.push(trimmed.to_string());
@@ -541,13 +602,26 @@ pub(super) fn query_story(
         }
     }
 
-    let memory_status = if !memory.claims.is_empty() {
+    let episodes_in_scope = count_library_episodes_in_scope(&resolved, scope);
+    let indexed_subtitle_episodes = database
+        .repository()
+        .count_indexed_subtitle_episodes(&resolved.series_stable_id, scope)
+        .unwrap_or(0);
+    let analyzed_chapter_episodes = database
+        .repository()
+        .count_analyzed_chapter_episodes(&resolved.series_stable_id, scope)
+        .unwrap_or(0);
+
+    let memory_status = if !memory.claims.is_empty() || !chapters.is_empty() {
         "populated"
     } else if !fallback_hits.is_empty() {
         "cold_start_with_transcript_fallback"
     } else {
         "empty"
     };
+
+    let entity_count = memory.entities.len();
+    let claim_count = memory.claims.len();
 
     let entities_json: Vec<Value> = memory
         .entities
@@ -624,6 +698,21 @@ pub(super) fn query_story(
         })
         .collect();
 
+    let chapters_json: Vec<Value> = chapters
+        .into_iter()
+        .map(|ch| {
+            json!({
+                "season": ch.season,
+                "episode": ch.episode,
+                "startMs": ch.start_ms,
+                "endMs": ch.end_ms,
+                "title": ch.title,
+                "mainline": ch.mainline,
+                "ref": format_episode_ref(ch.season, ch.episode, ch.start_ms),
+            })
+        })
+        .collect();
+
     let fallback_json: Vec<Value> = fallback_hits
         .into_iter()
         .map(|hit| {
@@ -638,14 +727,47 @@ pub(super) fn query_story(
         })
         .collect();
 
+    let ambiguous_json: Vec<Value> = memory
+        .ambiguous_aliases
+        .into_iter()
+        .map(|item| {
+            json!({
+                "alias": item.alias,
+                "candidates": item.candidates,
+            })
+        })
+        .collect();
+
     text_result(&json!({
         "seriesTitle": resolved.series_title,
         "spoilerScope": scope.label(),
+        "maxAllowedScope": max_allowed.label(),
+        "scopeClamped": scope_clamped,
         "memoryStatus": memory_status,
+        "coverage": {
+            "episodesInScope": episodes_in_scope,
+            "indexedSubtitleEpisodes": indexed_subtitle_episodes,
+            "missingSubtitleEpisodes": episodes_in_scope.saturating_sub(indexed_subtitle_episodes),
+            "analyzedChapterEpisodes": analyzed_chapter_episodes,
+            "entityCount": entity_count,
+            "claimCount": claim_count,
+        },
         "entities": entities_json,
+        "ambiguousAliases": ambiguous_json,
         "claims": claims_json,
+        "chapters": chapters_json,
         "transcriptFallback": fallback_json,
     }))
+}
+
+fn outcome_to_json(outcome: &StoryItemOutcome) -> Value {
+    json!({
+        "index": outcome.index,
+        "label": outcome.label,
+        "status": if outcome.accepted { "accepted" } else { "rejected" },
+        "reason": outcome.reason,
+        "warnings": outcome.warnings,
+    })
 }
 
 pub(super) fn record_story_memory(
@@ -686,28 +808,106 @@ pub(super) fn record_story_memory(
         "chat"
     };
 
-    let mut entity_inputs = Vec::with_capacity(parsed.entities.len());
-    for entity in parsed.entities {
+    // Per-item validation before database write so one out-of-bounds item never
+    // drops other valid items in the same batch.
+    let mut valid_entities: Vec<(usize, StoryEntityInput)> = Vec::new();
+    let mut entity_outcomes: Vec<Option<StoryItemOutcome>> = vec![None; parsed.entities.len()];
+
+    for (index, entity) in parsed.entities.into_iter().enumerate() {
+        let label = entity.name.trim().to_string();
         if let (Some(s), Some(e)) = (entity.first_seen_season, entity.first_seen_episode) {
             let ms = entity.first_seen_ms.unwrap_or(0);
             if !write_ceiling.allows_moment(s, e, ms) {
-                return Err("实体的首次出场位置不能超过当前观看进度".to_string());
+                entity_outcomes[index] = Some(StoryItemOutcome {
+                    index,
+                    label,
+                    accepted: false,
+                    reason: Some("实体的首次出场位置不能超过当前观看进度".to_string()),
+                    warnings: Vec::new(),
+                });
+                continue;
             }
         }
-        entity_inputs.push(StoryEntityInput {
-            name: entity.name,
-            kind: entity.kind.unwrap_or_else(|| "character".to_string()),
-            aliases: entity.aliases,
-            summary: entity.summary,
-            first_seen_season: entity.first_seen_season,
-            first_seen_episode: entity.first_seen_episode,
-            first_seen_ms: entity.first_seen_ms,
-            source: source_agent.to_string(),
+        let default_alias_s = entity.first_seen_season.unwrap_or(anchor_season);
+        let default_alias_e = entity.first_seen_episode.unwrap_or(anchor_episode);
+        let default_alias_ms = entity.first_seen_ms.unwrap_or_else(|| {
+            if (default_alias_s, default_alias_e) == (anchor_season, anchor_episode) {
+                anchor.position_ms
+            } else {
+                0
+            }
         });
+        let mut alias_inputs = Vec::with_capacity(entity.aliases.len());
+        let mut alias_error: Option<String> = None;
+        for raw_alias in entity.aliases {
+            let (alias_text, rs, re, rms) = match raw_alias {
+                RecordAliasArg::Plain(text) => (
+                    text,
+                    Some(default_alias_s),
+                    Some(default_alias_e),
+                    Some(default_alias_ms),
+                ),
+                RecordAliasArg::Detailed {
+                    alias,
+                    revealed_season,
+                    revealed_episode,
+                    revealed_ms,
+                } => {
+                    let rs = revealed_season.unwrap_or(default_alias_s);
+                    let re = revealed_episode.unwrap_or(default_alias_e);
+                    let rms =
+                        revealed_ms.unwrap_or(if (rs, re) == (anchor_season, anchor_episode) {
+                            anchor.position_ms
+                        } else {
+                            0
+                        });
+                    (alias, Some(rs), Some(re), Some(rms))
+                }
+            };
+            if let (Some(s), Some(e)) = (rs, re) {
+                if !write_ceiling.allows_moment(s, e, rms.unwrap_or(0)) {
+                    alias_error = Some("别名的揭晓位置不能超过当前观看进度".to_string());
+                    break;
+                }
+            }
+            alias_inputs.push(StoryAliasInput {
+                alias: alias_text,
+                revealed_season: rs,
+                revealed_episode: re,
+                revealed_ms: rms,
+            });
+        }
+        if let Some(reason) = alias_error {
+            entity_outcomes[index] = Some(StoryItemOutcome {
+                index,
+                label,
+                accepted: false,
+                reason: Some(reason),
+                warnings: Vec::new(),
+            });
+            continue;
+        }
+
+        valid_entities.push((
+            index,
+            StoryEntityInput {
+                name: entity.name,
+                kind: entity.kind.unwrap_or_else(|| "character".to_string()),
+                aliases: alias_inputs,
+                summary: entity.summary,
+                first_seen_season: entity.first_seen_season,
+                first_seen_episode: entity.first_seen_episode,
+                first_seen_ms: entity.first_seen_ms,
+                source: source_agent.to_string(),
+            },
+        ));
     }
 
-    let mut claim_inputs = Vec::with_capacity(parsed.claims.len());
-    for claim in parsed.claims {
+    let mut valid_claims: Vec<(usize, StoryClaimInput)> = Vec::new();
+    let mut claim_outcomes: Vec<Option<StoryItemOutcome>> = vec![None; parsed.claims.len()];
+
+    for (index, claim) in parsed.claims.into_iter().enumerate() {
+        let label = claim.title.trim().to_string();
         let revealed_season = claim.revealed_season.unwrap_or(anchor_season);
         let revealed_episode = claim.revealed_episode.unwrap_or(anchor_episode);
         let revealed_ms = claim.revealed_ms.unwrap_or_else(|| {
@@ -718,15 +918,24 @@ pub(super) fn record_story_memory(
             }
         });
         if !write_ceiling.allows_moment(revealed_season, revealed_episode, revealed_ms) {
-            return Err("剧情记忆的揭晓时间不能超过当前观看进度".to_string());
+            claim_outcomes[index] = Some(StoryItemOutcome {
+                index,
+                label,
+                accepted: false,
+                reason: Some("剧情记忆的揭晓时间不能超过当前观看进度".to_string()),
+                warnings: Vec::new(),
+            });
+            continue;
         }
         let mut evidence_inputs = Vec::with_capacity(claim.evidence.len());
+        let mut evidence_error: Option<String> = None;
         for ev in claim.evidence {
             let check_ms = ev.end_ms.unwrap_or(ev.start_ms);
             if !write_ceiling.allows_moment(ev.season, ev.episode, ev.start_ms)
                 || !write_ceiling.allows_moment(ev.season, ev.episode, check_ms)
             {
-                return Err("剧情记忆的证据位置不能超过当前观看进度".to_string());
+                evidence_error = Some("剧情记忆的证据位置不能超过当前观看进度".to_string());
+                break;
             }
             evidence_inputs.push(StoryEvidenceInput {
                 season: ev.season,
@@ -737,40 +946,118 @@ pub(super) fn record_story_memory(
                 media_type: ev.media_type.unwrap_or_else(|| "subtitle".to_string()),
             });
         }
-        claim_inputs.push(StoryClaimInput {
-            kind: claim.kind,
-            epistemic: claim.epistemic,
-            status: claim.status.unwrap_or_else(|| "active".to_string()),
-            subject_name: claim.subject,
-            object_name: claim.object,
-            predicate: claim.predicate,
-            title: claim.title,
-            summary: claim.summary,
-            revealed_season,
-            revealed_episode,
-            revealed_ms,
-            occurred_season: claim.occurred_season,
-            occurred_episode: claim.occurred_episode,
-            occurred_ms: claim.occurred_ms,
-            confidence: claim.confidence.unwrap_or(0.85),
-            source_agent: source_agent.to_string(),
-            evidence: evidence_inputs,
-        });
+        if let Some(reason) = evidence_error {
+            claim_outcomes[index] = Some(StoryItemOutcome {
+                index,
+                label,
+                accepted: false,
+                reason: Some(reason),
+                warnings: Vec::new(),
+            });
+            continue;
+        }
+        valid_claims.push((
+            index,
+            StoryClaimInput {
+                kind: claim.kind,
+                epistemic: claim.epistemic,
+                status: claim.status.unwrap_or_else(|| "active".to_string()),
+                subject_name: claim.subject,
+                object_name: claim.object,
+                predicate: claim.predicate,
+                title: claim.title,
+                summary: claim.summary,
+                revealed_season,
+                revealed_episode,
+                revealed_ms,
+                occurred_season: claim.occurred_season,
+                occurred_episode: claim.occurred_episode,
+                occurred_ms: claim.occurred_ms,
+                confidence: claim.confidence.unwrap_or(0.85),
+                source_agent: source_agent.to_string(),
+                evidence: evidence_inputs,
+            },
+        ));
     }
 
     let mut database =
         open_optional_database(chapter_task).ok_or_else(|| "剧情记忆存储当前不可用".to_string())?;
     let resolved = resolve_series_scope(snapshot, anchor);
-    let summary = database
-        .record_story_memory(&resolved.series_stable_id, &entity_inputs, &claim_inputs)
-        .map_err(|error| error.message)?;
+
+    let mut entities_upserted = 0usize;
+    let mut aliases_added = 0usize;
+    let mut claims_upserted = 0usize;
+    let mut evidence_added = 0usize;
+
+    if !valid_entities.is_empty() || !valid_claims.is_empty() {
+        let entity_payload: Vec<StoryEntityInput> = valid_entities
+            .iter()
+            .map(|(_, item)| item.clone())
+            .collect();
+        let claim_payload: Vec<StoryClaimInput> =
+            valid_claims.iter().map(|(_, item)| item.clone()).collect();
+        let report = database
+            .record_story_memory_batch(&resolved.series_stable_id, &entity_payload, &claim_payload)
+            .map_err(|error| error.message)?;
+        entities_upserted = report.summary.entities_upserted;
+        aliases_added = report.summary.aliases_added;
+        claims_upserted = report.summary.claims_upserted;
+        evidence_added = report.summary.evidence_added;
+
+        for ((orig_idx, _), mut outcome) in valid_entities.into_iter().zip(report.entity_results) {
+            outcome.index = orig_idx;
+            entity_outcomes[orig_idx] = Some(outcome);
+        }
+        for ((orig_idx, _), mut outcome) in valid_claims.into_iter().zip(report.claim_results) {
+            outcome.index = orig_idx;
+            claim_outcomes[orig_idx] = Some(outcome);
+        }
+    }
+
+    let final_entities: Vec<StoryItemOutcome> = entity_outcomes.into_iter().flatten().collect();
+    let final_claims: Vec<StoryItemOutcome> = claim_outcomes.into_iter().flatten().collect();
+    let accepted_count = final_entities.iter().filter(|r| r.accepted).count()
+        + final_claims.iter().filter(|r| r.accepted).count();
+    let rejected_count = final_entities.iter().filter(|r| !r.accepted).count()
+        + final_claims.iter().filter(|r| !r.accepted).count();
+
+    // If every single submitted item was rejected, return a clean business error
+    // so callers immediately see the failure instead of silent 0-row success.
+    if accepted_count == 0 && rejected_count > 0 {
+        let first_reason = final_entities
+            .iter()
+            .chain(final_claims.iter())
+            .find_map(|item| item.reason.clone())
+            .unwrap_or_else(|| "剧情记忆校验未通过".to_string());
+        return Err(first_reason);
+    }
+
+    let entity_results_json: Vec<Value> = final_entities.iter().map(outcome_to_json).collect();
+    let claim_results_json: Vec<Value> = final_claims.iter().map(outcome_to_json).collect();
 
     text_result(&json!({
         "seriesTitle": resolved.series_title,
         "spoilerCeiling": write_ceiling.label(),
-        "entitiesUpserted": summary.entities_upserted,
-        "aliasesAdded": summary.aliases_added,
-        "claimsUpserted": summary.claims_upserted,
-        "evidenceAdded": summary.evidence_added,
+        "entitiesUpserted": entities_upserted,
+        "aliasesAdded": aliases_added,
+        "claimsUpserted": claims_upserted,
+        "evidenceAdded": evidence_added,
+        "acceptedCount": accepted_count,
+        "rejectedCount": rejected_count,
+        "entityResults": entity_results_json,
+        "claimResults": claim_results_json,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_cast_character_name;
+
+    #[test]
+    fn cast_character_sanitization_strips_secondary_spoiler_identities() {
+        assert_eq!(sanitize_cast_character_name("神秘人 / 幕后主使"), "神秘人");
+        assert_eq!(sanitize_cast_character_name("林远／真正凶手"), "林远");
+        assert_eq!(sanitize_cast_character_name("司机 | 终极大反派"), "司机");
+        assert_eq!(sanitize_cast_character_name("  恩雅  "), "恩雅");
+    }
 }

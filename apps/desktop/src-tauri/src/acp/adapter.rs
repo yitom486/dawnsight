@@ -167,6 +167,11 @@ pub fn write_chapter_task_snapshot(
                 .filter(|value| !value.is_empty())
                 .map(str::to_string),
             transcript_window_radius_sec: None,
+            max_spoiler_scope: Some(match chapter_task.spoiler_boundary.trim() {
+                "full_series" => "full_series".to_string(),
+                "episode" | "up_to_episode" => "up_to_episode".to_string(),
+                _ => "up_to_anchor".to_string(),
+            }),
         }),
         current_episode: None,
         library: None,
@@ -202,6 +207,7 @@ pub fn build_prompt_snapshot(
         duration_ms: context.duration_ms,
         subtitle_choice_id: context.subtitle_choice_id.clone(),
         transcript_window_radius_sec: context.transcript_window_radius_sec,
+        max_spoiler_scope: None,
     });
     let mut guard = snapshots
         .lock()

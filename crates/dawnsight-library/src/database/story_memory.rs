@@ -2,9 +2,14 @@
 //!
 //! Anti-rot invariants enforced here (never left to model prompts):
 //! - Models never supply database IDs; entities resolve via normalized names and aliases.
-//! - Every claim has an explicit `revealed_*` spoiler coordinate and `epistemic` tag.
+//! - Shared aliases (e.g., "老板" / "陈总") are allowed across distinct entities instead of
+//!   forcing false merges; ambiguous mentions are surfaced to the caller.
+//! - Aliases and claims both support spoiler-checked `revealed_*` coordinates.
 //! - `observed` claims require at least one valid grounded evidence item.
+//! - Same-episode events at distinct time buckets remain separate while nearby duplicates merge.
 //! - Queries enforce [`StorySpoilerScope`] in SQL; future disclosures never leak by default.
+//! - Batch writes validate per-item via SQLite savepoints so one invalid record does not discard
+//!   other valid records in the same batch.
 //! - AI story memory stays strictly separate from user-confirmed personal notes.
 
 use std::collections::{HashMap, HashSet};
@@ -20,7 +25,8 @@ use super::{
 pub const VALID_ENTITY_KINDS: &[&str] = &["character", "org", "place", "item", "concept"];
 pub const VALID_CLAIM_KINDS: &[&str] = &["event", "relation", "fact", "foreshadow", "reveal"];
 pub const VALID_EPISTEMICS: &[&str] = &["observed", "inferred"];
-pub const VALID_CLAIM_STATUSES: &[&str] = &["active", "resolved", "superseded"];
+pub const VALID_CLAIM_STATUSES: &[&str] =
+    &["active", "confirmed", "disputed", "resolved", "superseded"];
 pub const VALID_EVIDENCE_MEDIA_TYPES: &[&str] =
     &["subtitle", "frame", "audio", "video", "metadata"];
 
@@ -31,13 +37,56 @@ const MAX_PREDICATE_CHARS: usize = 120;
 const MAX_QUOTE_CHARS: usize = 500;
 const MAX_ALIASES_PER_ENTITY: usize = 12;
 const MAX_EVIDENCE_PER_CLAIM: usize = 8;
+/// 5-minute bucket for separating distinct same-episode events while merging jittered repeats.
+const EVENT_DEDUPE_BUCKET_MS: u64 = 300_000;
+
+/// One alias attached to an entity, optionally gated by a spoiler reveal coordinate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryAliasInput {
+    pub alias: String,
+    pub revealed_season: Option<u32>,
+    pub revealed_episode: Option<u32>,
+    pub revealed_ms: Option<u64>,
+}
+
+impl StoryAliasInput {
+    pub fn plain(alias: impl Into<String>) -> Self {
+        Self {
+            alias: alias.into(),
+            revealed_season: None,
+            revealed_episode: None,
+            revealed_ms: None,
+        }
+    }
+
+    pub fn revealed(alias: impl Into<String>, season: u32, episode: u32, ms: u64) -> Self {
+        Self {
+            alias: alias.into(),
+            revealed_season: Some(season),
+            revealed_episode: Some(episode),
+            revealed_ms: Some(ms),
+        }
+    }
+}
+
+impl From<String> for StoryAliasInput {
+    fn from(alias: String) -> Self {
+        Self::plain(alias)
+    }
+}
+
+impl From<&str> for StoryAliasInput {
+    fn from(alias: &str) -> Self {
+        Self::plain(alias)
+    }
+}
 
 /// Input for upserting one story entity by natural name + optional aliases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoryEntityInput {
     pub name: String,
     pub kind: String,
-    pub aliases: Vec<String>,
+    pub aliases: Vec<StoryAliasInput>,
     pub summary: Option<String>,
     pub first_seen_season: Option<u32>,
     pub first_seen_episode: Option<u32>,
@@ -87,6 +136,36 @@ pub struct StoryMemoryWriteSummary {
     pub evidence_added: usize,
 }
 
+/// Per-item outcome for partial-success batch writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryItemOutcome {
+    pub index: usize,
+    pub label: String,
+    pub accepted: bool,
+    pub reason: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Detailed report for per-item batch story memory writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoryBatchWriteReport {
+    pub summary: StoryMemoryWriteSummary,
+    pub entity_results: Vec<StoryItemOutcome>,
+    pub claim_results: Vec<StoryItemOutcome>,
+}
+
+impl StoryBatchWriteReport {
+    pub fn accepted_count(&self) -> usize {
+        self.entity_results.iter().filter(|r| r.accepted).count()
+            + self.claim_results.iter().filter(|r| r.accepted).count()
+    }
+
+    pub fn rejected_count(&self) -> usize {
+        self.entity_results.iter().filter(|r| !r.accepted).count()
+            + self.claim_results.iter().filter(|r| !r.accepted).count()
+    }
+}
+
 /// Filter parameters for querying structured story memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoryQueryParams {
@@ -97,7 +176,7 @@ pub struct StoryQueryParams {
     pub limit: usize,
 }
 
-/// Stored entity with its resolved aliases.
+/// Stored entity with its spoiler-visible aliases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoryEntityRecord {
     pub id: i64,
@@ -109,6 +188,13 @@ pub struct StoryEntityRecord {
     pub first_seen_episode: Option<u32>,
     pub first_seen_ms: Option<u64>,
     pub source: String,
+}
+
+/// Notice emitted when a queried alias/name matches multiple distinct entities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmbiguousAliasNotice {
+    pub alias: String,
+    pub candidates: Vec<String>,
 }
 
 /// Stored evidence item linked to a claim.
@@ -145,14 +231,26 @@ pub struct StoryClaimRecord {
     pub evidence: Vec<StoryEvidenceRecord>,
 }
 
+/// Published chapter summary visible within the current spoiler scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryChapterSummary {
+    pub season: u32,
+    pub episode: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub title: Option<String>,
+    pub mainline: Option<String>,
+}
+
 /// Result of querying structured story memory for a series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoryQueryResult {
     pub entities: Vec<StoryEntityRecord>,
     pub claims: Vec<StoryClaimRecord>,
+    pub ambiguous_aliases: Vec<AmbiguousAliasNotice>,
 }
 
-/// Normalize an entity name or alias into a deterministic collision-free lookup key.
+/// Normalize an entity name or alias into a deterministic lookup key.
 pub fn normalize_story_key(raw: &str) -> String {
     raw.split_whitespace()
         .collect::<Vec<_>>()
@@ -231,10 +329,21 @@ const ENTITY_SPOILER_WHERE_SQL: &str = "(
     ))
 )";
 
-fn earlier_first_seen(
-    existing: (Option<i64>, Option<i64>, Option<i64>),
-    incoming: (Option<i64>, Option<i64>, Option<i64>),
-) -> (Option<i64>, Option<i64>, Option<i64>) {
+const ALIAS_SPOILER_WHERE_SQL: &str = "(
+    a.revealed_season IS NULL
+    OR a.revealed_episode IS NULL
+    OR ?2 = 2
+    OR (?2 = 1 AND (a.revealed_season < ?3 OR (a.revealed_season = ?3 AND a.revealed_episode <= ?4)))
+    OR (?2 = 0 AND (
+        a.revealed_season < ?3
+        OR (a.revealed_season = ?3 AND a.revealed_episode < ?4)
+        OR (a.revealed_season = ?3 AND a.revealed_episode = ?4 AND COALESCE(a.revealed_ms, 0) <= ?5)
+    ))
+)";
+
+type OptionalCoord = (Option<i64>, Option<i64>, Option<i64>);
+
+fn earlier_first_seen(existing: OptionalCoord, incoming: OptionalCoord) -> OptionalCoord {
     match (existing, incoming) {
         ((Some(es), Some(ee), ems), (Some(is), Some(ie), ims)) => {
             if (is, ie, ims.unwrap_or(0)) < (es, ee, ems.unwrap_or(0)) {
@@ -250,7 +359,7 @@ fn earlier_first_seen(
 }
 
 impl Database {
-    /// Atomically persist a batch of entities and claims for one series.
+    /// Atomically persist a batch of entities and claims for one series (all-or-nothing).
     pub fn record_story_memory(
         &mut self,
         series_stable_id: &str,
@@ -258,6 +367,80 @@ impl Database {
         claims: &[StoryClaimInput],
     ) -> DatabaseResult<StoryMemoryWriteSummary> {
         self.transaction(|repo| repo.record_story_memory(series_stable_id, entities, claims))
+    }
+
+    /// Persist a batch of entities and claims with per-item isolation.
+    ///
+    /// Each item runs inside its own transaction so one invalid entry never
+    /// discards other valid entries in the same batch.
+    pub fn record_story_memory_batch(
+        &mut self,
+        series_stable_id: &str,
+        entities: &[StoryEntityInput],
+        claims: &[StoryClaimInput],
+    ) -> DatabaseResult<StoryBatchWriteReport> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        if entities.is_empty() && claims.is_empty() {
+            return Err(DatabaseError::invalid_input(
+                "请至少提供一条实体或剧情记忆内容",
+            ));
+        }
+        let mut report = StoryBatchWriteReport::default();
+
+        for (index, entity) in entities.iter().enumerate() {
+            let label = entity.name.trim().to_string();
+            match self.transaction(|repo| repo.upsert_story_entity(series_stable_id, entity, false))
+            {
+                Ok((_, aliases_added, warnings)) => {
+                    report.summary.entities_upserted += 1;
+                    report.summary.aliases_added += aliases_added;
+                    report.entity_results.push(StoryItemOutcome {
+                        index,
+                        label,
+                        accepted: true,
+                        reason: None,
+                        warnings,
+                    });
+                }
+                Err(error) => {
+                    report.entity_results.push(StoryItemOutcome {
+                        index,
+                        label,
+                        accepted: false,
+                        reason: Some(error.message),
+                        warnings: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        for (index, claim) in claims.iter().enumerate() {
+            let label = claim.title.trim().to_string();
+            match self.transaction(|repo| repo.upsert_story_claim(series_stable_id, claim)) {
+                Ok((evidence_added, warnings)) => {
+                    report.summary.claims_upserted += 1;
+                    report.summary.evidence_added += evidence_added;
+                    report.claim_results.push(StoryItemOutcome {
+                        index,
+                        label,
+                        accepted: true,
+                        reason: None,
+                        warnings,
+                    });
+                }
+                Err(error) => {
+                    report.claim_results.push(StoryItemOutcome {
+                        index,
+                        label,
+                        accepted: false,
+                        reason: Some(error.message),
+                        warnings: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        Ok(report)
     }
 
     /// Idempotently seed cast/character entities from TMDB/Wiki metadata.
@@ -271,6 +454,12 @@ impl Database {
         }
         self.transaction(|repo| repo.seed_story_entities(series_stable_id, entities))
     }
+}
+
+enum EntityMatch {
+    None,
+    Unique { id: i64, canonical_key: String },
+    Ambiguous(Vec<String>),
 }
 
 impl Repository<'_> {
@@ -298,7 +487,7 @@ impl Repository<'_> {
         require_text(series_stable_id, "剧集标识不能为空")?;
         let mut count = 0;
         for entity in entities {
-            let (id, _) = self.upsert_story_entity(series_stable_id, entity, true)?;
+            let (id, _, _) = self.upsert_story_entity(series_stable_id, entity, true)?;
             if id > 0 {
                 count += 1;
             }
@@ -321,44 +510,72 @@ impl Repository<'_> {
         }
         let mut summary = StoryMemoryWriteSummary::default();
         for entity in entities {
-            let (_, aliases_added) = self.upsert_story_entity(series_stable_id, entity, false)?;
+            let (_, aliases_added, _) =
+                self.upsert_story_entity(series_stable_id, entity, false)?;
             summary.entities_upserted += 1;
             summary.aliases_added += aliases_added;
         }
         for claim in claims {
-            let evidence_added = self.upsert_story_claim(series_stable_id, claim)?;
+            let (evidence_added, _) = self.upsert_story_claim(series_stable_id, claim)?;
             summary.claims_upserted += 1;
             summary.evidence_added += evidence_added;
         }
         Ok(summary)
     }
 
-    fn resolve_entity_id_by_name(
+    fn resolve_entity_match(
         &self,
         series_stable_id: &str,
         key: &str,
-    ) -> DatabaseResult<Option<i64>> {
-        if let Some(id) = self
+    ) -> DatabaseResult<EntityMatch> {
+        if let Some((id, canonical_key)) = self
             .connection
             .query_row(
-                "SELECT id FROM story_entities WHERE series_stable_id = ?1 AND canonical_key = ?2",
+                "SELECT id, canonical_key FROM story_entities
+                 WHERE series_stable_id = ?1 AND canonical_key = ?2",
                 params![series_stable_id, key],
-                |row| row.get::<_, i64>(0),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
             .map_err(|error| map_read_error("lookup story entity by canonical key", error))?
         {
-            return Ok(Some(id));
+            return Ok(EntityMatch::Unique { id, canonical_key });
         }
-        self.connection
-            .query_row(
-                "SELECT entity_id FROM story_entity_aliases
-                 WHERE series_stable_id = ?1 AND alias_key = ?2",
-                params![series_stable_id, key],
-                |row| row.get::<_, i64>(0),
+
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT DISTINCT e.id, e.canonical_key, e.display_name
+                 FROM story_entity_aliases a
+                 INNER JOIN story_entities e ON e.id = a.entity_id
+                 WHERE a.series_stable_id = ?1 AND a.alias_key = ?2
+                 ORDER BY e.id ASC",
             )
-            .optional()
-            .map_err(|error| map_read_error("lookup story entity by alias", error))
+            .map_err(|error| map_read_error("prepare story alias lookup", error))?;
+        let rows = stmt
+            .query_map(params![series_stable_id, key], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|error| map_read_error("query story alias lookup", error))?;
+
+        let mut matches = Vec::new();
+        for row in rows {
+            matches.push(row.map_err(|error| map_read_error("read story alias match", error))?);
+        }
+        match matches.len() {
+            0 => Ok(EntityMatch::None),
+            1 => {
+                let (id, canonical_key, _) = matches.remove(0);
+                Ok(EntityMatch::Unique { id, canonical_key })
+            }
+            _ => Ok(EntityMatch::Ambiguous(
+                matches.into_iter().map(|(_, _, name)| name).collect(),
+            )),
+        }
     }
 
     fn upsert_story_entity(
@@ -366,7 +583,7 @@ impl Repository<'_> {
         series_stable_id: &str,
         input: &StoryEntityInput,
         preserve_existing_summary: bool,
-    ) -> DatabaseResult<(i64, usize)> {
+    ) -> DatabaseResult<(i64, usize, Vec<String>)> {
         let display_name = validate_chars_bound(
             &input.name,
             MAX_NAME_CHARS,
@@ -388,20 +605,21 @@ impl Repository<'_> {
         )?;
 
         let canonical_key = normalize_story_key(&display_name);
-        let mut entity_id = self.resolve_entity_id_by_name(series_stable_id, &canonical_key)?;
-        if entity_id.is_none() {
-            for alias in input.aliases.iter().take(MAX_ALIASES_PER_ENTITY) {
-                let alias_key = normalize_story_key(alias);
-                if !alias_key.is_empty() {
-                    if let Some(found) =
-                        self.resolve_entity_id_by_name(series_stable_id, &alias_key)?
-                    {
-                        entity_id = Some(found);
-                        break;
-                    }
-                }
+        let mut warnings = Vec::new();
+        // Match by display_name's canonical_key or unique alias only.
+        // Never blindly merge two distinct named entities solely because they share
+        // a common alias like "老板" or "陈总".
+        let existing_id = match self.resolve_entity_match(series_stable_id, &canonical_key)? {
+            EntityMatch::Unique { id, .. } => Some(id),
+            EntityMatch::Ambiguous(candidates) => {
+                warnings.push(format!(
+                    "名称「{display_name}」与多个候选别名重复（{}），已作为独立实体保存",
+                    candidates.join("、")
+                ));
+                None
             }
-        }
+            EntityMatch::None => None,
+        };
 
         let ts = now_ms();
         let fs_season = input.first_seen_season.map(i64::from);
@@ -410,7 +628,7 @@ impl Repository<'_> {
             .first_seen_ms
             .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
 
-        let entity_id = if let Some(existing_id) = entity_id {
+        let entity_id = if let Some(existing_id) = existing_id {
             let existing_first_seen: (Option<i64>, Option<i64>, Option<i64>) = self
                 .connection
                 .query_row(
@@ -449,12 +667,15 @@ impl Repository<'_> {
                     )
                     .map_err(|error| map_write_error("update story entity", error))?;
             }
-            // If matched via an alias, register the new display_name as an alias too.
-            let _ = self.insert_alias_if_new(
+            let _ = self.upsert_alias_row(
                 series_stable_id,
                 existing_id,
-                &display_name,
-                &canonical_key,
+                &StoryAliasInput {
+                    alias: display_name.clone(),
+                    revealed_season: input.first_seen_season,
+                    revealed_episode: input.first_seen_episode,
+                    revealed_ms: input.first_seen_ms,
+                },
                 &source,
                 ts,
             )?;
@@ -485,39 +706,30 @@ impl Repository<'_> {
         };
 
         let mut aliases_added = 0;
-        for raw_alias in input.aliases.iter().take(MAX_ALIASES_PER_ENTITY) {
-            let trimmed = raw_alias.trim();
-            if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_CHARS {
-                continue;
-            }
-            let alias_key = normalize_story_key(trimmed);
-            if alias_key.is_empty() || alias_key == canonical_key {
-                continue;
-            }
-            if self.insert_alias_if_new(
-                series_stable_id,
-                entity_id,
-                trimmed,
-                &alias_key,
-                &source,
-                ts,
-            )? {
+        for alias_input in input.aliases.iter().take(MAX_ALIASES_PER_ENTITY) {
+            if self.upsert_alias_row(series_stable_id, entity_id, alias_input, &source, ts)? {
                 aliases_added += 1;
             }
         }
-        Ok((entity_id, aliases_added))
+        Ok((entity_id, aliases_added, warnings))
     }
 
-    fn insert_alias_if_new(
+    fn upsert_alias_row(
         &self,
         series_stable_id: &str,
         entity_id: i64,
-        alias: &str,
-        alias_key: &str,
+        alias_input: &StoryAliasInput,
         source: &str,
         ts: i64,
     ) -> DatabaseResult<bool> {
-        // Avoid adding an alias that equals the entity's own canonical_key
+        let trimmed = alias_input.alias.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_CHARS {
+            return Ok(false);
+        }
+        let alias_key = normalize_story_key(trimmed);
+        if alias_key.is_empty() {
+            return Ok(false);
+        }
         let existing_canonical: Option<String> = self
             .connection
             .query_row(
@@ -527,16 +739,59 @@ impl Repository<'_> {
             )
             .optional()
             .map_err(|error| map_read_error("read entity canonical key", error))?;
-        if existing_canonical.as_deref() == Some(alias_key) {
+        if existing_canonical.as_deref() == Some(alias_key.as_str()) {
             return Ok(false);
         }
+
+        let rev_s = alias_input.revealed_season.map(i64::from);
+        let rev_e = alias_input.revealed_episode.map(i64::from);
+        let rev_ms = alias_input
+            .revealed_ms
+            .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
+
+        let existing: Option<(i64, OptionalCoord)> = self
+            .connection
+            .query_row(
+                "SELECT id, revealed_season, revealed_episode, revealed_ms
+                 FROM story_entity_aliases
+                 WHERE entity_id = ?1 AND alias_key = ?2",
+                params![entity_id, alias_key],
+                |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?))),
+            )
+            .optional()
+            .map_err(|error| map_read_error("check existing story alias", error))?;
+
+        if let Some((row_id, existing_coord)) = existing {
+            let (ms, me, mms) = earlier_first_seen(existing_coord, (rev_s, rev_e, rev_ms));
+            self.connection
+                .execute(
+                    "UPDATE story_entity_aliases
+                     SET revealed_season = ?1, revealed_episode = ?2, revealed_ms = ?3
+                     WHERE id = ?4",
+                    params![ms, me, mms, row_id],
+                )
+                .map_err(|error| map_write_error("update story alias reveal", error))?;
+            return Ok(false);
+        }
+
         let changed = self
             .connection
             .execute(
                 "INSERT OR IGNORE INTO story_entity_aliases(
-                    series_stable_id, entity_id, alias, alias_key, source, created_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![series_stable_id, entity_id, alias, alias_key, source, ts],
+                    series_stable_id, entity_id, alias, alias_key,
+                    revealed_season, revealed_episode, revealed_ms, source, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    series_stable_id,
+                    entity_id,
+                    trimmed,
+                    alias_key,
+                    rev_s,
+                    rev_e,
+                    rev_ms,
+                    source,
+                    ts,
+                ],
             )
             .map_err(|error| map_write_error("insert story entity alias", error))?;
         Ok(changed == 1)
@@ -546,11 +801,11 @@ impl Repository<'_> {
         &self,
         series_stable_id: &str,
         name: Option<&str>,
-        revealed_season: u32,
-        revealed_episode: u32,
-        revealed_ms: u64,
+        revealed_at: (u32, u32, u64),
         source_agent: &str,
-    ) -> DatabaseResult<Option<(i64, String)>> {
+        warnings: &mut Vec<String>,
+    ) -> DatabaseResult<Option<(Option<i64>, String)>> {
+        let (revealed_season, revealed_episode, revealed_ms) = revealed_at;
         let Some(trimmed) = normalize_optional_text(name) else {
             return Ok(None);
         };
@@ -558,39 +813,41 @@ impl Repository<'_> {
             return Err(DatabaseError::invalid_input("关联实体名称过长，无法保存"));
         }
         let key = normalize_story_key(&trimmed);
-        if let Some(existing_id) = self.resolve_entity_id_by_name(series_stable_id, &key)? {
-            let canonical_key: String = self
-                .connection
-                .query_row(
-                    "SELECT canonical_key FROM story_entities WHERE id = ?1",
-                    params![existing_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| map_read_error("read resolved entity key", error))?;
-            return Ok(Some((existing_id, canonical_key)));
+        match self.resolve_entity_match(series_stable_id, &key)? {
+            EntityMatch::Unique { id, canonical_key } => Ok(Some((Some(id), canonical_key))),
+            EntityMatch::Ambiguous(candidates) => {
+                // Keep claim unlinked to avoid falsely attributing it to the wrong character.
+                warnings.push(format!(
+                    "称谓「{trimmed}」对应多个候选实体（{}），已保留未归并状态以避免误合并",
+                    candidates.join("、")
+                ));
+                Ok(Some((None, format!("ambiguous:{key}"))))
+            }
+            EntityMatch::None => {
+                let (id, _, _) = self.upsert_story_entity(
+                    series_stable_id,
+                    &StoryEntityInput {
+                        name: trimmed,
+                        kind: "character".to_string(),
+                        aliases: Vec::new(),
+                        summary: None,
+                        first_seen_season: Some(revealed_season),
+                        first_seen_episode: Some(revealed_episode),
+                        first_seen_ms: Some(revealed_ms),
+                        source: source_agent.to_string(),
+                    },
+                    false,
+                )?;
+                Ok(Some((Some(id), key)))
+            }
         }
-        let (id, _) = self.upsert_story_entity(
-            series_stable_id,
-            &StoryEntityInput {
-                name: trimmed,
-                kind: "character".to_string(),
-                aliases: Vec::new(),
-                summary: None,
-                first_seen_season: Some(revealed_season),
-                first_seen_episode: Some(revealed_episode),
-                first_seen_ms: Some(revealed_ms),
-                source: source_agent.to_string(),
-            },
-            false,
-        )?;
-        Ok(Some((id, key)))
     }
 
     fn upsert_story_claim(
         &self,
         series_stable_id: &str,
         input: &StoryClaimInput,
-    ) -> DatabaseResult<usize> {
+    ) -> DatabaseResult<(usize, Vec<String>)> {
         let kind = input.kind.trim().to_ascii_lowercase();
         if !VALID_CLAIM_KINDS.contains(&kind.as_str()) {
             return Err(DatabaseError::invalid_input(
@@ -606,7 +863,7 @@ impl Repository<'_> {
         let status = input.status.trim().to_ascii_lowercase();
         if !VALID_CLAIM_STATUSES.contains(&status.as_str()) {
             return Err(DatabaseError::invalid_input(
-                "剧情记忆状态仅支持 active、resolved 或 superseded",
+                "剧情记忆状态仅支持 active、confirmed、disputed、resolved 或 superseded",
             ));
         }
         let title = validate_chars_bound(
@@ -658,25 +915,32 @@ impl Repository<'_> {
             )?;
         }
 
+        let mut warnings = Vec::new();
         let subject = self.resolve_or_auto_create_entity(
             series_stable_id,
             input.subject_name.as_deref(),
-            input.revealed_season,
-            input.revealed_episode,
-            input.revealed_ms,
+            (
+                input.revealed_season,
+                input.revealed_episode,
+                input.revealed_ms,
+            ),
             &source_agent,
+            &mut warnings,
         )?;
         let object = self.resolve_or_auto_create_entity(
             series_stable_id,
             input.object_name.as_deref(),
-            input.revealed_season,
-            input.revealed_episode,
-            input.revealed_ms,
+            (
+                input.revealed_season,
+                input.revealed_episode,
+                input.revealed_ms,
+            ),
             &source_agent,
+            &mut warnings,
         )?;
 
-        let subject_id = subject.as_ref().map(|(id, _)| *id);
-        let object_id = object.as_ref().map(|(id, _)| *id);
+        let subject_id = subject.as_ref().and_then(|(id, _)| *id);
+        let object_id = object.as_ref().and_then(|(id, _)| *id);
         let subj_key = subject.as_ref().map(|(_, k)| k.as_str()).unwrap_or("_");
         let obj_key = object.as_ref().map(|(_, k)| k.as_str()).unwrap_or("_");
         let pred_key = predicate
@@ -685,13 +949,29 @@ impl Repository<'_> {
             .unwrap_or_else(|| "_".to_string());
         let title_key = normalize_story_key(&title);
 
-        // Include revealed (season, episode) in the dedupe key so later-episode
-        // developments create distinct milestone rows instead of retroactively
-        // overwriting earlier-episode disclosures with spoilers.
-        let dedupe_key = format!(
-            "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}",
-            input.revealed_season, input.revealed_episode
-        );
+        // For `event` claims, incorporate a 5-minute time bucket derived from the
+        // earliest grounded evidence (or occurred/revealed timestamp) so two
+        // separate incidents in the same episode (e.g. 05:20 vs 32:15) stay distinct
+        // while jittered re-writes of the same moment merge idempotently.
+        let dedupe_key = if kind == "event" {
+            let anchor_ms = input
+                .evidence
+                .iter()
+                .map(|ev| ev.start_ms)
+                .min()
+                .or(input.occurred_ms)
+                .unwrap_or(input.revealed_ms);
+            let bucket = anchor_ms / EVENT_DEDUPE_BUCKET_MS;
+            format!(
+                "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}:t{bucket}",
+                input.revealed_season, input.revealed_episode
+            )
+        } else {
+            format!(
+                "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}",
+                input.revealed_season, input.revealed_episode
+            )
+        };
 
         let ts = now_ms();
         let revealed_ms_i64 = i64::try_from(input.revealed_ms).unwrap_or(i64::MAX);
@@ -810,10 +1090,11 @@ impl Repository<'_> {
                 evidence_added += 1;
             }
         }
-        Ok(evidence_added)
+        Ok((evidence_added, warnings))
     }
 
-    /// Query structured story memory for one series with hard SQL spoiler filtering.
+    /// Query structured story memory for one series with hard SQL spoiler filtering
+    /// across entities, aliases, claims, and evidence.
     pub fn query_story_memory(
         &self,
         series_stable_id: &str,
@@ -823,7 +1104,7 @@ impl Repository<'_> {
         let (mode, max_s, max_e, max_ms) = scope_bounds(params_in.scope);
         let limit = params_in.limit.clamp(1, 50);
 
-        // 1. Load all spoiler-visible entities for this series + their aliases.
+        // 1. Load spoiler-visible entities for this series.
         let entity_sql = format!(
             "SELECT e.id, e.kind, e.display_name, e.summary,
                     e.first_seen_season, e.first_seen_episode, e.first_seen_ms, e.source
@@ -867,24 +1148,30 @@ impl Repository<'_> {
             all_entities.push(row.map_err(|error| map_read_error("read story entity", error))?);
         }
 
+        // 2. Load spoiler-visible aliases for this series.
+        let alias_sql = format!(
+            "SELECT a.entity_id, a.alias
+             FROM story_entity_aliases a
+             WHERE a.series_stable_id = ?1 AND {ALIAS_SPOILER_WHERE_SQL}
+             ORDER BY a.id ASC"
+        );
         let mut aliases_by_entity: HashMap<i64, Vec<String>> = HashMap::new();
         let mut alias_stmt = self
             .connection
-            .prepare(
-                "SELECT entity_id, alias FROM story_entity_aliases
-                 WHERE series_stable_id = ?1 ORDER BY id ASC",
-            )
+            .prepare(&alias_sql)
             .map_err(|error| map_read_error("prepare story aliases query", error))?;
         let alias_rows = alias_stmt
-            .query_map(params![series_stable_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
+            .query_map(
+                params![series_stable_id, mode, max_s, max_e, max_ms],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
             .map_err(|error| map_read_error("query story aliases", error))?;
         for row in alias_rows {
             let (entity_id, alias) =
                 row.map_err(|error| map_read_error("read story alias", error))?;
             aliases_by_entity.entry(entity_id).or_default().push(alias);
         }
+
         let mut entity_name_by_id: HashMap<i64, String> = HashMap::new();
         for entity in &mut all_entities {
             if let Some(aliases) = aliases_by_entity.remove(&entity.id) {
@@ -893,13 +1180,21 @@ impl Repository<'_> {
             entity_name_by_id.insert(entity.id, entity.display_name.clone());
         }
 
-        // Resolve requested entity focus IDs (by display_name or alias).
+        // Resolve requested entity focus IDs and detect shared/ambiguous aliases.
         let mut focused_entity_ids: HashSet<i64> = HashSet::new();
-        let requested_entity_keys: Vec<String> = params_in
+        let mut ambiguous_aliases: Vec<AmbiguousAliasNotice> = Vec::new();
+        let requested_entity_keys: Vec<(String, String)> = params_in
             .entity_names
             .iter()
-            .map(|name| normalize_story_key(name))
-            .filter(|key| !key.is_empty())
+            .filter_map(|raw| {
+                let trimmed = raw.trim();
+                let key = normalize_story_key(trimmed);
+                if key.is_empty() {
+                    None
+                } else {
+                    Some((trimmed.to_string(), key))
+                }
+            })
             .collect();
         let query_needle = params_in
             .query
@@ -908,22 +1203,30 @@ impl Repository<'_> {
             .filter(|q| !q.is_empty())
             .map(str::to_lowercase);
 
-        for entity in &all_entities {
-            let name_key = normalize_story_key(&entity.display_name);
-            let matched_requested = requested_entity_keys.iter().any(|req| {
-                name_key == *req
-                    || name_key.contains(req)
+        for (raw_name, req_key) in &requested_entity_keys {
+            let mut matched_names = Vec::new();
+            for entity in &all_entities {
+                let name_key = normalize_story_key(&entity.display_name);
+                let matched = name_key == *req_key
+                    || name_key.contains(req_key)
                     || entity.aliases.iter().any(|alias| {
                         let ak = normalize_story_key(alias);
-                        ak == *req || ak.contains(req)
-                    })
-            });
-            if matched_requested {
-                focused_entity_ids.insert(entity.id);
+                        ak == *req_key || ak.contains(req_key)
+                    });
+                if matched {
+                    focused_entity_ids.insert(entity.id);
+                    matched_names.push(entity.display_name.clone());
+                }
+            }
+            if matched_names.len() > 1 {
+                ambiguous_aliases.push(AmbiguousAliasNotice {
+                    alias: raw_name.clone(),
+                    candidates: matched_names,
+                });
             }
         }
 
-        // 2. Load spoiler-visible claims for this series in SQL.
+        // 3. Load spoiler-visible claims for this series in SQL.
         let kind_filter: HashSet<String> = params_in
             .kinds
             .iter()
@@ -1009,7 +1312,7 @@ impl Repository<'_> {
             if !requested_entity_keys.is_empty() {
                 let id_match = subject_id.is_some_and(|eid| focused_entity_ids.contains(&eid))
                     || object_id.is_some_and(|eid| focused_entity_ids.contains(&eid));
-                let text_match = requested_entity_keys.iter().any(|req| {
+                let text_match = requested_entity_keys.iter().any(|(_, req)| {
                     title.to_lowercase().contains(req) || summary.to_lowercase().contains(req)
                 });
                 if !id_match && !text_match {
@@ -1065,8 +1368,6 @@ impl Repository<'_> {
             }
         }
 
-        // Filter returned entities to focused/referenced/query-matched ones when a filter
-        // was supplied; otherwise return up to 30 entities for series overview.
         let has_filter = !requested_entity_keys.is_empty() || query_needle.is_some();
         let filtered_entities: Vec<StoryEntityRecord> = all_entities
             .into_iter()
@@ -1096,7 +1397,120 @@ impl Repository<'_> {
         Ok(StoryQueryResult {
             entities: filtered_entities,
             claims: matched_claims,
+            ambiguous_aliases,
         })
+    }
+
+    /// List published/ready chapter summaries for `series_stable_id` within `scope`.
+    pub fn list_series_chapters_in_scope(
+        &self,
+        series_stable_id: &str,
+        scope: StorySpoilerScope,
+        query: Option<&str>,
+        limit: usize,
+    ) -> DatabaseResult<Vec<StoryChapterSummary>> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
+        let limit_i64 = i64::try_from(limit.clamp(1, 30)).unwrap_or(10);
+        let needle = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_lowercase);
+
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT COALESCE(ep.season_number, 1), COALESCE(ep.episode_number, 1),
+                        ch.start_ms, ch.end_ms, ch.title, ch.mainline
+                 FROM episode_chapters ch
+                 INNER JOIN episodes ep ON ep.id = ch.episode_id
+                 INNER JOIN series s ON s.id = ep.series_id
+                 WHERE s.stable_id = ?1
+                   AND ch.status IN ('published', 'generated', 'ready', 'accepted')
+                   AND (
+                       ?2 = 2
+                       OR (?2 = 1 AND (
+                           COALESCE(ep.season_number, 1) < ?3
+                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) <= ?4)
+                       ))
+                       OR (?2 = 0 AND (
+                           COALESCE(ep.season_number, 1) < ?3
+                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) < ?4)
+                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) = ?4 AND ch.start_ms <= ?5)
+                       ))
+                   )
+                 ORDER BY COALESCE(ep.season_number, 1) DESC,
+                          COALESCE(ep.episode_number, 1) DESC,
+                          ch.start_ms DESC",
+            )
+            .map_err(|error| map_read_error("prepare series chapter summaries query", error))?;
+        let rows = stmt
+            .query_map(
+                params![series_stable_id, mode, max_s, max_e, max_ms],
+                |row| {
+                    Ok(StoryChapterSummary {
+                        season: u32::try_from(row.get::<_, i64>(0)?).unwrap_or(1),
+                        episode: u32::try_from(row.get::<_, i64>(1)?).unwrap_or(1),
+                        start_ms: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                        end_ms: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                        title: row.get(4)?,
+                        mainline: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(|error| map_read_error("query series chapter summaries", error))?;
+
+        let mut chapters = Vec::new();
+        for row in rows {
+            let chapter = row.map_err(|error| map_read_error("read chapter summary", error))?;
+            if let Some(ref q) = needle {
+                let matched = chapter
+                    .title
+                    .as_deref()
+                    .is_some_and(|t| t.to_lowercase().contains(q))
+                    || chapter
+                        .mainline
+                        .as_deref()
+                        .is_some_and(|m| m.to_lowercase().contains(q));
+                if !matched {
+                    continue;
+                }
+            }
+            chapters.push(chapter);
+            if i64::try_from(chapters.len()).unwrap_or(i64::MAX) >= limit_i64 {
+                break;
+            }
+        }
+        Ok(chapters)
+    }
+
+    /// Count distinct episodes in `scope` that have at least one published/ready chapter.
+    pub fn count_analyzed_chapter_episodes(
+        &self,
+        series_stable_id: &str,
+        scope: StorySpoilerScope,
+    ) -> DatabaseResult<usize> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let (mode, max_s, max_e, _) = scope_bounds(scope);
+        let count: i64 = self
+            .connection
+            .query_row(
+                "SELECT COUNT(DISTINCT ep.id)
+                 FROM episode_chapters ch
+                 INNER JOIN episodes ep ON ep.id = ch.episode_id
+                 INNER JOIN series s ON s.id = ep.series_id
+                 WHERE s.stable_id = ?1
+                   AND ch.status IN ('published', 'generated', 'ready', 'accepted')
+                   AND (
+                       ?2 = 2
+                       OR COALESCE(ep.season_number, 1) < ?3
+                       OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) <= ?4)
+                   )",
+                params![series_stable_id, mode, max_s, max_e],
+                |row| row.get(0),
+            )
+            .map_err(|error| map_read_error("count analyzed chapter episodes", error))?;
+        Ok(usize::try_from(count).unwrap_or(0))
     }
 
     fn load_claim_evidence(
@@ -1141,6 +1555,11 @@ impl Repository<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::schema::{
+        MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL,
+        MIGRATION_7_SQL,
+    };
+    use crate::database::{NewChapter, NewEpisode, NewSeries};
 
     fn observed_claim(
         kind: &str,
@@ -1212,7 +1631,6 @@ mod tests {
         assert_eq!(first.claims_upserted, 1);
         assert_eq!(first.evidence_added, 1);
 
-        // Second write references "林先生" (alias) and repeats the same claim -> no duplicate entity or claim!
         let second = db
             .record_story_memory(
                 "tmdb:tv:777",
@@ -1252,6 +1670,166 @@ mod tests {
     }
 
     #[test]
+    fn shared_aliases_stay_disambiguated_and_alias_reveals_respect_spoiler_scope() {
+        let mut db = Database::open_in_memory().expect("open db");
+        let report = db
+            .record_story_memory_batch(
+                "tmdb:tv:900",
+                &[
+                    StoryEntityInput {
+                        name: "陈父".into(),
+                        kind: "character".into(),
+                        aliases: vec![
+                            StoryAliasInput::plain("陈总"),
+                            StoryAliasInput::revealed("幕后操盘手", 1, 18, 60_000),
+                        ],
+                        summary: Some("集团创始人".into()),
+                        first_seen_season: Some(1),
+                        first_seen_episode: Some(1),
+                        first_seen_ms: Some(10_000),
+                        source: "chat".into(),
+                    },
+                    StoryEntityInput {
+                        name: "陈子".into(),
+                        kind: "character".into(),
+                        aliases: vec![StoryAliasInput::plain("陈总")],
+                        summary: Some("继承人".into()),
+                        first_seen_season: Some(1),
+                        first_seen_episode: Some(1),
+                        first_seen_ms: Some(20_000),
+                        source: "chat".into(),
+                    },
+                ],
+                &[observed_claim(
+                    "event",
+                    Some("陈总"),
+                    None,
+                    None,
+                    "在董事会发火",
+                    "会议中陈总拍桌离席。",
+                    (1, 3, 15_000),
+                )],
+            )
+            .expect("batch write");
+
+        assert_eq!(report.accepted_count(), 3);
+        assert_eq!(report.rejected_count(), 0);
+        // Ambiguous subject "陈总" triggers a warning instead of false attribution
+        assert!(!report.claim_results[0].warnings.is_empty());
+
+        // Query at Ep 5: sees both candidates under ambiguous alias "陈总",
+        // and does NOT leak Ep 18 secret alias "幕后操盘手"!
+        let ep5 = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:900",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec!["陈总".into()],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::UpToAnchor {
+                        season: 1,
+                        episode: 5,
+                        position_ms: 0,
+                    },
+                    limit: 20,
+                },
+            )
+            .expect("ep5 query");
+        assert_eq!(ep5.entities.len(), 2);
+        assert_eq!(ep5.ambiguous_aliases.len(), 1);
+        assert_eq!(ep5.ambiguous_aliases[0].candidates.len(), 2);
+        assert!(!ep5
+            .entities
+            .iter()
+            .flat_map(|e| e.aliases.iter())
+            .any(|a| a == "幕后操盘手"));
+
+        // Query at Ep 18: secret alias "幕后操盘手" is now visible
+        let ep18 = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:900",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec!["幕后操盘手".into()],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::FullSeries,
+                    limit: 20,
+                },
+            )
+            .expect("ep18 query");
+        assert_eq!(ep18.entities.len(), 1);
+        assert_eq!(ep18.entities[0].display_name, "陈父");
+    }
+
+    #[test]
+    fn same_episode_events_in_distinct_time_buckets_stay_separate_and_batch_isolates_failures() {
+        let mut db = Database::open_in_memory().expect("open db");
+        let early = observed_claim(
+            "event",
+            Some("林远"),
+            Some("父亲"),
+            Some("争吵"),
+            "父子争吵",
+            "05:20 因工作理念争吵。",
+            (1, 5, 320_000),
+        );
+        let late = observed_claim(
+            "event",
+            Some("林远"),
+            Some("父亲"),
+            Some("争吵"),
+            "父子争吵",
+            "32:15 因旧信件再次争吵。",
+            (1, 5, 1_935_000),
+        );
+        let mut invalid = observed_claim(
+            "fact",
+            Some("林远"),
+            None,
+            None,
+            "无效缺证据",
+            "应被单条拒绝",
+            (1, 5, 400_000),
+        );
+        invalid.evidence.clear();
+        let mut disputed = observed_claim(
+            "fact",
+            Some("林远"),
+            None,
+            None,
+            "信件笔迹存疑",
+            "笔迹真伪存在争议。",
+            (1, 5, 1_940_000),
+        );
+        disputed.status = "disputed".into();
+
+        let report = db
+            .record_story_memory_batch("tmdb:tv:901", &[], &[early, invalid, late, disputed])
+            .expect("batch");
+        assert_eq!(report.accepted_count(), 3);
+        assert_eq!(report.rejected_count(), 1);
+        assert!(!report.claim_results[1].accepted);
+
+        let result = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:901",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec![],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::FullSeries,
+                    limit: 20,
+                },
+            )
+            .expect("query");
+        assert_eq!(result.claims.len(), 3);
+        assert!(result.claims.iter().any(|c| c.status == "disputed"));
+    }
+
+    #[test]
     fn spoiler_scope_blocks_future_reveals_and_preserves_temporal_relationships() {
         let mut db = Database::open_in_memory().expect("open db");
         db.record_story_memory(
@@ -1285,11 +1863,10 @@ mod tests {
                     "第12集两人反目成仇。",
                     (1, 12, 30_000),
                 ),
-                // Occurred in Ep 1, but REVEALED in Ep 20 -> must NOT spoil at Ep 5!
                 StoryClaimInput {
                     kind: "reveal".into(),
                     epistemic: "observed".into(),
-                    status: "resolved".into(),
+                    status: "confirmed".into(),
                     subject_name: Some("司机".into()),
                     object_name: None,
                     predicate: Some("幕后主使".into()),
@@ -1316,7 +1893,6 @@ mod tests {
         )
         .expect("record timeline");
 
-        // Viewing Ep 5: sees Ep 2 alliance, NEVER sees Ep 12 hostility or Ep 20 mastermind reveal!
         let ep5 = db
             .repository()
             .query_story_memory(
@@ -1337,7 +1913,6 @@ mod tests {
         assert_eq!(ep5.claims.len(), 1);
         assert_eq!(ep5.claims[0].predicate.as_deref(), Some("盟友"));
 
-        // Viewing Ep 20 full series: sees all 3 historical claims intact
         let ep20 = db
             .repository()
             .query_story_memory(
@@ -1355,76 +1930,129 @@ mod tests {
     }
 
     #[test]
-    fn observed_claims_require_evidence_and_series_are_isolated() {
-        let mut db = Database::open_in_memory().expect("open db");
-        let err = db
-            .record_story_memory(
-                "tmdb:tv:1",
-                &[],
-                &[StoryClaimInput {
-                    kind: "fact".into(),
-                    epistemic: "observed".into(),
-                    status: "active".into(),
-                    subject_name: None,
-                    object_name: None,
-                    predicate: None,
-                    title: "无证据断言".into(),
-                    summary: "应该被拒绝".into(),
-                    revealed_season: 1,
-                    revealed_episode: 1,
-                    revealed_ms: 1_000,
-                    occurred_season: None,
-                    occurred_episode: None,
-                    occurred_ms: None,
-                    confidence: 0.9,
-                    source_agent: "chat".into(),
-                    evidence: vec![],
-                }],
-            )
-            .expect_err("observed claim without evidence must fail");
-        assert!(err.message.contains("observed"));
-
-        // Inferred claim without evidence is allowed
-        db.record_story_memory(
-            "tmdb:tv:1",
-            &[],
-            &[StoryClaimInput {
-                kind: "fact".into(),
-                epistemic: "inferred".into(),
-                status: "active".into(),
-                subject_name: Some("主角".into()),
-                object_name: None,
-                predicate: None,
-                title: "主角可能早有怀疑".into(),
-                summary: "结合眼神与停顿推断他早有戒心。".into(),
-                revealed_season: 1,
-                revealed_episode: 1,
-                revealed_ms: 1_000,
-                occurred_season: None,
-                occurred_episode: None,
-                occurred_ms: None,
-                confidence: 0.6,
-                source_agent: "chat".into(),
-                evidence: vec![],
-            }],
+    fn v7_story_memory_migrates_cleanly_to_v8_without_data_loss() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
+        conn.execute_batch(MIGRATION_1_SQL).expect("m1");
+        conn.execute_batch("ALTER TABLE agent_tasks ADD COLUMN output_json TEXT;")
+            .expect("m2");
+        conn.execute_batch(MIGRATION_3_SQL).expect("m3");
+        conn.execute_batch(MIGRATION_4_SQL).expect("m4");
+        conn.execute_batch(MIGRATION_5_SQL).expect("m5");
+        conn.execute_batch(MIGRATION_6_SQL).expect("m6");
+        conn.execute_batch(MIGRATION_7_SQL).expect("m7");
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+             INSERT INTO schema_migrations(version, applied_at_ms)
+             VALUES (1,1),(2,1),(3,1),(4,1),(5,1),(6,1),(7,1);",
         )
-        .expect("inferred claim succeeds");
+        .expect("migrations");
+        conn.execute(
+            "INSERT INTO story_entities(series_stable_id, kind, canonical_key, display_name, source, created_at_ms, updated_at_ms)
+             VALUES ('tmdb:tv:5', 'character', '林远', '林远', 'chat', 1, 1)",
+            [],
+        )
+        .expect("entity");
+        let eid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO story_entity_aliases(series_stable_id, entity_id, alias, alias_key, source, created_at_ms)
+             VALUES ('tmdb:tv:5', ?1, '小林', '小林', 'chat', 1)",
+            params![eid],
+        )
+        .expect("alias");
+        conn.execute(
+            "INSERT INTO story_claims(
+                series_stable_id, kind, epistemic, status, subject_entity_id,
+                title, summary, dedupe_key, revealed_season, revealed_episode, revealed_ms,
+                confidence, source_agent, created_at_ms, updated_at_ms
+             ) VALUES ('tmdb:tv:5', 'event', 'observed', 'active', ?1, '旧案', '摘要', 'k1', 1, 1, 1000, 0.9, 'chat', 1, 1)",
+            params![eid],
+        )
+        .expect("claim");
+        let cid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO story_evidence(claim_id, season_number, episode_number, start_ms, media_type, created_at_ms)
+             VALUES (?1, 1, 1, 1000, 'subtitle', 1)",
+            params![cid],
+        )
+        .expect("evidence");
 
-        // Different series cannot see tmdb:tv:1 memory
-        let other = db
+        let mut db = Database { connection: conn };
+        db.migrate().expect("migrate v7->v8");
+        assert_eq!(db.schema_version().expect("version"), 8);
+        let fk_errors: i64 = db
+            .connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .expect("fk check");
+        assert_eq!(fk_errors, 0);
+
+        let res = db
             .repository()
             .query_story_memory(
-                "tmdb:tv:2",
+                "tmdb:tv:5",
                 &StoryQueryParams {
                     query: None,
-                    entity_names: vec![],
+                    entity_names: vec!["小林".into()],
                     kinds: vec![],
                     scope: StorySpoilerScope::FullSeries,
-                    limit: 20,
+                    limit: 10,
                 },
             )
-            .expect("other series");
-        assert!(other.entities.is_empty());
-        assert!(other.claims.is_empty());
+            .expect("query migrated");
+        assert_eq!(res.entities.len(), 1);
+        assert_eq!(res.claims.len(), 1);
+        assert_eq!(res.claims[0].evidence.len(), 1);
+    }
+
+    #[test]
+    fn chapter_summaries_and_coverage_respect_spoiler_scope() {
+        let db = Database::open_in_memory().expect("open");
+        let repo = db.repository();
+        let series_id = repo
+            .insert_series(&NewSeries::new("tmdb:tv:42", "Demo", "tmdb"))
+            .expect("series");
+        let mut ep1_in = NewEpisode::new(series_id, "s01e01", "tmdb");
+        ep1_in.season_number = Some(1);
+        ep1_in.episode_number = Some(1);
+        let ep1 = repo.insert_episode(&ep1_in).expect("ep1");
+        let mut ep2_in = NewEpisode::new(series_id, "s01e02", "tmdb");
+        ep2_in.season_number = Some(1);
+        ep2_in.episode_number = Some(2);
+        let ep2 = repo.insert_episode(&ep2_in).expect("ep2");
+
+        let mut ch1 = NewChapter::new(ep1, "c1", 0, 30_000, "agent");
+        ch1.title = Some("雨夜开端".into());
+        ch1.mainline = Some("林远收到神秘信件".into());
+        ch1.status = "published".into();
+        repo.insert_chapter(&ch1).expect("ch1");
+
+        let mut ch2 = NewChapter::new(ep2, "c2", 0, 30_000, "agent");
+        ch2.title = Some("第二集揭秘".into());
+        ch2.mainline = Some("揭晓幕后真凶".into());
+        ch2.status = "published".into();
+        repo.insert_chapter(&ch2).expect("ch2");
+
+        let ep1_scope = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 1,
+            position_ms: 15_000,
+        };
+        let visible = repo
+            .list_series_chapters_in_scope("tmdb:tv:42", ep1_scope, None, 10)
+            .expect("ep1 chapters");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].title.as_deref(), Some("雨夜开端"));
+        assert_eq!(
+            repo.count_analyzed_chapter_episodes("tmdb:tv:42", ep1_scope)
+                .expect("ep1 count"),
+            1
+        );
+        assert_eq!(
+            repo.count_analyzed_chapter_episodes("tmdb:tv:42", StorySpoilerScope::FullSeries)
+                .expect("full count"),
+            2
+        );
     }
 }

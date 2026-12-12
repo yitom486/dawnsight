@@ -28,10 +28,11 @@ pub use models::{
 };
 pub use schema::CURRENT_SCHEMA_VERSION;
 pub use story_memory::{
-    normalize_story_key, StoryClaimInput, StoryClaimRecord, StoryEntityInput, StoryEntityRecord,
-    StoryEvidenceInput, StoryEvidenceRecord, StoryMemoryWriteSummary, StoryQueryParams,
-    StoryQueryResult, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS,
-    VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    normalize_story_key, AmbiguousAliasNotice, StoryAliasInput, StoryBatchWriteReport,
+    StoryChapterSummary, StoryClaimInput, StoryClaimRecord, StoryEntityInput, StoryEntityRecord,
+    StoryEvidenceInput, StoryEvidenceRecord, StoryItemOutcome, StoryMemoryWriteSummary,
+    StoryQueryParams, StoryQueryResult, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
+    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use subtitle_index::{
     resolve_series_stable_id, EntitySubtitleEpisodeHit, StorySpoilerScope, SubtitleCueInput,
@@ -49,7 +50,7 @@ use migration::validate_episode_migration;
 use models::*;
 use schema::{
     MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL,
-    MIGRATION_7_SQL,
+    MIGRATION_7_SQL, MIGRATION_8_SQL,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -407,7 +408,76 @@ impl Database {
                 "commit migrations",
                 error,
             )
-        })
+        })?;
+
+        if current_version < 8 {
+            // SQLite requires disabling foreign_keys outside a transaction before
+            // rebuilding parent/child tables (`story_claims` & `story_evidence`).
+            self.connection
+                .pragma_update(None, "foreign_keys", "OFF")
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "disable foreign keys for v8 migration",
+                        error,
+                    )
+                })?;
+            let v8_result: DatabaseResult<()> = (|| {
+                let tx = self.connection.transaction().map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "begin v8 migration transaction",
+                        error,
+                    )
+                })?;
+                tx.execute_batch(MIGRATION_8_SQL).map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "apply v8 story memory hardening migration",
+                        error,
+                    )
+                })?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+                     VALUES (?1, ?2)",
+                    params![8_i64, now_ms()],
+                )
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "record v8 story memory hardening migration",
+                        error,
+                    )
+                })?;
+                tx.commit().map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "commit v8 migration",
+                        error,
+                    )
+                })
+            })();
+            let restore_fk = self
+                .connection
+                .pragma_update(None, "foreign_keys", "ON")
+                .map_err(|error| {
+                    DatabaseError::sqlite(
+                        DatabaseErrorCode::MigrationFailed,
+                        "应用数据存储初始化失败，请重试",
+                        "restore foreign keys after v8 migration",
+                        error,
+                    )
+                });
+            v8_result?;
+            restore_fk?;
+        }
+
+        Ok(())
     }
 
     pub fn schema_version(&self) -> DatabaseResult<u32> {

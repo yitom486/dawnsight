@@ -40,6 +40,12 @@ pub struct PromptAnchor {
     /// the historical 60-second default when this field is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_window_radius_sec: Option<u64>,
+    /// Host-frozen maximum spoiler scope allowed for this turn
+    /// (`"up_to_anchor"` | `"up_to_episode"` | `"full_series"`).
+    /// Omitted values default strictly to `"up_to_anchor"`; models can narrow
+    /// within this cap but can never expand beyond it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_spoiler_scope: Option<String>,
 }
 
 /// Current-episode plot kept on disk for MCP; also inlined into the prompt
@@ -355,6 +361,7 @@ mod tests {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some("online:en".into()),
                 transcript_window_radius_sec: None,
+                max_spoiler_scope: None,
             }),
             online: Some(OnlineMediaSnapshot {
                 media_id: "youtube:e2e".into(),
@@ -444,6 +451,7 @@ mod tests {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some("embedded:2".into()),
                 transcript_window_radius_sec: None,
+                max_spoiler_scope: None,
             }),
             current_episode: Some(CurrentEpisodeLite {
                 season: Some(1),
@@ -600,5 +608,6 @@ mod tests {
         });
         let anchor: PromptAnchor = serde_json::from_value(legacy).expect("legacy anchor");
         assert_eq!(anchor.transcript_window_radius_sec, None);
+        assert_eq!(anchor.max_spoiler_scope, None);
     }
 }

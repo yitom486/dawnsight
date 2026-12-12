@@ -23,6 +23,7 @@ pub struct McpPromptContext {
     pub duration_ms: Option<u64>,
     pub subtitle_choice_id: Option<String>,
     pub transcript_window_radius_sec: Option<u64>,
+    pub max_spoiler_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -139,6 +140,7 @@ impl PromptSnapshotState {
                 .and_then(|ctx| ctx.subtitle_choice_id.clone())
                 .filter(|value| !value.trim().is_empty()),
             transcript_window_radius_sec: context.and_then(|ctx| ctx.transcript_window_radius_sec),
+            max_spoiler_scope: context.and_then(|ctx| ctx.max_spoiler_scope.clone()),
         });
 
         Ok(SnapshotBuildResult {

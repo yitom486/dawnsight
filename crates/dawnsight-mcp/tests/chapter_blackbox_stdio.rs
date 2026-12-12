@@ -246,6 +246,7 @@ fn fixture(scenario: &str) -> Fixture {
             sent_at_ms: 1,
             subtitle_choice_id: Some(choice_id.clone()),
             transcript_window_radius_sec: Some(3),
+            max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
             vision_capable: true,
@@ -1287,9 +1288,9 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         Some(0)
     );
 
-    // Explicit full_series scope crosses into S01E02 and automatically matches
-    // S01E02's own sidecar subtitle without leaking it in the default scope.
-    let entity_timeline_full = chat.call(
+    // Model requesting full_series without host maxSpoilerScope authorization is clamped
+    // back to up_to_anchor so it cannot self-escalate past the spoiler boundary.
+    let entity_timeline_clamped = chat.call(
         "dawnsight_get_entity_timeline",
         json!({
             "names": ["固定角色"],
@@ -1302,21 +1303,28 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
                     .to_string_lossy()
             )
         }),
-        "entity_timeline_full_series",
+        "entity_timeline_clamped",
         &mut chat_log,
     );
     assert!(
-        !is_tool_error(&entity_timeline_full),
-        "entity timeline full_series failed: {entity_timeline_full}"
+        !is_tool_error(&entity_timeline_clamped),
+        "entity timeline clamped failed: {entity_timeline_clamped}"
     );
-    let entity_full_payload = text_payload(&entity_timeline_full);
-    assert_eq!(entity_full_payload["spoilerScope"], json!("full_series"));
-    assert_eq!(entity_full_payload["entities"][0]["episodeCount"], json!(2));
+    // This fixture carries chapterTask with spoiler_boundary="episode", so requesting
+    // full_series is clamped to up_to_episode and S01E02 is still excluded.
+    let entity_clamped_payload = text_payload(&entity_timeline_clamped);
     assert_eq!(
-        entity_full_payload["skippedEpisodes"]
-            .as_array()
-            .map(Vec::len),
-        Some(0)
+        entity_clamped_payload["spoilerScope"],
+        json!("up_to_episode")
+    );
+    assert_eq!(
+        entity_clamped_payload["maxAllowedScope"],
+        json!("up_to_episode")
+    );
+    assert_eq!(entity_clamped_payload["scopeClamped"], json!(true));
+    assert_eq!(
+        entity_clamped_payload["entities"][0]["episodeCount"],
+        json!(1)
     );
 
     for (tool, arguments) in [
@@ -2158,25 +2166,102 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
     assert!(!is_tool_error(&rec2), "dedup record failed: {rec2}");
     assert_eq!(text_payload(&rec2)["evidenceAdded"], json!(0));
 
-    // 4. Query by alias retrieves the canonicalized entity & merged claim; future reveal still hidden.
+    // 4. Query by alias retrieves the canonicalized entity, merged claim, and coverage;
+    //    future Ep 2 reveal stays hidden even if the model requests full_series without host opt-in!
     let warm = chat.call(
         "dawnsight_query_story",
-        json!({ "entities": ["小固"], "includeTranscriptFallback": false }),
-        "query_story_by_alias",
+        json!({ "entity": "小固", "scope": "full_series", "includeTranscriptFallback": false }),
+        "query_story_by_alias_clamped",
         &mut log,
     );
     assert!(!is_tool_error(&warm), "alias query failed: {warm}");
     let warm_payload = text_payload(&warm);
     assert_eq!(warm_payload["memoryStatus"], json!("populated"));
+    assert_eq!(warm_payload["spoilerScope"], json!("up_to_anchor"));
+    assert_eq!(warm_payload["maxAllowedScope"], json!("up_to_anchor"));
+    assert_eq!(warm_payload["scopeClamped"], json!(true));
     assert_eq!(
         warm_payload["entities"][0]["displayName"],
         json!("固定角色")
     );
     assert_eq!(warm_payload["claims"].as_array().map(Vec::len), Some(1));
     assert_eq!(warm_payload["claims"][0]["subject"], json!("固定角色"));
+    assert_eq!(warm_payload["coverage"]["episodesInScope"], json!(1));
+    assert_eq!(
+        warm_payload["coverage"]["indexedSubtitleEpisodes"],
+        json!(1)
+    );
     assert!(!warm_payload.to_string().contains("第二集大反转"));
 
-    // 5. Explicit full_series scope reveals the pre-seeded S01E02 twist too.
+    // 4b. Partial-success batch: 2 distinct characters sharing alias "陈总" + 1 valid disputed claim +
+    //     1 out-of-bounds future claim in the same call -> valid items persist, invalid is rejected per-item.
+    let partial = chat.call(
+        "dawnsight_record_story_memory",
+        json!({
+            "entities": [
+                { "name": "陈父", "aliases": ["陈总"], "firstSeenSeason": 1, "firstSeenEpisode": 1, "firstSeenMs": 500 },
+                { "name": "陈子", "aliases": ["陈总"], "firstSeenSeason": 1, "firstSeenEpisode": 1, "firstSeenMs": 1_000 }
+            ],
+            "claims": [
+                {
+                    "kind": "fact",
+                    "epistemic": "inferred",
+                    "status": "disputed",
+                    "subject": "陈父",
+                    "title": "旧案关联存疑",
+                    "summary": "目前线索表明陈父与旧案可能有关，但尚未证实。"
+                },
+                {
+                    "kind": "reveal",
+                    "epistemic": "inferred",
+                    "title": "越界未来剧透",
+                    "summary": "不应写入",
+                    "revealedSeason": 1,
+                    "revealedEpisode": 2,
+                    "revealedMs": 500
+                }
+            ]
+        }),
+        "record_story_partial_batch",
+        &mut log,
+    );
+    assert!(
+        !is_tool_error(&partial),
+        "partial batch should succeed for valid items: {partial}"
+    );
+    let partial_payload = text_payload(&partial);
+    assert_eq!(partial_payload["acceptedCount"], json!(3));
+    assert_eq!(partial_payload["rejectedCount"], json!(1));
+    assert_eq!(
+        partial_payload["claimResults"][0]["status"],
+        json!("accepted")
+    );
+    assert_eq!(
+        partial_payload["claimResults"][1]["status"],
+        json!("rejected")
+    );
+
+    // Shared alias "陈总" returns both candidates with ambiguousAliases notice (no false merge).
+    let ambig = chat.call(
+        "dawnsight_query_story",
+        json!({ "entity": "陈总", "includeTranscriptFallback": false }),
+        "query_story_ambiguous_alias",
+        &mut log,
+    );
+    assert!(!is_tool_error(&ambig), "ambiguous query failed: {ambig}");
+    let ambig_payload = text_payload(&ambig);
+    assert_eq!(ambig_payload["entities"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        ambig_payload["ambiguousAliases"][0]["candidates"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+
+    // 5. Once the host explicitly authorizes full_series on the trusted snapshot,
+    //    scope='full_series' is no longer clamped and reveals the pre-seeded S01E02 twist.
+    snapshot.anchor.as_mut().expect("anchor").max_spoiler_scope = Some("full_series".into());
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("full_series snapshot");
     let full = chat.call(
         "dawnsight_query_story",
         json!({ "scope": "full_series", "includeTranscriptFallback": false }),
@@ -2186,7 +2271,8 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
     assert!(!is_tool_error(&full), "full query failed: {full}");
     let full_payload = text_payload(&full);
     assert_eq!(full_payload["spoilerScope"], json!("full_series"));
-    assert_eq!(full_payload["claims"].as_array().map(Vec::len), Some(2));
+    assert_eq!(full_payload["scopeClamped"], json!(false));
+    assert_eq!(full_payload["claims"].as_array().map(Vec::len), Some(3));
     assert!(full_payload.to_string().contains("第二集大反转"));
 
     // 6. Boundary & anti-spoiler write rejections leave SQLite untouched.
@@ -2242,7 +2328,7 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
         assert!(!msg.contains("serde"));
     }
 
-    // Verify SQLite directly: still exactly 2 claims (1 seeded + 1 recorded, zero dirty writes).
+    // Verify SQLite directly: still exactly 3 claims (1 seeded + 1 recorded + 1 partial-batch valid, zero dirty writes).
     let db = Database::open(&fixture.database_path).expect("reopen db");
     let db_state = db
         .repository()
@@ -2257,7 +2343,7 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
             },
         )
         .expect("direct sqlite verification");
-    assert_eq!(db_state.claims.len(), 2);
+    assert_eq!(db_state.claims.len(), 3);
 
     // 7. Unauthorized profiles cannot list or call either story tool.
     for profile in ["subtitle-workshop", "no-tools"] {

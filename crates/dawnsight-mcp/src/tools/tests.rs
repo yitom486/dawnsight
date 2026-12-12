@@ -31,6 +31,7 @@ fn seek_snapshot() -> DawnsightMcpSnapshot {
             sent_at_ms: 0,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         }),
         ..DawnsightMcpSnapshot::empty()
     }
@@ -179,7 +180,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
     let previous_db = std::env::var(crate::DATABASE_PATH_ENV).ok();
     std::env::set_var(crate::DATABASE_PATH_ENV, &db_path);
 
-    let snapshot = DawnsightMcpSnapshot {
+    let mut snapshot = DawnsightMcpSnapshot {
         anchor: Some(PromptAnchor {
             media_path: ep1.to_string_lossy().into_owned(),
             media_title: Some("Demo S01E01".into()),
@@ -195,6 +196,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
                 root.join("Demo.S01E01.zh.srt").to_string_lossy()
             )),
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         }),
         ..DawnsightMcpSnapshot::empty()
     };
@@ -207,13 +209,30 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
             .expect("json");
     assert_eq!(anchor_payload["indexed"], json!(true));
     assert_eq!(anchor_payload["spoilerScope"], json!("up_to_anchor"));
+    assert_eq!(anchor_payload["scopeClamped"], json!(false));
     assert_eq!(anchor_payload["entities"][0]["episodeCount"], json!(1));
     assert_eq!(
         anchor_payload["entities"][0]["episodes"][0]["occurrences"],
         json!(1)
     );
 
-    // Explicit full_series scope: spans both S01E01 (2 hits) and S01E02 (auto-matched sidecar, 1 hit)
+    // Model requesting full_series WITHOUT host max_spoiler_scope authorization is clamped!
+    let clamped_res = entity_timeline(
+        &snapshot,
+        None,
+        &json!({ "names": ["吴贞喜"], "scope": "full_series" }),
+    )
+    .expect("clamped full_series timeline");
+    let clamped_payload: Value =
+        serde_json::from_str(clamped_res["content"][0]["text"].as_str().expect("text"))
+            .expect("json");
+    assert_eq!(clamped_payload["spoilerScope"], json!("up_to_anchor"));
+    assert_eq!(clamped_payload["maxAllowedScope"], json!("up_to_anchor"));
+    assert_eq!(clamped_payload["scopeClamped"], json!(true));
+    assert_eq!(clamped_payload["entities"][0]["episodeCount"], json!(1));
+
+    // Once host explicitly authorizes full_series on the frozen snapshot, full_series spans both episodes.
+    snapshot.anchor.as_mut().expect("anchor").max_spoiler_scope = Some("full_series".into());
     let full_res = entity_timeline(
         &snapshot,
         None,
@@ -224,6 +243,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
         serde_json::from_str(full_res["content"][0]["text"].as_str().expect("text")).expect("json");
     assert_eq!(full_payload["indexed"], json!(true));
     assert_eq!(full_payload["spoilerScope"], json!("full_series"));
+    assert_eq!(full_payload["scopeClamped"], json!(false));
     assert_eq!(full_payload["entities"][0]["episodeCount"], json!(2));
     assert_eq!(
         full_payload["entities"][0]["episodes"][0]["occurrences"],
@@ -370,6 +390,7 @@ fn capture_tool_returns_labeled_image_blocks() {
             sent_at_ms: 7,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
             vision_capable: true,
@@ -510,6 +531,7 @@ fn capture_tool_scene_mode_merges_cuts() {
             sent_at_ms: 9,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
             vision_capable: true,
@@ -655,6 +677,7 @@ fn episode_transcript_default_center_matches_anchor_episode() {
         sent_at_ms: 1,
         subtitle_choice_id: None,
         transcript_window_radius_sec: None,
+        max_spoiler_scope: None,
     };
     assert_eq!(episode_transcript_default_center(&anchor, 1, 2), 88_000);
     assert_eq!(episode_transcript_default_center(&anchor, 1, 3), 0);
@@ -717,6 +740,7 @@ fn online_snapshot_with_transcript() -> DawnsightMcpSnapshot {
             sent_at_ms: 1,
             subtitle_choice_id: Some("online:en".into()),
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
             vision_capable: false,
@@ -877,6 +901,7 @@ fn downloaded_cache_transcript_window_reads_process_cache() {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some(stored.choice_id.clone()),
                 transcript_window_radius_sec: None,
+                max_spoiler_scope: None,
             }),
             ..DawnsightMcpSnapshot::empty()
         };
@@ -1106,6 +1131,7 @@ fn audio_marks_tool_returns_silence_window() {
             sent_at_ms: 11,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
             vision_capable: false,

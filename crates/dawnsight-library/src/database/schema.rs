@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -330,6 +330,121 @@ CREATE INDEX IF NOT EXISTS idx_story_entities_series
     ON story_entities(series_stable_id, kind, canonical_key);
 CREATE INDEX IF NOT EXISTS idx_story_aliases_entity
     ON story_entity_aliases(entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_claims_series_reveal
+    ON story_claims(series_stable_id, revealed_season, revealed_episode, revealed_ms);
+CREATE INDEX IF NOT EXISTS idx_story_claims_subject
+    ON story_claims(series_stable_id, subject_entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_claims_object
+    ON story_claims(series_stable_id, object_entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_evidence_claim
+    ON story_evidence(claim_id, season_number, episode_number, start_ms);
+"#;
+
+/// Migration v8:
+/// 1. Allow shared aliases across distinct entities (`UNIQUE (entity_id, alias_key)`)
+///    and attach optional spoiler-checked reveal coordinates to aliases.
+/// 2. Expand `story_claims.status` to include `confirmed` and `disputed`.
+pub(super) const MIGRATION_8_SQL: &str = r#"
+CREATE TABLE story_entity_aliases_v8 (
+    id INTEGER PRIMARY KEY,
+    series_stable_id TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    alias TEXT NOT NULL,
+    alias_key TEXT NOT NULL,
+    revealed_season INTEGER CHECK (revealed_season IS NULL OR revealed_season >= 0),
+    revealed_episode INTEGER CHECK (revealed_episode IS NULL OR revealed_episode >= 0),
+    revealed_ms INTEGER CHECK (revealed_ms IS NULL OR revealed_ms >= 0),
+    source TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (entity_id) REFERENCES story_entities(id) ON DELETE CASCADE,
+    UNIQUE (entity_id, alias_key)
+);
+
+INSERT INTO story_entity_aliases_v8(
+    id, series_stable_id, entity_id, alias, alias_key,
+    revealed_season, revealed_episode, revealed_ms, source, created_at_ms
+)
+SELECT id, series_stable_id, entity_id, alias, alias_key,
+       NULL, NULL, NULL, source, created_at_ms
+FROM story_entity_aliases;
+
+DROP TABLE story_entity_aliases;
+ALTER TABLE story_entity_aliases_v8 RENAME TO story_entity_aliases;
+
+CREATE INDEX IF NOT EXISTS idx_story_aliases_entity
+    ON story_entity_aliases(entity_id);
+CREATE INDEX IF NOT EXISTS idx_story_aliases_series_key
+    ON story_entity_aliases(series_stable_id, alias_key);
+
+CREATE TABLE story_claims_v8 (
+    id INTEGER PRIMARY KEY,
+    series_stable_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('event', 'relation', 'fact', 'foreshadow', 'reveal')),
+    epistemic TEXT NOT NULL CHECK (epistemic IN ('observed', 'inferred')),
+    status TEXT NOT NULL CHECK (status IN ('active', 'confirmed', 'disputed', 'resolved', 'superseded')),
+    subject_entity_id INTEGER,
+    object_entity_id INTEGER,
+    predicate TEXT,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    revealed_season INTEGER NOT NULL CHECK (revealed_season >= 0),
+    revealed_episode INTEGER NOT NULL CHECK (revealed_episode >= 0),
+    revealed_ms INTEGER NOT NULL DEFAULT 0 CHECK (revealed_ms >= 0),
+    occurred_season INTEGER CHECK (occurred_season IS NULL OR occurred_season >= 0),
+    occurred_episode INTEGER CHECK (occurred_episode IS NULL OR occurred_episode >= 0),
+    occurred_ms INTEGER CHECK (occurred_ms IS NULL OR occurred_ms >= 0),
+    confidence REAL NOT NULL DEFAULT 0.8 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    source_agent TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (subject_entity_id) REFERENCES story_entities(id) ON DELETE SET NULL,
+    FOREIGN KEY (object_entity_id) REFERENCES story_entities(id) ON DELETE SET NULL,
+    UNIQUE (series_stable_id, dedupe_key)
+);
+
+INSERT INTO story_claims_v8(
+    id, series_stable_id, kind, epistemic, status,
+    subject_entity_id, object_entity_id, predicate,
+    title, summary, dedupe_key,
+    revealed_season, revealed_episode, revealed_ms,
+    occurred_season, occurred_episode, occurred_ms,
+    confidence, source_agent, created_at_ms, updated_at_ms
+)
+SELECT id, series_stable_id, kind, epistemic, status,
+       subject_entity_id, object_entity_id, predicate,
+       title, summary, dedupe_key,
+       revealed_season, revealed_episode, revealed_ms,
+       occurred_season, occurred_episode, occurred_ms,
+       confidence, source_agent, created_at_ms, updated_at_ms
+FROM story_claims;
+
+CREATE TABLE story_evidence_v8 (
+    id INTEGER PRIMARY KEY,
+    claim_id INTEGER NOT NULL,
+    season_number INTEGER NOT NULL CHECK (season_number >= 0),
+    episode_number INTEGER NOT NULL CHECK (episode_number >= 0),
+    start_ms INTEGER NOT NULL CHECK (start_ms >= 0),
+    end_ms INTEGER CHECK (end_ms IS NULL OR end_ms >= start_ms),
+    quote TEXT,
+    media_type TEXT NOT NULL DEFAULT 'subtitle' CHECK (media_type IN ('subtitle', 'frame', 'audio', 'video', 'metadata')),
+    created_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (claim_id) REFERENCES story_claims(id) ON DELETE CASCADE
+);
+
+INSERT INTO story_evidence_v8(
+    id, claim_id, season_number, episode_number, start_ms, end_ms,
+    quote, media_type, created_at_ms
+)
+SELECT id, claim_id, season_number, episode_number, start_ms, end_ms,
+       quote, media_type, created_at_ms
+FROM story_evidence;
+
+DROP TABLE story_evidence;
+DROP TABLE story_claims;
+ALTER TABLE story_claims_v8 RENAME TO story_claims;
+ALTER TABLE story_evidence_v8 RENAME TO story_evidence;
+
 CREATE INDEX IF NOT EXISTS idx_story_claims_series_reveal
     ON story_claims(series_stable_id, revealed_season, revealed_episode, revealed_ms);
 CREATE INDEX IF NOT EXISTS idx_story_claims_subject
