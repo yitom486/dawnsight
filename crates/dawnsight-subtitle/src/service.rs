@@ -13,6 +13,12 @@ const SIDECAR_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt"];
 pub struct SubtitleService;
 
 impl SubtitleService {
+    /// Discover supported sidecar subtitle files beside `media_path` without
+    /// spawning `ffprobe`/`ffmpeg`.
+    pub fn discover_sidecars(path: impl AsRef<Path>) -> Vec<PathBuf> {
+        discover_sidecars(path.as_ref())
+    }
+
     /// Embedded subtitle streams + sidecar files next to the video (same stem / stem.*).
     pub fn list_choices(path: impl AsRef<Path>) -> Result<Vec<SubtitleChoice>, SubtitleError> {
         Self::list_choices_with(path, None)

@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::snapshot::{DawnsightMcpSnapshot, PromptAnchor};
+use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_library::{load_library_index, resolve_episode_media_file};
 use dawnsight_subtitle::model::Cue;
 use dawnsight_subtitle::write;
 
-use super::context::resolve_group_key;
+use super::context::{host_max_spoiler_scope_with_coords, resolve_group_key};
 use super::{
     load_tool_transcript, require_anchor, resolve_paths, snapshot_duration_ms, text_result,
 };
@@ -84,10 +84,20 @@ pub(super) fn transcript_window(
 
 pub(super) fn episode_transcript(
     snapshot: &DawnsightMcpSnapshot,
+    chapter_task: Option<&ChapterTaskContext>,
     args: &Value,
 ) -> Result<Value, String> {
     let anchor = require_anchor(snapshot)?;
     let (season, episode) = parse_required_season_episode(args)?;
+    let max_allowed = host_max_spoiler_scope_with_coords(
+        anchor,
+        chapter_task,
+        anchor.season.unwrap_or(1),
+        anchor.episode.unwrap_or(1),
+    );
+    if !max_allowed.includes_episode(season, episode) {
+        return Err("请求的集数超出当前允许的防剧透范围".to_string());
+    }
     let (before_sec, after_sec) = parse_window_args(args, 60, 60);
     let default_center = episode_transcript_default_center(anchor, season, episode);
     let center_ms = parse_time_center_ms(args, default_center, None);
@@ -103,13 +113,16 @@ pub(super) fn episode_transcript(
     if !episode_media_path.is_file() {
         return Err("无法打开该集媒体文件".to_string());
     }
-    let lines = fetch_transcript_lines(
+    let lines: Vec<TranscriptLine> = fetch_transcript_lines(
         &episode_media_path,
         &choice_id,
         center_ms,
         before_sec,
         after_sec,
-    )?;
+    )?
+    .into_iter()
+    .filter(|line| max_allowed.allows_moment(season, episode, line.start_ms))
+    .collect();
     let payload = TranscriptWindowResult {
         center_ms,
         anchor_ms: anchor.position_ms,

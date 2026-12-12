@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -343,9 +343,18 @@ fn subtitle_source_fingerprint(episode_media_path: &Path, choice_id: &str) -> Op
     Some(format!("v1:{choice_id}:{len}:{modified_ms}"))
 }
 
+pub(super) struct SyncSeriesResult {
+    pub(super) skipped: Vec<(u32, u32, String)>,
+    pub(super) pending_episodes: usize,
+}
+
 /// 将剧集在防剧透范围内的分集字幕增量同步至 SQLite FTS5 索引。
 ///
-/// 文件指纹未变化的分集直接跳过解析，不重复触发磁盘读取或字幕提取。
+/// - 文件指纹未变化的分集直接跳过解析，不重复触发磁盘读取或字幕提取。
+/// - 自动清理已从媒体库移除分集的过期字幕索引。
+/// - 当指定 `max_new_episodes` / `max_elapsed_ms` 预算时，优先同步最近分集并在
+///   超预算时提前返回，通过 `pending_episodes` 告知上层尚有未索引分集。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_series_subtitles_in_scope(
     database: &mut Database,
     series_stable_id: &str,
@@ -354,22 +363,46 @@ pub(super) fn sync_series_subtitles_in_scope(
     group_key: &str,
     preferred_choice_id: &str,
     scope: StorySpoilerScope,
-) -> Vec<(u32, u32, String)> {
+    max_new_episodes: Option<usize>,
+    max_elapsed_ms: Option<u128>,
+) -> SyncSeriesResult {
+    // Prune stale index entries for episodes deleted from the library index.
+    let all_valid_episodes: Vec<(u32, u32)> = index
+        .files
+        .iter()
+        .filter(|file| file.group_key == group_key && file.episode.is_some())
+        .map(|file| (file.season.unwrap_or(1), file.episode.unwrap_or(0)))
+        .collect();
+    if let Err(error) = database.prune_stale_subtitle_sources(series_stable_id, &all_valid_episodes)
+    {
+        tracing::warn!(
+            details = ?error.details,
+            "failed to prune stale subtitle index sources"
+        );
+    }
+
     let mut files: Vec<_> = index
         .files
         .iter()
         .filter(|file| file.group_key == group_key && file.episode.is_some())
         .filter(|file| scope.includes_episode(file.season.unwrap_or(1), file.episode.unwrap_or(0)))
         .collect();
-    files.sort_by_key(|file| {
-        (
-            file.season.unwrap_or(1),
-            file.episode.unwrap_or(0),
-            file.file_name.clone(),
-        )
+    // Index newest/closest episodes first when a budget applies so current-arc
+    // context is immediately available on cold start.
+    files.sort_by(|a, b| {
+        (b.season.unwrap_or(1), b.episode.unwrap_or(0), &a.file_name).cmp(&(
+            a.season.unwrap_or(1),
+            a.episode.unwrap_or(0),
+            &b.file_name,
+        ))
     });
 
+    let started = Instant::now();
     let mut skipped = Vec::new();
+    let mut newly_indexed = 0usize;
+    let mut pending_episodes = 0usize;
+    let mut budget_exhausted = false;
+
     for file in files {
         let season = file.season.unwrap_or(1);
         let episode = file.episode.unwrap_or(0);
@@ -388,6 +421,15 @@ pub(super) fn sync_series_subtitles_in_scope(
                     continue;
                 }
             }
+        }
+
+        if budget_exhausted
+            || max_new_episodes.is_some_and(|cap| newly_indexed >= cap)
+            || max_elapsed_ms.is_some_and(|cap| started.elapsed().as_millis() >= cap)
+        {
+            budget_exhausted = true;
+            pending_episodes += 1;
+            continue;
         }
 
         match load_tool_transcript(&episode_media_path, &resolved_choice) {
@@ -420,6 +462,8 @@ pub(super) fn sync_series_subtitles_in_scope(
                         "failed to persist subtitle fts5 index"
                     );
                     skipped.push((season, episode, error.message));
+                } else {
+                    newly_indexed += 1;
                 }
             }
             Err(reason) => {
@@ -427,7 +471,11 @@ pub(super) fn sync_series_subtitles_in_scope(
             }
         }
     }
-    skipped
+    skipped.sort_by_key(|(s, e, _)| (*s, *e));
+    SyncSeriesResult {
+        skipped,
+        pending_episodes,
+    }
 }
 
 /// 纯函数聚合：名字 × 台词集上做大小写不敏感子串匹配，输出逐集命中
@@ -577,7 +625,7 @@ pub(super) fn entity_timeline(
     let (aggregated, skipped, indexed) = if let Some(mut db) = database {
         let series_stable_id =
             resolve_series_stable_id(Some(&index), Some(&group_key), None, &media_path);
-        let skipped = sync_series_subtitles_in_scope(
+        let sync_result = sync_series_subtitles_in_scope(
             &mut db,
             &series_stable_id,
             &root,
@@ -585,7 +633,10 @@ pub(super) fn entity_timeline(
             &group_key,
             &choice_id,
             scope,
+            None,
+            None,
         );
+        let skipped = sync_result.skipped;
         let repo = db.repository();
         let mut entities = Vec::with_capacity(names.len());
         for name in &names {

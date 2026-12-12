@@ -10,7 +10,7 @@
 //!   foreshadowing, reveals) with per-item Rust validation, spoiler ceilings,
 //!   and evidence grounding.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use dawnsight_core::tool_contract as contract;
@@ -33,10 +33,15 @@ use super::{require_anchor, resolve_paths, text_result};
 
 const MAX_QUERY_CHARS: usize = 120;
 const MAX_ENTITY_FILTER: usize = 8;
+const MAX_KEYWORDS_FILTER: usize = 8;
 const MAX_WRITE_ENTITIES: usize = 12;
 const MAX_WRITE_CLAIMS: usize = 12;
-const MAX_FALLBACK_HITS: usize = 8;
+const MAX_FALLBACK_HITS: usize = 10;
+const MAX_HITS_PER_EPISODE: usize = 2;
 const MAX_CHAPTER_SUMMARIES: usize = 10;
+const SYNC_QUERY_MAX_NEW_EPISODES: usize = 8;
+const SYNC_QUERY_MAX_ELAPSED_MS: u128 = 2_000;
+const EVIDENCE_SUBTITLE_TOLERANCE_MS: u64 = 10_000;
 
 pub(crate) fn tool_json(name: &str) -> Option<Value> {
     if name == contract::TOOL_QUERY_STORY {
@@ -47,6 +52,11 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS },
+                    "keywords": {
+                        "type": "array",
+                        "maxItems": MAX_KEYWORDS_FILTER,
+                        "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+                    },
                     "entity": { "type": "string", "minLength": 1, "maxLength": 120 },
                     "entities": {
                         "type": "array",
@@ -176,6 +186,8 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct QueryStoryArgs {
     query: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
     entity: Option<String>,
     #[serde(default)]
     entities: Vec<String>,
@@ -516,6 +528,236 @@ fn count_library_episodes_in_scope(
     count.max(1)
 }
 
+struct EnrichedTranscriptHit {
+    hit: SubtitleSearchHit,
+    matched_terms: Vec<String>,
+    score: usize,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+/// Expand search terms from explicit `keywords`, requested `entities`,
+/// spoiler-visible aliases of matched entities, and tokenized clauses of `query`.
+fn build_hybrid_search_terms(
+    query: Option<&str>,
+    keywords: &[String],
+    entity_filters: &[String],
+    matched_entities: &[dawnsight_library::StoryEntityRecord],
+) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push_term = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 64 {
+            return;
+        }
+        let lower = trimmed.to_lowercase();
+        if seen.insert(lower) {
+            terms.push(trimmed.to_string());
+        }
+    };
+
+    for kw in keywords.iter().take(MAX_KEYWORDS_FILTER) {
+        push_term(kw);
+    }
+    for entity in entity_filters {
+        push_term(entity);
+    }
+    // Automatically expand matched entities' display names & spoiler-visible aliases!
+    for entity in matched_entities.iter().take(6) {
+        push_term(&entity.display_name);
+        for alias in entity.aliases.iter().take(4) {
+            push_term(alias);
+        }
+    }
+    if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+        // Short queries (<= 12 chars) stay intact as exact phrases; longer natural
+        // language questions split on punctuation/whitespace so FTS5 still finds clues.
+        if q.chars().count() <= 12 {
+            push_term(q);
+        } else {
+            for segment in q.split(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '？' | '?'
+                            | '。'
+                            | '，'
+                            | ','
+                            | '、'
+                            | '！'
+                            | '!'
+                            | '；'
+                            | ';'
+                            | '：'
+                            | ':'
+                            | '（'
+                            | '）'
+                            | '('
+                            | ')'
+                            | '“'
+                            | '”'
+                            | '"'
+                            | '\''
+                    )
+            }) {
+                let cleaned = segment
+                    .trim()
+                    .trim_start_matches("为什么")
+                    .trim_start_matches("怎么")
+                    .trim_start_matches("是否")
+                    .trim_start_matches("请问")
+                    .trim();
+                if cleaned.chars().count() >= 2 {
+                    push_term(cleaned);
+                }
+            }
+            push_term(q);
+        }
+    }
+    terms.into_iter().take(12).collect()
+}
+
+/// Run multi-term FTS5 search with relevance scoring, balanced cross-episode
+/// sampling (preventing Episode 1 from crowding out later episodes), and
+/// spoiler-safe neighbor cue context.
+fn collect_ranked_transcript_hits(
+    database: &Database,
+    series_stable_id: &str,
+    terms: &[String],
+    scope: StorySpoilerScope,
+) -> Vec<EnrichedTranscriptHit> {
+    type CueKey = (u32, u32, u64, u32);
+    let repo = database.repository();
+    let mut by_key: HashMap<CueKey, (SubtitleSearchHit, Vec<String>)> = HashMap::new();
+
+    for term in terms {
+        if let Ok(hits) = repo.search_series_subtitles(series_stable_id, term, scope, 24) {
+            for hit in hits {
+                let key = (hit.season, hit.episode, hit.start_ms, hit.cue_index);
+                by_key
+                    .entry(key)
+                    .and_modify(|(_, matched)| {
+                        if !matched.iter().any(|existing| existing == term) {
+                            matched.push(term.clone());
+                        }
+                    })
+                    .or_insert_with(|| (hit, vec![term.clone()]));
+            }
+        }
+    }
+
+    let mut candidates: Vec<(SubtitleSearchHit, Vec<String>, usize)> = by_key
+        .into_values()
+        .map(|(hit, matched)| {
+            let score = matched.len() * 10
+                + matched
+                    .iter()
+                    .map(|t| t.chars().count().min(6))
+                    .sum::<usize>();
+            (hit, matched, score)
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        b.2.cmp(&a.2).then_with(|| {
+            (b.0.season, b.0.episode, b.0.start_ms).cmp(&(a.0.season, a.0.episode, a.0.start_ms))
+        })
+    });
+
+    // Balanced sampling pass: take up to MAX_HITS_PER_EPISODE per episode first
+    // so hits span across episodes rather than saturating on Episode 1.
+    let mut selected = Vec::new();
+    let mut overflow = Vec::new();
+    let mut per_episode_count: HashMap<(u32, u32), usize> = HashMap::new();
+    for item in candidates {
+        let ep_key = (item.0.season, item.0.episode);
+        let count = per_episode_count.entry(ep_key).or_insert(0);
+        if *count < MAX_HITS_PER_EPISODE {
+            *count += 1;
+            selected.push(item);
+            if selected.len() >= MAX_FALLBACK_HITS {
+                break;
+            }
+        } else {
+            overflow.push(item);
+        }
+    }
+    if selected.len() < MAX_FALLBACK_HITS {
+        for item in overflow {
+            selected.push(item);
+            if selected.len() >= MAX_FALLBACK_HITS {
+                break;
+            }
+        }
+    }
+
+    selected
+        .into_iter()
+        .map(|(hit, matched_terms, score)| {
+            let (before, after) = repo
+                .get_subtitle_neighbor_context(
+                    series_stable_id,
+                    hit.season,
+                    hit.episode,
+                    hit.cue_index,
+                    scope,
+                )
+                .unwrap_or((None, None));
+            EnrichedTranscriptHit {
+                hit,
+                matched_terms,
+                score,
+                before,
+                after,
+            }
+        })
+        .collect()
+}
+
+fn known_episode_exists_and_duration(
+    database: &Database,
+    resolved: &ResolvedSeriesScope,
+    anchor: &PromptAnchor,
+    season: u32,
+    episode: u32,
+) -> (Option<bool>, Option<u64>) {
+    let mut exists: Option<bool> = None;
+    let mut duration_ms: Option<u64> = None;
+
+    if (season, episode) == (resolved.season, resolved.episode) {
+        exists = Some(true);
+        duration_ms = anchor.duration_ms;
+    }
+
+    if let (Some(index), Some(group_key)) = (
+        resolved.library_index.as_ref(),
+        resolved.group_key.as_deref(),
+    ) {
+        let group_episodes: Vec<(u32, u32)> = index
+            .files
+            .iter()
+            .filter(|file| file.group_key == group_key && file.episode.is_some())
+            .map(|file| (file.season.unwrap_or(1), file.episode.unwrap_or(0)))
+            .collect();
+        if !group_episodes.is_empty() {
+            exists = Some(group_episodes.contains(&(season, episode)));
+        }
+    }
+
+    let episode_key = format!("s{season:02}e{episode:02}");
+    if let Ok(Some(ep)) = database
+        .repository()
+        .get_episode_by_identity(&resolved.series_stable_id, &episode_key)
+    {
+        exists = Some(true);
+        if duration_ms.is_none() {
+            duration_ms = ep.duration_ms.and_then(|v| u64::try_from(v).ok());
+        }
+    }
+
+    (exists, duration_ms)
+}
+
 pub(super) fn query_story(
     snapshot: &DawnsightMcpSnapshot,
     chapter_task: Option<&ChapterTaskContext>,
@@ -602,18 +844,16 @@ pub(super) fn query_story(
         )
         .unwrap_or_default();
 
-    let mut fallback_hits: Vec<SubtitleSearchHit> = Vec::new();
-    if include_fallback && memory.claims.len() < 3 {
-        let mut terms: Vec<String> = Vec::new();
-        if let Some(ref q) = query {
-            terms.push(q.clone());
-        }
-        for entity in &entity_filters {
-            let trimmed = entity.trim();
-            if !trimmed.is_empty() && !terms.iter().any(|existing| existing == trimmed) {
-                terms.push(trimmed.to_string());
-            }
-        }
+    let mut fallback_hits: Vec<EnrichedTranscriptHit> = Vec::new();
+    let mut pending_episodes = 0usize;
+    let has_explicit_keywords = parsed.keywords.iter().any(|k| !k.trim().is_empty());
+    if include_fallback && (memory.claims.len() < 5 || has_explicit_keywords) {
+        let terms = build_hybrid_search_terms(
+            query.as_deref(),
+            &parsed.keywords,
+            &entity_filters,
+            &memory.entities,
+        );
         if !terms.is_empty() {
             if let (Some(root), Some(index), Some(group_key), Some(choice_id)) = (
                 resolved.root.as_deref(),
@@ -624,7 +864,7 @@ pub(super) fn query_story(
                     .as_deref()
                     .filter(|id| !id.trim().is_empty()),
             ) {
-                let _ = sync_series_subtitles_in_scope(
+                let sync_res = sync_series_subtitles_in_scope(
                     &mut database,
                     &resolved.series_stable_id,
                     root,
@@ -632,32 +872,17 @@ pub(super) fn query_story(
                     group_key,
                     choice_id,
                     scope,
+                    Some(SYNC_QUERY_MAX_NEW_EPISODES),
+                    Some(SYNC_QUERY_MAX_ELAPSED_MS),
                 );
+                pending_episodes = sync_res.pending_episodes;
             }
-            let repo = database.repository();
-            let mut seen_hits = HashSet::new();
-            for term in terms.iter().take(4) {
-                if let Ok(hits) = repo.search_series_subtitles(
-                    &resolved.series_stable_id,
-                    term,
-                    scope,
-                    MAX_FALLBACK_HITS,
-                ) {
-                    for hit in hits {
-                        let key = (hit.season, hit.episode, hit.start_ms, hit.cue_index);
-                        if seen_hits.insert(key) {
-                            fallback_hits.push(hit);
-                            if fallback_hits.len() >= MAX_FALLBACK_HITS {
-                                break;
-                            }
-                        }
-                    }
-                }
-                if fallback_hits.len() >= MAX_FALLBACK_HITS {
-                    break;
-                }
-            }
-            fallback_hits.sort_by_key(|hit| (hit.season, hit.episode, hit.start_ms));
+            fallback_hits = collect_ranked_transcript_hits(
+                &database,
+                &resolved.series_stable_id,
+                &terms,
+                scope,
+            );
         }
     }
 
@@ -774,14 +999,18 @@ pub(super) fn query_story(
 
     let fallback_json: Vec<Value> = fallback_hits
         .into_iter()
-        .map(|hit| {
+        .map(|entry| {
             json!({
-                "season": hit.season,
-                "episode": hit.episode,
-                "startMs": hit.start_ms,
-                "endMs": hit.end_ms,
-                "text": hit.text,
-                "ref": format_episode_ref(hit.season, hit.episode, hit.start_ms),
+                "season": entry.hit.season,
+                "episode": entry.hit.episode,
+                "startMs": entry.hit.start_ms,
+                "endMs": entry.hit.end_ms,
+                "text": entry.hit.text,
+                "before": entry.before,
+                "after": entry.after,
+                "matchedTerms": entry.matched_terms,
+                "relevanceScore": entry.score,
+                "ref": format_episode_ref(entry.hit.season, entry.hit.episode, entry.hit.start_ms),
             })
         })
         .collect();
@@ -807,6 +1036,8 @@ pub(super) fn query_story(
             "episodesInScope": episodes_in_scope,
             "indexedSubtitleEpisodes": indexed_subtitle_episodes,
             "missingSubtitleEpisodes": episodes_in_scope.saturating_sub(indexed_subtitle_episodes),
+            "indexingPending": pending_episodes > 0,
+            "unindexedEpisodes": pending_episodes,
             "analyzedChapterEpisodes": analyzed_chapter_episodes,
             "entityCount": entity_count,
             "claimCount": claim_count,
@@ -991,9 +1222,28 @@ pub(super) fn record_story_memory(
 
     for (index, claim) in parsed.claims.into_iter().enumerate() {
         let label = claim.title.trim().to_string();
-        let revealed_season = claim.revealed_season.unwrap_or(anchor_season);
-        let revealed_episode = claim.revealed_episode.unwrap_or(anchor_episode);
+        // When revealed coordinates are omitted and grounded evidence is supplied,
+        // derive the default reveal coordinate from the latest evidence point so
+        // Chapter Agent (anchor position_ms=0) never backdates mid-episode events.
+        let latest_ev_coord = claim
+            .evidence
+            .iter()
+            .map(|ev| (ev.season, ev.episode, ev.start_ms))
+            .max();
+        let revealed_season = claim
+            .revealed_season
+            .or_else(|| latest_ev_coord.map(|(s, _, _)| s))
+            .unwrap_or(anchor_season);
+        let revealed_episode = claim
+            .revealed_episode
+            .or_else(|| latest_ev_coord.map(|(_, e, _)| e))
+            .unwrap_or(anchor_episode);
         let revealed_ms = claim.revealed_ms.unwrap_or_else(|| {
+            if let Some((es, ee, ems)) = latest_ev_coord {
+                if (es, ee) == (revealed_season, revealed_episode) {
+                    return ems;
+                }
+            }
             if (revealed_season, revealed_episode) == (anchor_season, anchor_episode) {
                 anchor.position_ms
             } else {
@@ -1020,13 +1270,40 @@ pub(super) fn record_story_memory(
                 evidence_error = Some("剧情记忆的证据位置不能超过当前观看进度".to_string());
                 break;
             }
+            let (ep_exists, ep_duration_ms) = known_episode_exists_and_duration(
+                &database, &resolved, anchor, ev.season, ev.episode,
+            );
+            if ep_exists == Some(false) {
+                evidence_error = Some("剧情记忆引用的分集不存在于当前剧集媒体库中".to_string());
+                break;
+            }
+            if let Some(duration) = ep_duration_ms {
+                if ev.start_ms > duration || check_ms > duration {
+                    evidence_error = Some("剧情记忆的证据时间超出该集真实时长".to_string());
+                    break;
+                }
+            }
+            let media_type = ev.media_type.unwrap_or_else(|| "subtitle".to_string());
+            if media_type.eq_ignore_ascii_case("subtitle") {
+                if let Ok(Some(false)) = database.repository().has_indexed_subtitle_near(
+                    &resolved.series_stable_id,
+                    ev.season,
+                    ev.episode,
+                    ev.start_ms,
+                    check_ms,
+                    EVIDENCE_SUBTITLE_TOLERANCE_MS,
+                ) {
+                    evidence_error = Some("证据时间附近未找到对应字幕，请核对时间戳".to_string());
+                    break;
+                }
+            }
             evidence_inputs.push(StoryEvidenceInput {
                 season: ev.season,
                 episode: ev.episode,
                 start_ms: ev.start_ms,
                 end_ms: ev.end_ms,
                 quote: ev.quote,
-                media_type: ev.media_type.unwrap_or_else(|| "subtitle".to_string()),
+                media_type,
             });
         }
         if let Some(reason) = evidence_error {

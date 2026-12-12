@@ -1,6 +1,10 @@
 //! Tauri boundary for the local index. These command names double as the
 //! application-side tool surface that a future ACP/MCP adapter may expose.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
+
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -31,10 +35,15 @@ pub async fn library_watch_start(
     on_event: Channel<LibraryScanEvent>,
 ) -> Result<LibraryStatus, LibraryError> {
     let service = state.library.clone();
+    let roots_for_indexer: Vec<PathBuf> = config.roots.iter().map(PathBuf::from).collect();
     tauri::async_runtime::spawn_blocking(move || {
-        service.start_with_progress(config, |event| {
+        service.start_with_progress(config, move |event| {
+            let finished = matches!(event, LibraryScanEvent::Finished { .. });
             if let Err(error) = on_event.send(event) {
                 tracing::warn!(%error, "failed to send media library scan event");
+            }
+            if finished {
+                spawn_background_subtitle_index(roots_for_indexer.clone());
             }
         })
     })
@@ -63,9 +72,191 @@ pub async fn library_scan_now(
     let result = tauri::async_runtime::spawn_blocking(move || service.scan_now())
         .await
         .map_err(|error| LibraryError::internal(Some(&format!("library scan join: {error}"))))?;
-    result.inspect_err(|error| {
-        log_command_error("library_scan_now", error);
-    })
+    match result {
+        Ok(indices) => {
+            let roots: Vec<PathBuf> = indices.iter().map(|idx| PathBuf::from(&idx.root)).collect();
+            spawn_background_subtitle_index(roots);
+            Ok(indices)
+        }
+        Err(error) => {
+            log_command_error("library_scan_now", &error);
+            Err(error)
+        }
+    }
+}
+
+static SUBTITLE_INDEXER_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct IndexerBusyGuard;
+impl Drop for IndexerBusyGuard {
+    fn drop(&mut self) {
+        SUBTITLE_INDEXER_BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Low-priority background sidecar subtitle indexer triggered after a library
+/// scan completes. Single-flight, non-blocking, and zero-subprocess (sidecar
+/// `.srt`/`.ass`/`.vtt` files only) so importing large libraries never stalls
+/// startup or playback while keeping the FTS5 index warm for instant queries.
+fn spawn_background_subtitle_index(roots: Vec<PathBuf>) {
+    if roots.is_empty() {
+        return;
+    }
+    if SUBTITLE_INDEXER_BUSY
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let Some(data_dir) = crate::commands::system::data_dir() else {
+        SUBTITLE_INDEXER_BUSY.store(false, Ordering::Release);
+        return;
+    };
+    let db_path = data_dir.join("dawnsight").join("dawnsight.sqlite3");
+    let spawned = std::thread::Builder::new()
+        .name("dawnsight-subtitle-indexer".to_string())
+        .spawn(move || {
+            let _guard = IndexerBusyGuard;
+            index_sidecars_for_roots(&db_path, &roots);
+        });
+    if let Err(error) = spawned {
+        SUBTITLE_INDEXER_BUSY.store(false, Ordering::Release);
+        tracing::warn!(%error, "failed to spawn background subtitle indexer thread");
+    }
+}
+
+fn index_sidecars_for_roots(db_path: &Path, roots: &[PathBuf]) {
+    if let Some(parent) = db_path.parent() {
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            tracing::warn!(%error, "background subtitle indexer failed to prepare db dir");
+            return;
+        }
+    }
+    let mut database = match dawnsight_library::Database::open(db_path) {
+        Ok(db) => db,
+        Err(error) => {
+            tracing::warn!(details = ?error.details, "background subtitle indexer failed to open db");
+            return;
+        }
+    };
+
+    let mut episodes_indexed = 0usize;
+    let mut stale_pruned = 0usize;
+    for root in roots {
+        let Ok(Some(index)) = dawnsight_library::load_library_index(root) else {
+            continue;
+        };
+        for group in &index.groups {
+            if group.kind != dawnsight_library::MediaGroupKind::Series {
+                continue;
+            }
+            let files: Vec<_> = index
+                .files
+                .iter()
+                .filter(|file| file.group_key == group.key && file.episode.is_some())
+                .collect();
+            let Some(first_file) = files.first() else {
+                continue;
+            };
+            let first_media = root.join(&first_file.relative_path);
+            let series_stable_id = dawnsight_library::resolve_series_stable_id(
+                Some(&index),
+                Some(&group.key),
+                None,
+                &first_media,
+            );
+            let valid_episodes: Vec<(u32, u32)> = files
+                .iter()
+                .map(|file| (file.season.unwrap_or(1), file.episode.unwrap_or(0)))
+                .collect();
+            if let Ok(pruned) =
+                database.prune_stale_subtitle_sources(&series_stable_id, &valid_episodes)
+            {
+                stale_pruned += pruned;
+            }
+
+            for file in files {
+                let season = file.season.unwrap_or(1);
+                let episode = file.episode.unwrap_or(0);
+                let media_path = root.join(&file.relative_path);
+                let sidecars = dawnsight_subtitle::SubtitleService::discover_sidecars(&media_path);
+                let Some(sidecar_path) = pick_preferred_sidecar(&sidecars) else {
+                    continue;
+                };
+                let choice_id = format!("sidecar:{}", sidecar_path.to_string_lossy());
+                let Some(fingerprint) = sidecar_fingerprint(sidecar_path, &choice_id) else {
+                    continue;
+                };
+                if let Ok(Some(existing)) = database.repository().get_subtitle_index_source(
+                    &series_stable_id,
+                    season,
+                    episode,
+                ) {
+                    if existing.subtitle_choice_id == choice_id
+                        && existing.content_hash == fingerprint
+                    {
+                        continue;
+                    }
+                }
+                let Ok((content, _)) =
+                    dawnsight_subtitle::extract::read_external_subtitle(sidecar_path)
+                else {
+                    continue;
+                };
+                let Ok(cues) = dawnsight_subtitle::parse::parse_subtitle_text(&content) else {
+                    continue;
+                };
+                let cue_inputs: Vec<dawnsight_library::SubtitleCueInput> = cues
+                    .into_iter()
+                    .map(|cue| dawnsight_library::SubtitleCueInput {
+                        cue_index: cue.index,
+                        start_ms: cue.start_ms,
+                        end_ms: cue.end_ms,
+                        text: cue.text,
+                    })
+                    .collect();
+                if let Ok(true) = database.sync_episode_subtitle_index(
+                    &series_stable_id,
+                    season,
+                    episode,
+                    &choice_id,
+                    &fingerprint,
+                    &cue_inputs,
+                ) {
+                    episodes_indexed += 1;
+                }
+            }
+        }
+    }
+    if episodes_indexed > 0 || stale_pruned > 0 {
+        tracing::info!(
+            episodes_indexed,
+            stale_pruned,
+            "background subtitle fts5 indexing pass completed"
+        );
+    }
+}
+
+fn pick_preferred_sidecar(sidecars: &[PathBuf]) -> Option<&PathBuf> {
+    const PREFERRED_TOKENS: &[&str] = &[".zh.", ".chs.", ".cht.", ".sc.", ".tc.", ".chi.", ".zho."];
+    sidecars
+        .iter()
+        .find(|path| {
+            let lower = path.to_string_lossy().to_ascii_lowercase();
+            PREFERRED_TOKENS.iter().any(|token| lower.contains(token))
+        })
+        .or_else(|| sidecars.first())
+}
+
+fn sidecar_fingerprint(path: &Path, choice_id: &str) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    Some(format!("v1:{choice_id}:{}:{modified_ms}", metadata.len()))
 }
 
 #[tauri::command]

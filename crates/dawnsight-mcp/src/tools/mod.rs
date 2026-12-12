@@ -57,7 +57,7 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else if name == contract::TOOL_COLLECT_CHAPTER_EVIDENCE {
         crate::evidence::collect_chapter_evidence(snapshot, args)
     } else if name == contract::TOOL_EPISODE_TRANSCRIPT {
-        transcript::episode_transcript(snapshot, args)
+        transcript::episode_transcript(snapshot, chapter_task, args)
     } else if name == contract::TOOL_SUBTITLE_CUES || name == contract::TOOL_WRITE_SUBTITLE_TRACK {
         if !subtitle_workshop_enabled(snapshot) {
             Err("该工具仅对字幕制作助手开放".to_string())

@@ -640,33 +640,22 @@ impl Repository<'_> {
                 .map_err(|error| map_read_error("read existing entity first_seen", error))?;
             let (merged_s, merged_e, merged_ms) =
                 earlier_first_seen(existing_first_seen, (fs_season, fs_episode, fs_ms));
-            if preserve_existing_summary {
-                self.connection
-                    .execute(
-                        "UPDATE story_entities
-                         SET summary = COALESCE(summary, ?1),
-                             first_seen_season = ?2,
-                             first_seen_episode = ?3,
-                             first_seen_ms = ?4,
-                             updated_at_ms = ?5
-                         WHERE id = ?6",
-                        params![summary, merged_s, merged_e, merged_ms, ts, existing_id],
-                    )
-                    .map_err(|error| map_write_error("merge seeded story entity", error))?;
-            } else {
-                self.connection
-                    .execute(
-                        "UPDATE story_entities
-                         SET summary = COALESCE(?1, summary),
-                             first_seen_season = ?2,
-                             first_seen_episode = ?3,
-                             first_seen_ms = ?4,
-                             updated_at_ms = ?5
-                         WHERE id = ?6",
-                        params![summary, merged_s, merged_e, merged_ms, ts, existing_id],
-                    )
-                    .map_err(|error| map_write_error("update story entity", error))?;
-            }
+            // Never overwrite an existing entity bio with later-episode text to avoid
+            // leaking future twists into Episode 1 entity cards. Later revelations
+            // belong in spoiler-gated `story_claims`.
+            let _ = preserve_existing_summary;
+            self.connection
+                .execute(
+                    "UPDATE story_entities
+                     SET summary = COALESCE(summary, ?1),
+                         first_seen_season = ?2,
+                         first_seen_episode = ?3,
+                         first_seen_ms = ?4,
+                         updated_at_ms = ?5
+                     WHERE id = ?6",
+                    params![summary, merged_s, merged_e, merged_ms, ts, existing_id],
+                )
+                .map_err(|error| map_write_error("update story entity", error))?;
             let _ = self.upsert_alias_row(
                 series_stable_id,
                 existing_id,
@@ -914,6 +903,28 @@ impl Repository<'_> {
                 "证据引用文本过长，无法保存",
             )?;
         }
+        if epistemic == "observed" {
+            // An observed conclusion cannot be marked revealed before the latest
+            // supporting evidence that establishes it (prevents backdating future
+            // reveals onto earlier episodes/timestamps).
+            if let Some(latest_ev) = input
+                .evidence
+                .iter()
+                .map(|ev| (ev.season, ev.episode, ev.start_ms))
+                .max()
+            {
+                if (
+                    input.revealed_season,
+                    input.revealed_episode,
+                    input.revealed_ms,
+                ) < latest_ev
+                {
+                    return Err(DatabaseError::invalid_input(
+                        "observed 剧情记忆的揭晓时间不能早于其支撑证据时间",
+                    ));
+                }
+            }
+        }
 
         let mut warnings = Vec::new();
         let subject = self.resolve_or_auto_create_entity(
@@ -949,29 +960,25 @@ impl Repository<'_> {
             .unwrap_or_else(|| "_".to_string());
         let title_key = normalize_story_key(&title);
 
-        // For `event` claims, incorporate a 5-minute time bucket derived from the
-        // earliest grounded evidence (or occurred/revealed timestamp) so two
-        // separate incidents in the same episode (e.g. 05:20 vs 32:15) stay distinct
-        // while jittered re-writes of the same moment merge idempotently.
-        let dedupe_key = if kind == "event" {
-            let anchor_ms = input
+        // Bucket same-episode disclosures into 5-minute windows so a later-in-episode
+        // revelation (e.g. 35:00) never overwrites an earlier milestone (e.g. 05:00)
+        // and leaks spoilers when re-watching the earlier part of the episode.
+        let anchor_ms = if kind == "event" {
+            input
                 .evidence
                 .iter()
                 .map(|ev| ev.start_ms)
                 .min()
                 .or(input.occurred_ms)
-                .unwrap_or(input.revealed_ms);
-            let bucket = anchor_ms / EVENT_DEDUPE_BUCKET_MS;
-            format!(
-                "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}:t{bucket}",
-                input.revealed_season, input.revealed_episode
-            )
+                .unwrap_or(input.revealed_ms)
         } else {
-            format!(
-                "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}",
-                input.revealed_season, input.revealed_episode
-            )
+            input.revealed_ms
         };
+        let bucket = anchor_ms / EVENT_DEDUPE_BUCKET_MS;
+        let dedupe_key = format!(
+            "{kind}:{subj_key}:{obj_key}:{pred_key}:{title_key}:s{}e{}:t{bucket}",
+            input.revealed_season, input.revealed_episode
+        );
 
         let ts = now_ms();
         let revealed_ms_i64 = i64::try_from(input.revealed_ms).unwrap_or(i64::MAX);
@@ -998,9 +1005,26 @@ impl Repository<'_> {
                             THEN 'observed'
                         ELSE excluded.epistemic
                     END,
-                    status = excluded.status,
-                    summary = excluded.summary,
-                    revealed_ms = MIN(story_claims.revealed_ms, excluded.revealed_ms),
+                    status = CASE
+                        WHEN (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed')
+                             AND excluded.epistemic = 'inferred'
+                            THEN story_claims.status
+                        ELSE excluded.status
+                    END,
+                    summary = CASE
+                        WHEN (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed')
+                             AND excluded.epistemic = 'inferred'
+                            THEN story_claims.summary
+                        ELSE excluded.summary
+                    END,
+                    revealed_ms = CASE
+                        WHEN (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed')
+                             AND excluded.epistemic = 'inferred'
+                            THEN story_claims.revealed_ms
+                        WHEN excluded.summary != story_claims.summary
+                            THEN MAX(story_claims.revealed_ms, excluded.revealed_ms)
+                        ELSE MIN(story_claims.revealed_ms, excluded.revealed_ms)
+                    END,
                     occurred_season = COALESCE(excluded.occurred_season, story_claims.occurred_season),
                     occurred_episode = COALESCE(excluded.occurred_episode, story_claims.occurred_episode),
                     occurred_ms = COALESCE(excluded.occurred_ms, story_claims.occurred_ms),
@@ -2054,5 +2078,152 @@ mod tests {
                 .expect("full count"),
             2
         );
+    }
+
+    #[test]
+    fn late_same_episode_updates_and_inferred_writes_never_spoil_or_overwrite_observed_facts() {
+        let mut db = Database::open_in_memory().expect("open db");
+        // 05:00 milestone + initial neutral entity bio
+        db.record_story_memory(
+            "tmdb:tv:500",
+            &[StoryEntityInput {
+                name: "司机".into(),
+                kind: "character".into(),
+                aliases: vec![],
+                summary: Some("接送主角的普通司机".into()),
+                first_seen_season: Some(1),
+                first_seen_episode: Some(1),
+                first_seen_ms: Some(10_000),
+                source: "chat".into(),
+            }],
+            &[observed_claim(
+                "foreshadow",
+                Some("林远"),
+                None,
+                None,
+                "神秘信件",
+                "05:00 林远发现一封没有署名的神秘信件。",
+                (1, 1, 300_000),
+            )],
+        )
+        .expect("05:00 write");
+
+        // 35:00 late-in-same-episode reveal + attempt to overwrite entity bio with twist
+        db.record_story_memory(
+            "tmdb:tv:500",
+            &[StoryEntityInput {
+                name: "司机".into(),
+                kind: "character".into(),
+                aliases: vec![],
+                summary: Some("原来是幕后主使！".into()),
+                first_seen_season: Some(1),
+                first_seen_episode: Some(1),
+                first_seen_ms: Some(2_100_000),
+                source: "chat".into(),
+            }],
+            &[observed_claim(
+                "foreshadow",
+                Some("林远"),
+                None,
+                None,
+                "神秘信件",
+                "35:00 确认神秘信件来自幕后主使。",
+                (1, 1, 2_100_000),
+            )],
+        )
+        .expect("35:00 write");
+
+        // Attempt to downgrade 05:00 observed claim via an inferred claim in the same bucket
+        db.record_story_memory(
+            "tmdb:tv:500",
+            &[],
+            &[StoryClaimInput {
+                kind: "foreshadow".into(),
+                epistemic: "inferred".into(),
+                status: "disputed".into(),
+                subject_name: Some("林远".into()),
+                object_name: None,
+                predicate: None,
+                title: "神秘信件".into(),
+                summary: "瞎猜的推断内容不应覆盖已观察事实".into(),
+                revealed_season: 1,
+                revealed_episode: 1,
+                revealed_ms: 305_000,
+                occurred_season: None,
+                occurred_episode: None,
+                occurred_ms: None,
+                confidence: 0.3,
+                source_agent: "chat".into(),
+                evidence: vec![],
+            }],
+        )
+        .expect("inferred conflict write");
+
+        // Re-watching Ep 1 at 06:00 (360_000ms):
+        // 1. Entity bio MUST stay neutral ("接送主角的普通司机"), NEVER "幕后主使"
+        // 2. Claim MUST stay 05:00 observed summary, NEVER overwritten by 35:00 twist or inferred guess!
+        let at_6min = db
+            .repository()
+            .query_story_memory(
+                "tmdb:tv:500",
+                &StoryQueryParams {
+                    query: None,
+                    entity_names: vec![],
+                    kinds: vec![],
+                    scope: StorySpoilerScope::UpToAnchor {
+                        season: 1,
+                        episode: 1,
+                        position_ms: 360_000,
+                    },
+                    limit: 20,
+                },
+            )
+            .expect("6min query");
+        let driver = at_6min
+            .entities
+            .iter()
+            .find(|e| e.display_name == "司机")
+            .expect("driver");
+        assert_eq!(driver.summary.as_deref(), Some("接送主角的普通司机"));
+        assert_eq!(at_6min.claims.len(), 1);
+        assert!(at_6min.claims[0].summary.contains("05:00"));
+        assert!(!at_6min.claims[0].summary.contains("幕后主使"));
+        assert!(!at_6min.claims[0].summary.contains("瞎猜"));
+        assert_eq!(at_6min.claims[0].status, "active");
+
+        // Reject observed claim whose revealed coordinate is earlier than its supporting evidence
+        let backdated_err = db
+            .record_story_memory(
+                "tmdb:tv:500",
+                &[],
+                &[StoryClaimInput {
+                    kind: "reveal".into(),
+                    epistemic: "observed".into(),
+                    status: "active".into(),
+                    subject_name: Some("司机".into()),
+                    object_name: None,
+                    predicate: None,
+                    title: "倒填揭晓时间".into(),
+                    summary: "用第5集证据标成第1集揭晓".into(),
+                    revealed_season: 1,
+                    revealed_episode: 1,
+                    revealed_ms: 10_000,
+                    occurred_season: None,
+                    occurred_episode: None,
+                    occurred_ms: None,
+                    confidence: 0.9,
+                    source_agent: "chat".into(),
+                    evidence: vec![StoryEvidenceInput {
+                        season: 1,
+                        episode: 5,
+                        start_ms: 60_000,
+                        end_ms: Some(65_000),
+                        quote: Some("第5集台词".into()),
+                        media_type: "subtitle".into(),
+                    }],
+                }],
+            )
+            .expect_err("backdated observed claim must fail");
+        assert!(backdated_err.message.contains("不能早于"));
     }
 }

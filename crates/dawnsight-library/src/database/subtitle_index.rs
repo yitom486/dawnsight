@@ -271,6 +271,15 @@ const SPOILER_WHERE_SQL: &str = "(
 )";
 
 impl Database {
+    /// Prune subtitle index sources for episodes removed from a series library.
+    pub fn prune_stale_subtitle_sources(
+        &mut self,
+        series_stable_id: &str,
+        valid_episodes: &[(u32, u32)],
+    ) -> DatabaseResult<usize> {
+        self.transaction(|repo| repo.prune_stale_subtitle_sources(series_stable_id, valid_episodes))
+    }
+
     /// Atomically index or refresh one episode's subtitle cues.
     ///
     /// Returns `Ok(true)` if the index was written/updated, or `Ok(false)` when
@@ -596,6 +605,170 @@ impl Repository<'_> {
         Ok(hits)
     }
 
+    /// Delete indexed subtitle sources and cues for episodes that no longer
+    /// exist in the local library index.
+    ///
+    /// Deletes `subtitle_cues` explicitly first so FTS5 `AFTER DELETE` triggers
+    /// always run and the virtual table stays consistent.
+    pub fn prune_stale_subtitle_sources(
+        &self,
+        series_stable_id: &str,
+        valid_episodes: &[(u32, u32)],
+    ) -> DatabaseResult<usize> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let valid_set: std::collections::HashSet<(u32, u32)> =
+            valid_episodes.iter().copied().collect();
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT id, season_number, episode_number
+                 FROM subtitle_index_sources
+                 WHERE series_stable_id = ?1",
+            )
+            .map_err(|error| map_read_error("list subtitle index sources for prune", error))?;
+        let rows = stmt
+            .query_map(params![series_stable_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                ))
+            })
+            .map_err(|error| map_read_error("query subtitle index sources for prune", error))?;
+
+        let mut stale_ids = Vec::new();
+        for row in rows {
+            let (id, season, episode) =
+                row.map_err(|error| map_read_error("read subtitle index source row", error))?;
+            if !valid_set.contains(&(season, episode)) {
+                stale_ids.push(id);
+            }
+        }
+        for source_id in &stale_ids {
+            self.connection
+                .execute(
+                    "DELETE FROM subtitle_cues WHERE source_id = ?1",
+                    params![source_id],
+                )
+                .map_err(|error| map_write_error("prune stale subtitle cues", error))?;
+            self.connection
+                .execute(
+                    "DELETE FROM subtitle_index_sources WHERE id = ?1",
+                    params![source_id],
+                )
+                .map_err(|error| map_write_error("prune stale subtitle source", error))?;
+        }
+        Ok(stale_ids.len())
+    }
+
+    /// Fetch immediate previous and next cue texts around `(season, episode, cue_index)`,
+    /// strictly enforcing `scope` so `after` never leaks past the spoiler anchor.
+    pub fn get_subtitle_neighbor_context(
+        &self,
+        series_stable_id: &str,
+        season: u32,
+        episode: u32,
+        cue_index: u32,
+        scope: StorySpoilerScope,
+    ) -> DatabaseResult<(Option<String>, Option<String>)> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
+        let before: Option<String> = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT c.text FROM subtitle_cues c
+                     WHERE c.series_stable_id = ?1
+                       AND c.season_number = ?7 AND c.episode_number = ?8
+                       AND c.cue_index < ?9
+                       AND {SPOILER_WHERE_SQL}
+                     ORDER BY c.cue_index DESC, c.id DESC
+                     LIMIT 1"
+                ),
+                params![
+                    series_stable_id,
+                    "",
+                    mode,
+                    max_s,
+                    max_e,
+                    max_ms,
+                    i64::from(season),
+                    i64::from(episode),
+                    i64::from(cue_index),
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| map_read_error("read previous subtitle cue", error))?;
+        let after: Option<String> = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT c.text FROM subtitle_cues c
+                     WHERE c.series_stable_id = ?1
+                       AND c.season_number = ?7 AND c.episode_number = ?8
+                       AND c.cue_index > ?9
+                       AND {SPOILER_WHERE_SQL}
+                     ORDER BY c.cue_index ASC, c.id ASC
+                     LIMIT 1"
+                ),
+                params![
+                    series_stable_id,
+                    "",
+                    mode,
+                    max_s,
+                    max_e,
+                    max_ms,
+                    i64::from(season),
+                    i64::from(episode),
+                    i64::from(cue_index),
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| map_read_error("read next subtitle cue", error))?;
+        Ok((before, after))
+    }
+
+    /// Check whether an indexed episode contains any subtitle cue near `[start_ms, end_ms]`.
+    ///
+    /// Returns `Ok(None)` when the episode is not indexed (cannot verify);
+    /// returns `Ok(Some(true/false))` when indexed.
+    pub fn has_indexed_subtitle_near(
+        &self,
+        series_stable_id: &str,
+        season: u32,
+        episode: u32,
+        start_ms: u64,
+        end_ms: u64,
+        tolerance_ms: u64,
+    ) -> DatabaseResult<Option<bool>> {
+        require_text(series_stable_id, "剧集标识不能为空")?;
+        let Some(source) = self.get_subtitle_index_source(series_stable_id, season, episode)?
+        else {
+            return Ok(None);
+        };
+        if source.cue_count == 0 {
+            return Ok(None);
+        }
+        let low = i64::try_from(start_ms.saturating_sub(tolerance_ms)).unwrap_or(0);
+        let high = i64::try_from(end_ms.saturating_add(tolerance_ms)).unwrap_or(i64::MAX);
+        let found: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM subtitle_cues
+                    WHERE source_id = ?1
+                      AND end_ms >= ?2
+                      AND start_ms <= ?3
+                )",
+                params![source.id, low, high],
+                |row| row.get(0),
+            )
+            .map_err(|error| map_read_error("verify subtitle evidence time window", error))?;
+        Ok(Some(found))
+    }
+
     /// Count how many distinct episodes for `series_stable_id` already have
     /// indexed subtitle cues within `scope`.
     pub fn count_indexed_subtitle_episodes(
@@ -820,5 +993,92 @@ mod tests {
         assert_eq!(full.len(), 75);
         assert_eq!(full[74].episode, 75);
         assert_eq!(full[74].occurrences, 2);
+    }
+
+    #[test]
+    fn neighbor_context_respects_spoiler_scope_and_prune_keeps_fts_healthy() {
+        let mut db = Database::open_in_memory().expect("open db");
+        db.sync_episode_subtitle_index(
+            "tmdb:tv:ctx",
+            1,
+            1,
+            "sidecar:ep1.srt",
+            "h1",
+            &[
+                cue(1, 1_000, "第一句开场"),
+                cue(2, 5_000, "第二句提到神秘信件"),
+                cue(3, 15_000, "第三句未来剧透台词"),
+            ],
+        )
+        .expect("index ep1");
+        db.sync_episode_subtitle_index(
+            "tmdb:tv:ctx",
+            1,
+            2,
+            "sidecar:ep2.srt",
+            "h2",
+            &[cue(1, 2_000, "已删除分集的旧台词")],
+        )
+        .expect("index ep2");
+
+        // Neighbor context at anchor 8_000ms sees cue 1 (`before`) but NOT cue 3 (`after` > 8_000ms)
+        let (before, after) = db
+            .repository()
+            .get_subtitle_neighbor_context(
+                "tmdb:tv:ctx",
+                1,
+                1,
+                2,
+                StorySpoilerScope::UpToAnchor {
+                    season: 1,
+                    episode: 1,
+                    position_ms: 8_000,
+                },
+            )
+            .expect("neighbor context");
+        assert_eq!(before.as_deref(), Some("第一句开场"));
+        assert_eq!(after, None);
+
+        // Evidence time-window check
+        assert_eq!(
+            db.repository()
+                .has_indexed_subtitle_near("tmdb:tv:ctx", 1, 1, 5_000, 6_000, 5_000)
+                .expect("near"),
+            Some(true)
+        );
+        assert_eq!(
+            db.repository()
+                .has_indexed_subtitle_near("tmdb:tv:ctx", 1, 1, 900_000, 905_000, 5_000)
+                .expect("far"),
+            Some(false)
+        );
+        assert_eq!(
+            db.repository()
+                .has_indexed_subtitle_near("tmdb:tv:ctx", 1, 9, 5_000, 6_000, 5_000)
+                .expect("unindexed"),
+            None
+        );
+
+        // Prune removed episode 2 and verify FTS5 integrity check passes
+        let pruned = db
+            .prune_stale_subtitle_sources("tmdb:tv:ctx", &[(1, 1)])
+            .expect("prune");
+        assert_eq!(pruned, 1);
+        db.connection
+            .execute(
+                "INSERT INTO subtitle_cues_fts(subtitle_cues_fts) VALUES('integrity-check')",
+                [],
+            )
+            .expect("fts5 integrity-check");
+        assert!(db
+            .repository()
+            .search_series_subtitles(
+                "tmdb:tv:ctx",
+                "已删除分集",
+                StorySpoilerScope::FullSeries,
+                10
+            )
+            .expect("search pruned")
+            .is_empty());
     }
 }

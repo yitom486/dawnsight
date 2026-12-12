@@ -2080,10 +2080,10 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
     assert!(tool_names.contains(&"dawnsight_record_story_memory"));
 
     // 1. Cold-start query at S01E01 2_000ms: future Ep 2 reveal MUST be hidden,
-    //    and FTS5 fallback returns S01E01 subtitle hits up to 2_000ms only.
+    //    and hybrid FTS5 fallback (with keywords + neighbor context) returns S01E01 hits up to 2_000ms only.
     let cold = chat.call(
         "dawnsight_query_story",
-        json!({ "query": "继续调查" }),
+        json!({ "query": "为什么决定继续调查？", "keywords": ["继续调查"] }),
         "query_story_cold_start",
         &mut log,
     );
@@ -2098,8 +2098,27 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
     assert!(!cold_payload.to_string().contains("第二集大反转"));
     assert!(cold_payload["transcriptFallback"]
         .as_array()
-        .is_some_and(|hits| hits.len() == 1 && hits[0]["episode"] == json!(1)));
+        .is_some_and(|hits| hits.len() == 1
+            && hits[0]["episode"] == json!(1)
+            && hits[0]["before"] == json!("固定字幕：门在雨夜打开。")));
+    assert_eq!(cold_payload["coverage"]["indexingPending"], json!(false));
     assert!(!cold_payload.to_string().contains("Fixture.Show"));
+
+    // 1b. Traditional dawnsight_get_episode_transcript also enforces host maxSpoilerScope:
+    //     requesting S01E02 from an S01E01-anchored Chat session MUST be rejected!
+    let ep2_blocked = chat.call(
+        "dawnsight_get_episode_transcript",
+        json!({ "season": 1, "episode": 2 }),
+        "episode_transcript_future_blocked",
+        &mut log,
+    );
+    assert!(
+        is_tool_error(&ep2_blocked),
+        "future episode transcript must be blocked: {ep2_blocked}"
+    );
+    assert!(ep2_blocked["content"][0]["text"]
+        .as_str()
+        .is_some_and(|msg| msg.contains("防剧透")));
 
     // 2. Record structured entity + aliases + observed claim within anchor ceiling.
     let rec1 = chat.call(
@@ -2310,6 +2329,22 @@ fn story_memory_tools_enforce_spoiler_bounds_dedup_fallback_and_policy() {
                     "season": 1,
                     "episode": 1,
                     "startMs": 9_000
+                }]
+            }]
+        }),
+        json!({
+            "claims": [{
+                "kind": "event",
+                "epistemic": "observed",
+                "title": "揭晓早于证据",
+                "summary": "揭晓时间早于支撑证据",
+                "revealedSeason": 1,
+                "revealedEpisode": 1,
+                "revealedMs": 500,
+                "evidence": [{
+                    "season": 1,
+                    "episode": 1,
+                    "startMs": 2_000
                 }]
             }]
         }),
