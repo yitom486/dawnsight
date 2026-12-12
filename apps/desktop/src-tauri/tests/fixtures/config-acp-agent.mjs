@@ -1,7 +1,7 @@
 // A real ACP stdio Agent fixture: raw configOptions, no login/network/model calls.
 import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
-const [log] = process.argv.slice(2);
+const [log, mode] = process.argv.slice(2);
 let model = "fixture-model";
 let effort = "high";
 let pendingQuestion = null;
@@ -40,6 +40,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id === undefined) continue;
   let result = {};
   if (method === "initialize") result = { protocolVersion: 1, agentInfo: { name: "fixture", version: "1" }, agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } }, authMethods: [] };
+  if (method === "initialize" && mode === "ptc") {
+    result.agentCapabilities._meta = { toolsMode: { values: ["native", "ptc"] } };
+  }
   if (method === "session/prompt") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
       sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ENGINE_OK" } },

@@ -1,7 +1,7 @@
 // Use the compiled application sidecar and a local ACP fixture (no credentials).
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -88,12 +88,17 @@ try {
   assert.ok(advertised.params.steering.includes("claude-native"));
   assert.ok(!advertised.params.steering.includes("codex-acp"));
   assert.ok((await call("runtimes/list")).runtimes.some((runtime) => runtime.id === "codex-native"));
-  const connect = () => call("client/connect", {
+  const connect = (mode = "native") => call("client/connect", {
     runtime: "custom", workspaceRoot: workspace, hostCapabilities: { elicitation: { form: true, url: true } },
-    customCommand: process.execPath, customArgs: [fixture, join(workspace, "fixture.ndjson")],
+    customCommand: process.execPath, customArgs: [fixture, join(workspace, "fixture.ndjson"), mode],
   });
   assert.equal((await connect()).status, "connected");
-  const opened = await call("session/open", { mcpServers: [] });
+  const opened = await call("session/open", { mcpServers: [], codeMode: "on" });
+  const openedModes = () => readFileSync(join(workspace, "fixture.ndjson"), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.method === "session/new" || row.method === "session/resume")
+    .map((row) => row.params._meta?.toolsMode);
+  assert.deepEqual(openedModes(), [undefined]);
   assert.equal(opened.restoreMethod, "new");
   assert.ok(opened.configOptions.some((opt) => opt.id === "model"));
   const prompt = (sessionId) => call("session/prompt", { sessionId, promptText: "fixture ping", timeoutMs: 5000 });
@@ -117,6 +122,14 @@ try {
   assert.equal(resumed.restoreMethod, "resume");
   assert.equal(resumed.sessionId, opened.sessionId);
   assert.equal((await prompt(resumed.sessionId)).result.stopReason, "end_turn");
+  await call("client/disconnect");
+  await connect("ptc");
+  const ptc = await call("session/open", { mcpServers: [], codeMode: "on" });
+  assert.equal(openedModes().at(-1), "ptc");
+  await call("client/disconnect");
+  await connect("ptc");
+  await call("session/open", { resumeSessionId: ptc.sessionId, mcpServers: [], codeMode: "on" });
+  assert.equal(openedModes().at(-1), "ptc");
   await call("client/disconnect");
   console.log(`ACP sidecar ${version}: initialize, prompt, elicitation, reconnect and resume passed`);
   if (nativeSteeringFixtureAvailable) {

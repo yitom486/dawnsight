@@ -441,6 +441,8 @@ impl AcpService {
         let result = self.call_with_updates(
             "session/open",
             json!({
+                // The sidecar only requests PTC when the agent advertises it.
+                "codeMode": "on",
                 "resumeSessionId": resume_session_id,
                 "mcpServers": mcp_servers,
             }),
