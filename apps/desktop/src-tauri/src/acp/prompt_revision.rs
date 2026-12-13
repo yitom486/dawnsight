@@ -28,6 +28,20 @@ pub fn current_system_prompt_revision() -> &'static str {
 /// `PROMPT_REPOSITORY_VERSION` (e.g. `v1.1-aaaa` -> `v1.1-bbbb`) keep ongoing
 /// drama conversations resumable across app upgrades, while legacy (`None`)
 /// or major contract version bumps (`v1.0-*` vs `v1.1-*`) still reset cleanly.
+fn contract_version_prefix(revision: &str) -> Option<&str> {
+    let (prefix, hash) = revision.split_once('-')?;
+    let digits = prefix.strip_prefix('v')?;
+    if !digits.is_empty()
+        && digits.as_bytes()[0].is_ascii_digit()
+        && !hash.is_empty()
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        Some(prefix)
+    } else {
+        None
+    }
+}
+
 pub fn is_auto_resume_compatible(saved_revision: Option<&str>, expected_revision: &str) -> bool {
     let Some(saved) = saved_revision.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
@@ -37,10 +51,10 @@ pub fn is_auto_resume_compatible(saved_revision: Option<&str>, expected_revision
         return true;
     }
     match (
-        saved.split_once('-').map(|(prefix, _)| prefix),
-        expected.split_once('-').map(|(prefix, _)| prefix),
+        contract_version_prefix(saved),
+        contract_version_prefix(expected),
     ) {
-        (Some(saved_ver), Some(expected_ver)) if !saved_ver.is_empty() => saved_ver == expected_ver,
+        (Some(saved_ver), Some(expected_ver)) => saved_ver == expected_ver,
         _ => false,
     }
 }
@@ -123,6 +137,8 @@ mod tests {
             Some("v1.0-0123456789abcdef"),
             "v1.1-fedcba9876543210"
         ));
+        assert!(!is_auto_resume_compatible(Some("rev-1"), "rev-2"));
+        assert!(is_auto_resume_compatible(Some("rev-2"), "rev-2"));
     }
 
     #[test]
