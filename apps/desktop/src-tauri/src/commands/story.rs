@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use dawnsight_library::{
     discover_library_root_for_media, load_library_index, parse_filename, resolve_media_in_index,
     resolve_series_stable_id, Database, DatabaseError, DatabaseErrorCode, MediaGroupKind,
-    MediaMetadataContext, StoryArchiveSnapshot, StoryClaimRecord, StoryClearReport,
-    StoryEntityInput, StoryEntityRecord, StoryEvidenceRecord, StorySpoilerScope,
+    MediaMetadataContext, StoredMetadataKind, StoryArchiveSnapshot, StoryClaimRecord,
+    StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceRecord, StorySpoilerScope,
     UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG,
 };
 use serde::{Deserialize, Serialize};
@@ -205,7 +205,7 @@ fn resolve_media_series(
         .as_deref()
         .and_then(|root_dir| load_library_index(root_dir).ok().flatten());
     let resolved = match (root.as_deref(), index.as_ref()) {
-        (Some(root_dir), Some(idx)) => resolve_media_in_index(idx, root_dir, path).ok().flatten(),
+        (Some(root_dir), Some(idx)) => resolve_media_in_index(idx, path, root_dir).ok().flatten(),
         _ => None,
     };
 
@@ -215,8 +215,20 @@ fn resolve_media_series(
         .ok()
         .flatten();
 
-    let series_stable_id =
+    let mut series_stable_id =
         resolve_series_stable_id(index.as_ref(), group_key.as_deref(), None, path);
+    if !series_stable_id.starts_with("tmdb:") {
+        if let Some(ctx) = metadata.as_ref() {
+            if ctx.group.tmdb_id > 0 {
+                series_stable_id = match ctx.group.kind {
+                    StoredMetadataKind::Movie => format!("tmdb:movie:{}", ctx.group.tmdb_id),
+                    StoredMetadataKind::Series | StoredMetadataKind::Episode => {
+                        format!("tmdb:tv:{}", ctx.group.tmdb_id)
+                    }
+                };
+            }
+        }
+    }
 
     let file_name = path
         .file_name()
@@ -238,13 +250,28 @@ fn resolve_media_series(
     let is_series = resolved
         .as_ref()
         .is_some_and(|(_, group)| group.kind == MediaGroupKind::Series)
+        || metadata
+            .as_ref()
+            .is_some_and(|ctx| ctx.group.kind == StoredMetadataKind::Series)
         || parsed.episode.is_some();
 
     let series_title = metadata
         .as_ref()
-        .and_then(|ctx| ctx.item.as_ref())
-        .map(|item| item.title.trim())
-        .filter(|title| !title.is_empty())
+        .and_then(|ctx| {
+            ctx.group
+                .title_zh
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .or_else(|| {
+                    let t = ctx.group.title.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t)
+                    }
+                })
+        })
         .map(str::to_string)
         .or_else(|| {
             resolved
@@ -311,33 +338,18 @@ fn seed_neutral_cast_from_metadata(
     series_stable_id: &str,
     metadata: &MediaMetadataContext,
 ) {
+    if database
+        .repository()
+        .has_seeded_story_entities(series_stable_id)
+        .unwrap_or(false)
+    {
+        return;
+    }
     let mut seeds = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(tmdb) = metadata.item.as_ref() {
-        for member in tmdb.cast.iter().take(24) {
-            let Some(name) = sanitize_neutral_character_name(&member.character) else {
-                continue;
-            };
-            let key = dawnsight_library::normalize_story_key(&name);
-            if key.is_empty() || !seen.insert(key) {
-                continue;
-            }
-            seeds.push(StoryEntityInput {
-                name,
-                kind: "character".to_string(),
-                aliases: Vec::new(),
-                summary: None,
-                first_seen_season: None,
-                first_seen_episode: None,
-                first_seen_ms: None,
-                source: "tmdb_cast".to_string(),
-            });
-        }
-    }
-
     if let Some(wiki) = metadata.wiki.as_ref() {
-        for character in wiki.characters.iter().take(24) {
+        for character in wiki.zh_cast.iter().chain(wiki.characters.iter()).take(32) {
             let Some(name) = sanitize_neutral_character_name(&character.name) else {
                 continue;
             };
@@ -345,17 +357,39 @@ fn seed_neutral_cast_from_metadata(
             if key.is_empty() || !seen.insert(key) {
                 continue;
             }
+            let actor = character.actor.trim();
             seeds.push(StoryEntityInput {
                 name,
                 kind: "character".to_string(),
                 aliases: Vec::new(),
-                summary: None,
+                summary: (!actor.is_empty()).then(|| format!("演员：{actor}")),
                 first_seen_season: None,
                 first_seen_episode: None,
                 first_seen_ms: None,
-                source: "wiki_cast".to_string(),
+                source: "metadata_cast".to_string(),
             });
         }
+    }
+
+    for member in metadata.group.cast.iter().take(24) {
+        let Some(name) = sanitize_neutral_character_name(&member.character) else {
+            continue;
+        };
+        let key = dawnsight_library::normalize_story_key(&name);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        let actor = member.name.trim();
+        seeds.push(StoryEntityInput {
+            name,
+            kind: "character".to_string(),
+            aliases: Vec::new(),
+            summary: (!actor.is_empty()).then(|| format!("演员：{actor}")),
+            first_seen_season: None,
+            first_seen_episode: None,
+            first_seen_ms: None,
+            source: "metadata_cast".to_string(),
+        });
     }
 
     if !seeds.is_empty() {
@@ -669,4 +703,86 @@ pub async fn story_memory_clear(
     })
     .await
     .map_err(|error| LibraryError::internal(Some(&format!("story memory clear join: {error}"))))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dawnsight_library::{GroupResolution, MediaLibraryService, MetadataMediaType};
+
+    #[test]
+    fn resolve_media_series_matches_mcp_tmdb_stable_id_and_counts_episodes() {
+        let dir = std::env::temp_dir().join(format!(
+            "dawnsight-story-cmd-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let show_dir = dir.join("Show");
+        let meta_dir = dir.join(".dawnsight");
+        std::fs::create_dir_all(&show_dir).expect("create show dir");
+        std::fs::create_dir_all(&meta_dir).expect("create meta dir");
+
+        let ep5 = show_dir.join("Show.S01E05.mkv");
+        let ep6 = show_dir.join("Show.S01E06.mkv");
+        std::fs::write(&ep5, b"fake").expect("write ep5");
+        std::fs::write(&ep6, b"fake").expect("write ep6");
+
+        let index_json = serde_json::json!({
+            "schemaVersion": 2,
+            "root": dir.to_string_lossy(),
+            "scannedAtMs": 1_700_000_000_000_u64,
+            "groups": [
+                {
+                    "key": "show",
+                    "displayName": "测试剧集",
+                    "kind": "Series",
+                    "fileCount": 2,
+                    "seasons": [1],
+                    "resolution": GroupResolution::Matched {
+                        tmdb_id: 777,
+                        media_type: MetadataMediaType::Tv
+                    }
+                }
+            ],
+            "files": [
+                {
+                    "relativePath": "Show/Show.S01E05.mkv",
+                    "fileName": "Show.S01E05.mkv",
+                    "groupKey": "show",
+                    "season": 1,
+                    "episode": 5,
+                    "sizeBytes": 4,
+                    "modifiedMs": 1_700_000_000_000_u64
+                },
+                {
+                    "relativePath": "Show/Show.S01E06.mkv",
+                    "fileName": "Show.S01E06.mkv",
+                    "groupKey": "show",
+                    "season": 1,
+                    "episode": 6,
+                    "sizeBytes": 4,
+                    "modifiedMs": 1_700_000_000_000_u64
+                }
+            ]
+        });
+        std::fs::write(
+            meta_dir.join("index.json"),
+            serde_json::to_vec_pretty(&index_json).expect("serialize index"),
+        )
+        .expect("write index.json");
+
+        let service = MediaLibraryService::new();
+        let resolved = resolve_media_series(&service, &ep6.to_string_lossy()).expect("resolve ep6");
+        assert_eq!(resolved.series_stable_id, "tmdb:tv:777");
+        assert_eq!(resolved.series_title, "测试剧集");
+        assert!(resolved.is_series);
+        assert_eq!(resolved.current_season, 1);
+        assert_eq!(resolved.current_episode, 6);
+        assert_eq!(resolved.episodes, vec![(1, 5), (1, 6)]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -158,7 +158,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
         });
         return Some(json!({
             "name": contract::TOOL_RECORD_STORY_MEMORY,
-            "description": "Voluntarily record high-value, long-term structured story knowledge (new important characters/items, spoiler-gated aliases, relationship shifts, major plot events, foreshadowing, reveals) into Dawnsight's shared series story memory (separate from user personal notes). Entities resolve by natural name/alias — never invent IDs. Batch submissions are validated and persisted per item so one invalid entry never drops other valid entries. Observed claims MUST include grounded evidence timestamps within the current viewing ceiling. Do not record casual chatter and never mention writing memory in user-facing replies.",
+            "description": "Record high-value, long-term structured story knowledge (important characters/items, Chinese/foreign aliases, bloodline or relationship shifts, major plot events, foreshadowing, reveals) into Dawnsight's shared series story archive (separate from user personal notes). Call this proactively whenever analysis uncovers a major plot reveal/relationship/foreshadowing worth keeping across episodes or when the user asks to record/update story background. Entities resolve by natural name/alias — never invent IDs. Batch submissions are validated per item so one invalid entry never drops valid entries. Observed claims MUST include grounded evidence timestamps within the current viewing ceiling. Do not record casual chatter; stay silent about background writes unless the user explicitly asks whether the archive was updated.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -203,7 +203,7 @@ struct QueryStoryArgs {
 struct RecordStoryArgs {
     #[serde(default)]
     entities: Vec<RecordEntityArg>,
-    #[serde(default)]
+    #[serde(default, alias = "memories")]
     claims: Vec<RecordClaimArg>,
 }
 

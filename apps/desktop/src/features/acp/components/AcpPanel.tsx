@@ -24,7 +24,7 @@ import {
 } from "@/features/notes/annotationTurnState";
 import { usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
-import { notesKey } from "@dawnsight/query-keys";
+import { notesKey, storyArchiveRootKey } from "@dawnsight/query-keys";
 
 import "../chat-motion.css";
 import { createTextStreamBuffer } from "../textStreamBuffer";
@@ -830,6 +830,12 @@ export function AcpPanel() {
             connection.setProgress(null);
           }
           void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+          const currentMedia = usePlayerStore.getState().currentFile;
+          if (currentMedia) {
+            void queryClient.invalidateQueries({
+              queryKey: storyArchiveRootKey(currentMedia),
+            });
+          }
         }
         break;
       }
@@ -862,6 +868,12 @@ export function AcpPanel() {
     connection.setProgress(null);
     connection.progressOwnerRef.current = null;
     void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+    const currentMedia = usePlayerStore.getState().currentFile;
+    if (currentMedia) {
+      void queryClient.invalidateQueries({
+        queryKey: storyArchiveRootKey(currentMedia),
+      });
+    }
     window.setTimeout(() => composerRef.current?.focusInput(), 0);
     window.setTimeout(() => composerRef.current?.focusInput(), 120);
   };
