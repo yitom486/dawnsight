@@ -10,6 +10,7 @@ beforeEach(() => {
     thinkingLevel: "minimal",
     agentMode: "default",
     visionCapable: false,
+    allowVideoClips: true,
     modelId: "",
     reasoningEffort: "",
     transcriptWindowPreset: "standard",
@@ -17,15 +18,25 @@ beforeEach(() => {
 });
 
 describe("useAcpSettingsStore", () => {
-  it("scopes video consent to this profile and does not persist it", () => {
+  it("defaults native media clips to enabled, persists user changes, and preserves them across profile switches", () => {
     const { getState } = useAcpSettingsStore;
+    expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(true);
+
+    getState().patchSettings({ allowVideoClips: false });
+    expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(false);
+    expect(localStorage.getItem("dawnsight-acp-settings")).toContain('"allowVideoClips":false');
+
     getState().patchSettings({ visionCapable: true, allowVideoClips: true });
     expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(true);
-    expect(localStorage.getItem("dawnsight-acp-settings")).not.toContain("allowVideoClips");
+    expect(localStorage.getItem("dawnsight-acp-settings")).toContain('"allowVideoClips":true');
+
+    // Switching agents keeps the user's native media clip preference intact.
+    getState().selectModelProfile("antigravity", "codex");
+    expect(getState().allowVideoClips).toBe(true);
+
+    // Turning off vision does not force-disable audio clip consent; video clips remain gated by visionCapable in MCP policy.
     getState().patchSettings({ visionCapable: false });
-    expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(false);
-    getState().selectModelProfile("pi-native", "codex");
-    expect(getState().allowVideoClips).toBeUndefined();
+    expect(clientSettingsFromStore(getState()).allowVideoClips).toBe(true);
   });
 
   it("persists model and reasoning selections", () => {

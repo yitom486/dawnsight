@@ -208,7 +208,7 @@ export function AgentSettingsPanel({
                 size="sm"
                 className="w-full"
                 value={clips === undefined ? "auto" : clips ? "allow" : "deny"}
-                disabled={controlsDisabled || sessionConnected || !visionCapable}
+                disabled={controlsDisabled}
                 onChange={(event) => {
                   const choice = event.target.value;
                   patchSettings({
@@ -216,13 +216,12 @@ export function AgentSettingsPanel({
                   });
                 }}
               >
-                <NativeSelectOption value="auto">跟随启动授权（默认关闭）</NativeSelectOption>
-                <NativeSelectOption value="allow">允许发送本地音视频片段</NativeSelectOption>
+                <NativeSelectOption value="allow">允许发送本地音视频片段（默认）</NativeSelectOption>
                 <NativeSelectOption value="deny">仅使用截图和字幕</NativeSelectOption>
+                <NativeSelectOption value="auto">跟随启动环境变量</NativeSelectOption>
               </NativeSelect>
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                授权后开放本地音频（最长 60 秒）与原生 MP4 视频片段工具（支持画质与音轨选择），
-                其他情况沿用截图和字幕保底。请在连接前设置，切换 Agent 或重启后恢复启动配置。
+                默认开放本地原生音频（最长 60 秒）与原生 MP4 视频片段工具（视频需开启识图能力），模型会按自身多模态能力自主决定是否调用，不支持时自动退回截图与字幕。设置自动保存并在切换 Agent 后保持；若当前会话已连接，修改后请点「新对话」或重连生效。
               </p>
             </Field>
 

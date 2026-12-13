@@ -141,7 +141,7 @@ sequenceDiagram
 
 ## 视频与音频片段工具
 
-主聊天可在连接前通过 Agent 设置中的「原生音视频片段」允许或拒绝发送本地音视频。跟随启动授权时，仅在启动环境变量 `DAWNSIGHT_ALLOW_VIDEO_CLIPS=1` 时允许。界面选择不会持久化，切换 Agent 后恢复启动配置。章节任务与在线源保持禁用。
+主聊天默认在 Agent 设置中的「原生音视频片段」允许发送本地音视频（自动持久化并在切换 Agent 后保留），可随时切换为「仅使用截图和字幕」或「跟随启动环境变量」（`DAWNSIGHT_ALLOW_VIDEO_CLIPS=1`）。其中原生 MP4 视频片段仍额外受识图能力门控，章节任务与在线源保持禁用。
 
 授权后，一级目录直接开放两个独立工具（`dawnsight_capture_frames` 保持 JPEG 截图保底，同时保留旧扩展协商兼容）：
 - **`dawnsight_capture_audio_clip`**：按 `startMs`/`endMs` 或 `centerMs`/`atSec` + `beforeSec`/`afterSec` 截取本地单声道音频（默认 `mp3` 64kbps，可选 `wav` 16kHz PCM；默认 `audioTrackIndex=0`，可由模型指定音轨；最长 60 秒、上限 4 MiB，窗口终点不得超过当前播放锚点），返回标准 MCP `type: "audio"` 块。

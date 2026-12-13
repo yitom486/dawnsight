@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS: Omit<AcpSettingsStore, "patchSettings" | "selectModelPro
   thinkingLevel: "minimal",
   agentMode: "default",
   visionCapable: true,
+  allowVideoClips: true,
   codeMode: "auto" as CodeModePreference,
   modelId: "",
   reasoningEffort: "",
@@ -54,6 +55,10 @@ export function mergeAcpSettings(
     agentMode: saved.agentMode ?? current.agentMode ?? DEFAULT_SETTINGS.agentMode,
     visionCapable:
       saved.visionCapable ?? current.visionCapable ?? DEFAULT_SETTINGS.visionCapable,
+    allowVideoClips:
+      saved.allowVideoClips !== undefined
+        ? saved.allowVideoClips
+        : (current.allowVideoClips ?? DEFAULT_SETTINGS.allowVideoClips),
     codeMode: normalizeCodeModePreference(
       saved.codeMode ?? current.codeMode ?? DEFAULT_SETTINGS.codeMode,
     ),
@@ -75,7 +80,6 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
       ...DEFAULT_SETTINGS,
       markModelDefaultsInitialized: (profileId) => set((state) => ({ modelDefaultsInitializedByProfile: { ...state.modelDefaultsInitializedByProfile, [profileId]: true } })),
       selectModelProfile: (previousId, nextId) => set((state) => ({
-        allowVideoClips: undefined,
         modelSelectionsByProfile: { ...state.modelSelectionsByProfile, [previousId]: { modelId: state.modelId ?? "", reasoningEffort: state.reasoningEffort ?? "" } },
         modelId: state.modelSelectionsByProfile[nextId]?.modelId ?? "",
         reasoningEffort: state.modelSelectionsByProfile[nextId]?.reasoningEffort ?? "",
@@ -103,6 +107,7 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
         thinkingLevel: state.thinkingLevel,
         agentMode: state.agentMode,
         visionCapable: state.visionCapable,
+        allowVideoClips: state.allowVideoClips,
         codeMode: state.codeMode,
         modelId: state.modelId,
         reasoningEffort: state.reasoningEffort,
@@ -124,7 +129,7 @@ export function clientSettingsFromStore(
       settings.transcriptWindowPreset,
     ),
     visionCapable: settings.visionCapable ?? true,
-    allowVideoClips: settings.visionCapable === false ? false : settings.allowVideoClips,
+    allowVideoClips: settings.allowVideoClips,
     codeMode: normalizeCodeModePreference(settings.codeMode),
     modelId: settings.modelId?.trim() || null,
     reasoningEffort: settings.reasoningEffort?.trim() || null,
