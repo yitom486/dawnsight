@@ -735,7 +735,7 @@ mod tests {
         std::fs::write(&ep6, b"fake").expect("write ep6");
 
         let index = LibraryIndex {
-            schema_version: 2,
+            schema_version: 1,
             root: dir.to_string_lossy().into_owned(),
             updated_at_ms: 1_700_000_000_000,
             groups: vec![MediaGroup {
