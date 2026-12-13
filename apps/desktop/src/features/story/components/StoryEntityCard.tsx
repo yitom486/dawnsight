@@ -69,11 +69,19 @@ export function StoryEntityCard({
   );
   const [summary, setSummary] = useState(entity.summary ?? "");
 
-  const relatedClaims = claims.filter(
-    (claim) =>
-      claim.subjectName === entity.displayName ||
-      claim.objectName === entity.displayName,
+  const entityNames = new Set(
+    [entity.displayName, ...entity.aliases]
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => value.length > 0),
   );
+  const relatedClaims = claims.filter((claim) => {
+    const subject = claim.subjectName?.trim().toLowerCase() ?? "";
+    const object = claim.objectName?.trim().toLowerCase() ?? "";
+    return (
+      (subject.length > 0 && entityNames.has(subject)) ||
+      (object.length > 0 && entityNames.has(object))
+    );
+  });
   const relationClaims = relatedClaims.filter((c) => c.kind === "relation");
   const milestoneClaims = relatedClaims.filter((c) => c.kind !== "relation");
 

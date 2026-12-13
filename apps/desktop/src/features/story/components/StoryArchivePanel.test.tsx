@@ -302,4 +302,46 @@ describe("StoryArchivePanel", () => {
       });
     });
   });
+
+  it("ranks AI-enriched entities ahead of empty cast stubs, supports stat-tile tab jumps, and shows refresh sync feedback", async () => {
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd !== "story_archive_get") return null;
+      return makeArchive({
+        entities: [
+          {
+            id: 99,
+            kind: "character",
+            displayName: "Empty Cast Stub",
+            aliases: [],
+            summary: null,
+            firstSeenSeason: null,
+            firstSeenEpisode: null,
+            firstSeenMs: null,
+            source: "metadata_cast",
+            userLocked: false,
+          },
+          ...makeArchive().entities,
+        ],
+      });
+    });
+
+    renderPanel();
+    await screen.findByText("悬疑长剧示例");
+
+    const cards = screen.getAllByRole("article");
+    expect(cards[0]).toHaveTextContent("林远");
+    expect(cards[cards.length - 1]).toHaveTextContent("Empty Cast Stub");
+
+    // Clicking the Relations stat tile jumps directly to the Relations tab
+    await user.click(screen.getByRole("button", { name: "查看关系（1）" }));
+    expect(screen.getByText("合作 → 怀疑")).toBeInTheDocument();
+    expect(screen.getByText("第5集发现苏晴隐瞒了化验单。")).toBeInTheDocument();
+
+    // Clicking manual refresh refetches from SQLite and shows sync confirmation
+    await user.click(screen.getByRole("button", { name: "刷新剧情档案" }));
+    expect(
+      await screen.findByText("已从本地数据库同步最新剧情档案。"),
+    ).toBeInTheDocument();
+  });
 });

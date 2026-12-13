@@ -28,6 +28,7 @@ import {
   updateStoryEntity,
 } from "../api";
 import type {
+  StoryArchive,
   StoryClaim,
   StoryClaimStatus,
   StoryEntityKind,
@@ -64,6 +65,33 @@ function matchesSearch(needle: string, fields: (string | null | undefined)[]): b
   return fields.some((field) => field != null && field.toLowerCase().includes(needle));
 }
 
+function entityRichnessScore(
+  entity: StoryArchive["entities"][number],
+  claimCountByName: Map<string, number>,
+): number {
+  const names = new Set(
+    [entity.displayName, ...entity.aliases]
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => value.length > 0),
+  );
+  let claimCount = 0;
+  for (const name of names) {
+    claimCount += claimCountByName.get(name) ?? 0;
+  }
+  const summary = entity.summary?.trim() ?? "";
+  const hasRichSummary = summary.length > 0 && !summary.startsWith("演员：");
+  const hasActorStub = summary.length > 0;
+  const hasNonMetadataSource = entity.source !== "metadata_cast";
+
+  return (
+    claimCount * 100 +
+    (entity.userLocked ? 50 : 0) +
+    (hasRichSummary ? 20 : hasActorStub ? 4 : 0) +
+    (hasNonMetadataSource ? 10 : 0) +
+    Math.min(entity.aliases.length, 5) * 2
+  );
+}
+
 export function StoryArchivePanel() {
   const mediaPath = usePlayerStore((s) => s.currentFile);
   const currentTimeMs = usePlayerStore((s) => s.currentTimeMs);
@@ -93,10 +121,25 @@ export function StoryArchivePanel() {
       }),
     enabled: Boolean(mediaPath),
     retry: false,
-    staleTime: 10_000,
-    placeholderData: (previousData) =>
-      previousData && mediaPath ? previousData : undefined,
+    staleTime: 3_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    placeholderData: (previousData, previousQuery) =>
+      previousData && mediaPath && previousQuery?.queryKey[1] === mediaPath
+        ? previousData
+        : undefined,
   });
+
+  const handleManualRefresh = async () => {
+    setActionError(null);
+    const result = await archiveQuery.refetch();
+    if (result.error) {
+      setActionNotice(null);
+      setActionError(errorMessage(result.error));
+      return;
+    }
+    setActionNotice("已从本地数据库同步最新剧情档案。");
+  };
 
   const invalidateArchive = async () => {
     await queryClient.invalidateQueries({
@@ -214,13 +257,30 @@ export function StoryArchivePanel() {
 
   const filteredEntities = useMemo(() => {
     if (!archive) return [];
-    return archive.entities.filter((entity) =>
-      matchesSearch(needle, [
-        entity.displayName,
-        entity.summary,
-        ...entity.aliases,
-      ]),
-    );
+    const claimCountByName = new Map<string, number>();
+    for (const claim of archive.claims) {
+      for (const raw of [claim.subjectName, claim.objectName]) {
+        const key = raw?.trim().toLowerCase() ?? "";
+        if (key) {
+          claimCountByName.set(key, (claimCountByName.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    return archive.entities
+      .filter((entity) =>
+        matchesSearch(needle, [
+          entity.displayName,
+          entity.summary,
+          ...entity.aliases,
+        ]),
+      )
+      .map((entity, index) => ({
+        entity,
+        index,
+        score: entityRichnessScore(entity, claimCountByName),
+      }))
+      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .map((item) => item.entity);
   }, [archive, needle]);
 
   const filteredClaims = useMemo(() => {
@@ -357,7 +417,7 @@ export function StoryArchivePanel() {
               aria-label="刷新剧情档案"
               disabled={archiveQuery.isFetching}
               className="size-6 p-0 text-muted-foreground"
-              onClick={() => void archiveQuery.refetch()}
+              onClick={() => void handleManualRefresh()}
             >
               <RefreshCw
                 className={cn("size-3.5", archiveQuery.isFetching && "animate-spin")}
@@ -386,31 +446,36 @@ export function StoryArchivePanel() {
         </div>
 
         {archive ? (
-          <div className="grid grid-cols-4 gap-1 rounded-md bg-muted/40 px-2 py-1.5 text-center">
-            <div>
-              <p className="text-xs font-semibold text-foreground">
-                {archive.stats.entityCount}
-              </p>
-              <p className="text-[10px] text-muted-foreground">人物/实体</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-foreground">
-                {archive.stats.relationCount}
-              </p>
-              <p className="text-[10px] text-muted-foreground">关系</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-foreground">
-                {archive.stats.eventCount}
-              </p>
-              <p className="text-[10px] text-muted-foreground">事件</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-foreground">
-                {archive.stats.foreshadowOpenCount}
-              </p>
-              <p className="text-[10px] text-muted-foreground">未解伏笔</p>
-            </div>
+          <div className="grid grid-cols-4 gap-1 rounded-md bg-muted/40 p-1 text-center">
+            {(
+              [
+                { tab: "entities", count: archive.stats.entityCount, label: "人物/实体" },
+                { tab: "relations", count: archive.stats.relationCount, label: "关系" },
+                { tab: "timeline", count: archive.stats.eventCount, label: "事件" },
+                { tab: "foreshadow", count: archive.stats.foreshadowOpenCount, label: "未解伏笔" },
+              ] as const
+            ).map((tile) => {
+              const active = activeTab === tile.tab;
+              return (
+                <button
+                  key={tile.tab}
+                  type="button"
+                  onClick={() => setActiveTab(tile.tab)}
+                  aria-label={`查看${tile.label}（${tile.count}）`}
+                  className={cn(
+                    "rounded px-1 py-1 transition-colors hover:bg-background/70",
+                    active && "bg-background shadow-xs",
+                  )}
+                >
+                  <p className="text-xs font-semibold text-foreground">
+                    {tile.count}
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">
+                    {tile.label}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         ) : null}
 

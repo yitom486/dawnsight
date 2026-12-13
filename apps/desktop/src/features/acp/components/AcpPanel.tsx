@@ -184,6 +184,19 @@ export async function handleAssistantAction(
   }
 }
 
+function isStoryWriteToolTitle(title: string | null | undefined): boolean {
+  if (!title) return false;
+  const lower = title.toLowerCase();
+  return (
+    lower.includes("record_story_memory") ||
+    lower.includes("story_memory") ||
+    lower.includes("execute_code") ||
+    lower.includes("run_code") ||
+    title.includes("写入剧情记忆") ||
+    title.includes("记录剧情记忆")
+  );
+}
+
 /** Kept mounted in ChatDock after first open; hide ≠ unmount. */
 export function AcpPanel() {
   const queryClient = useQueryClient();
@@ -255,6 +268,15 @@ export function AcpPanel() {
   const activeProfileIdRef = useRef(activeProfileId);
   activeProfileIdRef.current = activeProfileId;
   const activeTurnIdRef = useRef<string | null>(null);
+  const storyWriteToolIdsRef = useRef<Set<string>>(new Set());
+  const invalidateStoryArchive = useCallback(() => {
+    const currentMedia = usePlayerStore.getState().currentFile;
+    if (currentMedia) {
+      void queryClient.invalidateQueries({
+        queryKey: storyArchiveRootKey(currentMedia),
+      });
+    }
+  }, [queryClient]);
   const activeMessages = session.getMessages(activeProfileId);
   const pendingPermission = session.getPendingPermission();
 
@@ -817,6 +839,24 @@ export function AcpPanel() {
         if (fetchProposal) {
           void tryLoadAnnotationProposal(turnId);
         }
+        if (event.type === "toolCall" && isStoryWriteToolTitle(event.title)) {
+          if (event.status === "completed") {
+            invalidateStoryArchive();
+          } else {
+            storyWriteToolIdsRef.current.add(event.toolCallId);
+          }
+        } else if (
+          event.type === "toolCallUpdate" &&
+          storyWriteToolIdsRef.current.has(event.toolCallId) &&
+          (event.status === "completed" ||
+            event.status === "failed" ||
+            event.status === "cancelled")
+        ) {
+          storyWriteToolIdsRef.current.delete(event.toolCallId);
+          if (event.status === "completed") {
+            invalidateStoryArchive();
+          }
+        }
         if (event.type === "finished" || event.type === "failed") {
           // 气泡更新上面已做；清行 + seal 只有归属者能做，且只做一次。
           // 迟到的 finished 不许清掉新一轮的行，finished 之后的迟到
@@ -829,13 +869,9 @@ export function AcpPanel() {
             );
             connection.setProgress(null);
           }
+          storyWriteToolIdsRef.current.clear();
           void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
-          const currentMedia = usePlayerStore.getState().currentFile;
-          if (currentMedia) {
-            void queryClient.invalidateQueries({
-              queryKey: storyArchiveRootKey(currentMedia),
-            });
-          }
+          invalidateStoryArchive();
         }
         break;
       }
@@ -867,13 +903,9 @@ export function AcpPanel() {
     setQuestions([]);
     connection.setProgress(null);
     connection.progressOwnerRef.current = null;
+    storyWriteToolIdsRef.current.clear();
     void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
-    const currentMedia = usePlayerStore.getState().currentFile;
-    if (currentMedia) {
-      void queryClient.invalidateQueries({
-        queryKey: storyArchiveRootKey(currentMedia),
-      });
-    }
+    invalidateStoryArchive();
     window.setTimeout(() => composerRef.current?.focusInput(), 0);
     window.setTimeout(() => composerRef.current?.focusInput(), 120);
   };

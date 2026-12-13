@@ -708,7 +708,10 @@ pub async fn story_memory_clear(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dawnsight_library::{GroupResolution, MediaLibraryService, MetadataMediaType};
+    use dawnsight_library::{
+        model::IndexedMediaFile, GroupResolution, LibraryIndex, MediaGroup, MediaLibraryService,
+        MetadataMediaType,
+    };
 
     #[test]
     fn resolve_media_series_matches_mcp_tmdb_stable_id_and_counts_episodes() {
@@ -724,53 +727,55 @@ mod tests {
         let meta_dir = dir.join(".dawnsight");
         std::fs::create_dir_all(&show_dir).expect("create show dir");
         std::fs::create_dir_all(&meta_dir).expect("create meta dir");
+        let index_path = meta_dir.join("index.json");
 
         let ep5 = show_dir.join("Show.S01E05.mkv");
         let ep6 = show_dir.join("Show.S01E06.mkv");
         std::fs::write(&ep5, b"fake").expect("write ep5");
         std::fs::write(&ep6, b"fake").expect("write ep6");
 
-        let index_json = serde_json::json!({
-            "schemaVersion": 2,
-            "root": dir.to_string_lossy(),
-            "scannedAtMs": 1_700_000_000_000_u64,
-            "groups": [
-                {
-                    "key": "show",
-                    "displayName": "测试剧集",
-                    "kind": "Series",
-                    "fileCount": 2,
-                    "seasons": [1],
-                    "resolution": GroupResolution::Matched {
-                        tmdb_id: 777,
-                        media_type: MetadataMediaType::Tv
-                    }
-                }
-            ],
-            "files": [
-                {
-                    "relativePath": "Show/Show.S01E05.mkv",
-                    "fileName": "Show.S01E05.mkv",
-                    "groupKey": "show",
-                    "season": 1,
-                    "episode": 5,
-                    "sizeBytes": 4,
-                    "modifiedMs": 1_700_000_000_000_u64
+        let index = LibraryIndex {
+            schema_version: 2,
+            root: dir.to_string_lossy().into_owned(),
+            updated_at_ms: 1_700_000_000_000,
+            groups: vec![MediaGroup {
+                key: "show".to_string(),
+                display_name: "测试剧集".to_string(),
+                kind: MediaGroupKind::Series,
+                files: vec![
+                    "Show/Show.S01E05.mkv".to_string(),
+                    "Show/Show.S01E06.mkv".to_string(),
+                ],
+                manual_title: None,
+                resolution: GroupResolution::Matched {
+                    tmdb_id: 777,
+                    media_type: MetadataMediaType::Tv,
                 },
-                {
-                    "relativePath": "Show/Show.S01E06.mkv",
-                    "fileName": "Show.S01E06.mkv",
-                    "groupKey": "show",
-                    "season": 1,
-                    "episode": 6,
-                    "sizeBytes": 4,
-                    "modifiedMs": 1_700_000_000_000_u64
-                }
-            ]
-        });
+            }],
+            files: vec![
+                IndexedMediaFile {
+                    relative_path: "Show/Show.S01E05.mkv".to_string(),
+                    file_name: "Show.S01E05.mkv".to_string(),
+                    group_key: "show".to_string(),
+                    season: Some(1),
+                    episode: Some(5),
+                    size_bytes: 4,
+                    modified_at_ms: 1_700_000_000_000,
+                },
+                IndexedMediaFile {
+                    relative_path: "Show/Show.S01E06.mkv".to_string(),
+                    file_name: "Show.S01E06.mkv".to_string(),
+                    group_key: "show".to_string(),
+                    season: Some(1),
+                    episode: Some(6),
+                    size_bytes: 4,
+                    modified_at_ms: 1_700_000_000_000,
+                },
+            ],
+        };
         std::fs::write(
-            meta_dir.join("index.json"),
-            serde_json::to_vec_pretty(&index_json).expect("serialize index"),
+            &index_path,
+            serde_json::to_vec_pretty(&index).expect("serialize index"),
         )
         .expect("write index.json");
 

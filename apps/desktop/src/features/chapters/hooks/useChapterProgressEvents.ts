@@ -17,6 +17,7 @@ const COMMITTED_QUERY_KEYS = [
   ["chapter-segmentation"],
   ["chapter-resegmentation"],
   acpWatchFeedQueryKey,
+  ["story-archive"],
 ] as const;
 
 function invalidateCommittedProjections(queryClient: QueryClient): void {
