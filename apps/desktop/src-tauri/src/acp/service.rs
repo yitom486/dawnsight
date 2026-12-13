@@ -658,6 +658,7 @@ impl AcpService {
                     resume,
                     Some(ResumeOutcome::Unavailable | ResumeOutcome::NotRestored)
                 )
+                && is_session_permanently_missing(&result)
             {
                 self.registry.remove(Some(&profile.id), requested_id);
             }
@@ -916,12 +917,15 @@ impl AcpService {
             return None;
         }
         if let Some(expected) = expected_prompt_revision {
-            if hint.prompt_revision.as_deref() != Some(expected) {
+            if !super::prompt_revision::is_auto_resume_compatible(
+                hint.prompt_revision.as_deref(),
+                expected,
+            ) {
                 tracing::info!(
                     profile_id,
                     expected_prompt_revision = expected,
                     saved_prompt_revision = ?hint.prompt_revision,
-                    "skipping ACP auto-resume due to system prompt revision change"
+                    "skipping ACP auto-resume due to breaking system prompt contract change"
                 );
                 return None;
             }
@@ -1589,6 +1593,25 @@ impl AcpService {
                 None => break,
             }
         }
+        // Keep the active live conversation visible in History even if the agent's
+        // session/list hasn't flushed it yet or paginated past it.
+        if let Some(active) = live.as_ref() {
+            if active.profile_id == effective_profile_id
+                && same_workspace(&active.cwd.to_string_lossy(), &workspace.to_string_lossy())
+                && seen_ids.insert(active.session_id.clone())
+            {
+                sessions.insert(
+                    0,
+                    AgentSessionInfo {
+                        session_id: active.session_id.clone(),
+                        cwd: active.cwd.to_string_lossy().into_owned(),
+                        title: None,
+                        updated_at: None,
+                        kind: Some("chat".to_string()),
+                    },
+                );
+            }
+        }
         Ok(AgentSessionListResult {
             sessions,
             verified,
@@ -1902,6 +1925,33 @@ fn session_restore_outcome(opened: &Value, requested: Option<&str>) -> Option<Re
     } else {
         ResumeOutcome::NotRestored
     })
+}
+
+/// Only treat a failed restore as permanently gone when the agent explicitly
+/// reports the session is missing/deleted/unknown. Transient timeouts, network
+/// glitches, or active-session locks must NOT erase `SessionRegistry` ownership
+/// (otherwise valid threads vanish permanently from History).
+fn is_session_permanently_missing(opened: &Value) -> bool {
+    opened
+        .pointer("/openReport/restoreAttempts")
+        .and_then(Value::as_array)
+        .is_some_and(|attempts| {
+            attempts.iter().any(|attempt| {
+                attempt
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|error| {
+                        let lower = error.to_ascii_lowercase();
+                        lower.contains("not found")
+                            || lower.contains("does not exist")
+                            || lower.contains("no such session")
+                            || lower.contains("unknown session")
+                            || lower.contains("session deleted")
+                            || lower.contains("session expired")
+                            || lower.contains("invalid session")
+                    })
+            })
+        })
 }
 
 fn elicitation_event(note: &Value) -> Option<AcpEvent> {
@@ -2259,7 +2309,76 @@ mod tests {
         let ids: Vec<&str> = kept.iter().map(|item| item.session_id.as_str()).collect();
         assert_eq!(ids, vec!["ds_a1", "ds_live", "ds_legacy_kind"]);
 
+        // Owned and live Dawnsight sessions survive even when the agent returns a
+        // mangled / default / URI-formatted cwd (Windows agy acp regression guard).
+        let mut mangled_seen = HashSet::new();
+        let mangled = filter_owned_sessions(
+            vec![
+                AgentSessionInfo {
+                    session_id: "ds_a1".to_string(),
+                    cwd: "file:///c%3A/Users/default-agent-home".to_string(),
+                    title: Some("韩剧第 1 集讨论".to_string()),
+                    updated_at: Some("2026-12-12T15:00:00Z".to_string()),
+                    kind: None,
+                },
+                AgentSessionInfo {
+                    session_id: "ds_live".to_string(),
+                    cwd: "/c:/other-cwd".to_string(),
+                    title: Some("当前新对话".to_string()),
+                    updated_at: Some("2026-12-12T15:10:00Z".to_string()),
+                    kind: None,
+                },
+                AgentSessionInfo {
+                    session_id: "ide_foreign".to_string(),
+                    cwd: "file:///c%3A/Users/default-agent-home".to_string(),
+                    title: Some("External IDE Chat".to_string()),
+                    updated_at: Some("2026-12-12T15:11:00Z".to_string()),
+                    kind: None,
+                },
+            ],
+            "antigravity-cli",
+            &ws_a,
+            &registry,
+            Some(&live),
+            &mut mangled_seen,
+        );
+        let mangled_ids: Vec<&str> = mangled
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect();
+        assert_eq!(mangled_ids, vec!["ds_a1", "ds_live"]);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn permanent_missing_detection_preserves_registry_on_transient_errors() {
+        let missing = serde_json::json!({
+            "openReport": {
+                "restoreAttempts": [
+                    { "method": "resume", "ok": false, "error": "Session not found" }
+                ]
+            }
+        });
+        assert!(is_session_permanently_missing(&missing));
+
+        let transient_timeout = serde_json::json!({
+            "openReport": {
+                "restoreAttempts": [
+                    { "method": "resume", "ok": false, "error": "Request timed out after 30s" }
+                ]
+            }
+        });
+        assert!(!is_session_permanently_missing(&transient_timeout));
+
+        let occupied = serde_json::json!({
+            "openReport": {
+                "restoreAttempts": [
+                    { "method": "resume", "ok": false, "error": "Session is already active" }
+                ]
+            }
+        });
+        assert!(!is_session_permanently_missing(&occupied));
     }
 
     fn permission_note() -> serde_json::Value {
@@ -2784,11 +2903,12 @@ impl LoadTranscriptProjector {
 
 /// Filter `session/list` results down to Dawnsight-owned sessions in `workspace`.
 ///
-/// Layer 1 rejects any non-empty `cwd` that does not match `workspace`.
-/// Layer 2 requires Dawnsight ownership (`SessionRegistry`, active `live`
-/// session, or explicit `kind == "chat"` in this workspace) so agents that
-/// ignore `session/list.cwd` or stamp the requested `cwd` onto external IDE/CLI
-/// conversations cannot leak unrelated threads into Dawnsight.
+/// Check Dawnsight ownership (`SessionRegistry` or active `live` session in
+/// `(profile_id, workspace)`) FIRST so agents that normalize or alter `item.cwd`
+/// (e.g. Windows `file:///` URIs, `/C:/...`, or agent default dirs) can never
+/// wipe out Dawnsight's own sessions. Foreign IDE/CLI sessions and sessions
+/// belonging to other drama folders are neither owned nor live in `workspace`
+/// and remain strictly excluded.
 fn filter_owned_sessions(
     items: Vec<AgentSessionInfo>,
     profile_id: &str,
@@ -2804,19 +2924,21 @@ fn filter_owned_sessions(
         if session_id.is_empty() || !seen_ids.insert(session_id.to_string()) {
             continue;
         }
-        let item_cwd = item.cwd.trim();
-        if !item_cwd.is_empty() && !same_workspace(item_cwd, &workspace_str) {
-            continue;
-        }
         let is_live = live.is_some_and(|active| {
             active.profile_id == profile_id
                 && active.session_id == session_id
                 && same_workspace(&active.cwd.to_string_lossy(), &workspace_str)
         });
         let is_owned = registry.owns_in_workspace(profile_id, workspace, session_id);
-        let is_tagged_chat =
-            item.kind.as_deref() == Some("chat") && same_workspace(item_cwd, &workspace_str);
-        if is_owned || is_live || is_tagged_chat {
+        if is_owned || is_live {
+            kept.push(item);
+            continue;
+        }
+        let item_cwd = item.cwd.trim();
+        let is_tagged_chat = item.kind.as_deref() == Some("chat")
+            && !item_cwd.is_empty()
+            && same_workspace(item_cwd, &workspace_str);
+        if is_tagged_chat {
             kept.push(item);
         }
     }

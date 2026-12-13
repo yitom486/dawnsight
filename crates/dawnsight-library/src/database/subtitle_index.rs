@@ -193,6 +193,22 @@ pub struct EntitySubtitleEpisodeHit {
     pub occurrences: u32,
 }
 
+/// Built-in forward grace window (4 minutes) for watch-while-chatting spoiler
+/// boundaries within the current episode. Keeps `anchor_ms` as the question
+/// focus while avoiding robotic mid-scene cutoffs as playback continues during
+/// typing and AI analysis. Never crosses into a future episode.
+pub const SPOILER_LOOKAHEAD_GRACE_MS: u64 = 4 * 60 * 1000;
+
+/// Compute the effective within-episode spoiler cutoff timestamp from the user's
+/// anchor position and optional episode duration.
+pub fn spoiler_cutoff_ms(anchor_ms: u64, duration_ms: Option<u64>) -> u64 {
+    let extended = anchor_ms.saturating_add(SPOILER_LOOKAHEAD_GRACE_MS);
+    match duration_ms.filter(|duration| *duration > 0) {
+        Some(duration) => extended.min(duration),
+        None => extended,
+    }
+}
+
 /// Resolve a stable series identifier usable for subtitle indexing and story memory.
 ///
 /// Prefers authoritative TMDB IDs when matched, falls back to local library

@@ -199,7 +199,10 @@ impl SessionRegistry {
                 item.profile_id == profile_id && same_workspace(&item.workspace, &workspace_str)
             })
             .filter(|item| match expected_prompt_revision {
-                Some(expected) => item.prompt_revision.as_deref() == Some(expected),
+                Some(expected) => super::prompt_revision::is_auto_resume_compatible(
+                    item.prompt_revision.as_deref(),
+                    expected,
+                ),
                 None => true,
             })
             .max_by_key(|item| item.updated_at_ms)

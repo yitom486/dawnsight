@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use dawnsight_library::{
     discover_library_root_for_media, load_library_index, parse_filename, resolve_media_in_index,
-    resolve_series_stable_id, Database, DatabaseError, DatabaseErrorCode, MediaGroupKind,
-    MediaMetadataContext, StoredMetadataKind, StoryArchiveSnapshot, StoryClaimRecord,
-    StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceRecord, StorySpoilerScope,
-    UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG,
+    resolve_series_stable_id, spoiler_cutoff_ms, Database, DatabaseError, DatabaseErrorCode,
+    MediaGroupKind, MediaMetadataContext, StoredMetadataKind, StoryArchiveSnapshot,
+    StoryClaimRecord, StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceRecord,
+    StorySpoilerScope, UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -423,7 +423,7 @@ fn parse_scope_mode(
             StorySpoilerScope::UpToAnchor {
                 season,
                 episode,
-                position_ms,
+                position_ms: spoiler_cutoff_ms(position_ms, None),
             },
             "up_to_anchor",
         ),

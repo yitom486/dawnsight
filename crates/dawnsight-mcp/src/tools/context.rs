@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_library::{
     episode_index_for_group, load_context_at_root, load_context_for_group, load_library_index,
-    resolve_media_in_index, resolve_series_stable_id, series_cache_from_context, Database,
-    LibraryIndex, MergedMediaContext, StorySpoilerScope, SubtitleCueInput,
+    resolve_media_in_index, resolve_series_stable_id, series_cache_from_context, spoiler_cutoff_ms,
+    Database, LibraryIndex, MergedMediaContext, StorySpoilerScope, SubtitleCueInput,
 };
 use dawnsight_subtitle::{SubtitleService, SubtitleSource};
 
@@ -190,7 +190,7 @@ pub(super) fn host_max_spoiler_scope_with_coords(
         _ => StorySpoilerScope::UpToAnchor {
             season,
             episode,
-            position_ms: anchor.position_ms,
+            position_ms: spoiler_cutoff_ms(anchor.position_ms, anchor.duration_ms),
         },
     }
 }
@@ -220,7 +220,8 @@ pub(super) fn resolve_effective_spoiler_scope_with_coords(
     season: u32,
     episode: u32,
 ) -> Result<(StorySpoilerScope, StorySpoilerScope, bool), String> {
-    let requested = parse_spoiler_scope_with_coords(args, season, episode, anchor.position_ms)?;
+    let cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, anchor.duration_ms);
+    let requested = parse_spoiler_scope_with_coords(args, season, episode, cutoff_ms)?;
     let max_allowed = host_max_spoiler_scope_with_coords(anchor, chapter_task, season, episode);
     let (effective, clamped) = requested.intersect(max_allowed);
     Ok((effective, max_allowed, clamped))

@@ -36,8 +36,8 @@ pub use story_memory::{
     VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use subtitle_index::{
-    resolve_series_stable_id, EntitySubtitleEpisodeHit, StorySpoilerScope, SubtitleCueInput,
-    SubtitleIndexSourceRecord, SubtitleSearchHit,
+    resolve_series_stable_id, spoiler_cutoff_ms, EntitySubtitleEpisodeHit, StorySpoilerScope,
+    SubtitleCueInput, SubtitleIndexSourceRecord, SubtitleSearchHit, SPOILER_LOOKAHEAD_GRACE_MS,
 };
 
 use std::fmt;

@@ -133,11 +133,27 @@ pub fn same_workspace(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn normalize_workspace_spelling(raw: &str) -> String {
-    let mut value = raw.trim().replace('/', "\\");
+    let trimmed = raw.trim();
+    let without_uri = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+    let decoded = without_uri
+        .replace("%3A", ":")
+        .replace("%3a", ":")
+        .replace("%20", " ");
+    let mut value = decoded.replace('/', "\\");
     if let Some(stripped) = value.strip_prefix("\\\\?\\UNC\\") {
         value = format!("\\\\{stripped}");
     } else if let Some(stripped) = value.strip_prefix("\\\\?\\") {
         value = stripped.to_string();
+    }
+    // Go / VS Code / Antigravity on Windows frequently serialize `file:///c%3A/...`
+    // as `/c:/...`, which becomes `\c:\...` after slash normalization. Strip the
+    // leading slash before a Windows drive letter so `same_workspace` matches.
+    let bytes = value.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        value.remove(0);
     }
     while value.len() > 1 && value.ends_with('\\') {
         value.pop();
@@ -243,6 +259,22 @@ mod tests {
             &parent.to_string_lossy()
         ));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn normalize_workspace_spelling_handles_file_uris_and_leading_drive_slash() {
+        assert_eq!(
+            normalize_workspace_spelling("file:///C%3A/Users/test/ws-1234"),
+            normalize_workspace_spelling(r"C:\Users\test\ws-1234")
+        );
+        assert_eq!(
+            normalize_workspace_spelling("/C:/Users/test/ws-1234/"),
+            normalize_workspace_spelling(r"C:\Users\test\ws-1234")
+        );
+        assert_eq!(
+            normalize_workspace_spelling("file:///C:/Users/my%20dir/ws-1234"),
+            normalize_workspace_spelling(r"C:\Users\my dir\ws-1234")
+        );
     }
 
     #[cfg(windows)]

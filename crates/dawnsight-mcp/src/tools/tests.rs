@@ -132,7 +132,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
     std::fs::write(&ep2, b"ep2").expect("ep2");
     std::fs::write(
         root.join("Demo.S01E01.zh.srt"),
-        "1\n00:00:05,000 --> 00:00:07,000\n吴贞喜第一次出现\n\n2\n00:00:50,000 --> 00:00:52,000\n吴贞喜在第一集末尾揭晓秘密\n",
+        "1\n00:00:05,000 --> 00:00:07,000\n吴贞喜第一次出现\n\n2\n00:02:00,000 --> 00:02:02,000\n吴贞喜在两分钟后继续对话\n\n3\n00:08:00,000 --> 00:08:02,000\n吴贞喜在第一集末尾揭晓秘密\n",
     )
     .expect("ep1 srt");
     std::fs::write(
@@ -189,7 +189,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
             season: Some(1),
             episode: Some(1),
             position_ms: 20_000,
-            duration_ms: Some(60_000),
+            duration_ms: Some(600_000),
             sent_at_ms: 1,
             subtitle_choice_id: Some(format!(
                 "sidecar:{}",
@@ -201,7 +201,8 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
         ..DawnsightMcpSnapshot::empty()
     };
 
-    // Default scope (up_to_anchor): S01E01 <= 20s only (1 occurrence), S01E02 excluded!
+    // Default scope (up_to_anchor with +4 min within-episode grace):
+    // S01E01 <= 4m20s (2 occurrences: 00:05 + 02:00) included, 08:00 & S01E02 excluded!
     let anchor_res = entity_timeline(&snapshot, None, &json!({ "names": ["吴贞喜"] }))
         .expect("default anchor timeline");
     let anchor_payload: Value =
@@ -213,7 +214,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
     assert_eq!(anchor_payload["entities"][0]["episodeCount"], json!(1));
     assert_eq!(
         anchor_payload["entities"][0]["episodes"][0]["occurrences"],
-        json!(1)
+        json!(2)
     );
 
     // Model requesting full_series WITHOUT host max_spoiler_scope authorization is clamped!
@@ -247,7 +248,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
     assert_eq!(full_payload["entities"][0]["episodeCount"], json!(2));
     assert_eq!(
         full_payload["entities"][0]["episodes"][0]["occurrences"],
-        json!(2)
+        json!(3)
     );
     assert_eq!(
         full_payload["entities"][0]["episodes"][1]["episode"],

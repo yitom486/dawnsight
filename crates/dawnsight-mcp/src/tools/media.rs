@@ -11,6 +11,7 @@ use dawnsight_core::tool_contract::{
     DEFAULT_AUDIO_TRACK_INDEX, MAX_AUDIO_TRACK_INDEX, VIDEO_CLIP_DEFAULT_AFTER_SEC,
     VIDEO_CLIP_DEFAULT_BEFORE_SEC,
 };
+use dawnsight_library::spoiler_cutoff_ms;
 use dawnsight_media::frame_capture::{
     AudioClipEncoding, AudioClipOptions, VideoClipOptions, VideoClipPreset, DEFAULT_SCENE_THRESHOLD,
 };
@@ -302,13 +303,14 @@ pub(super) fn capture_video_clip_tool(
         VIDEO_CLIP_DEFAULT_BEFORE_SEC,
         VIDEO_CLIP_DEFAULT_AFTER_SEC,
     );
+    let cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, duration_ms);
     let (start_ms, end_ms) = resolve_clip_interval(
         explicit_start,
         explicit_end,
         center_ms,
         before_sec,
         after_sec,
-        anchor.position_ms,
+        cutoff_ms,
         duration_ms,
         quality.max_duration_sec(),
     )
@@ -366,13 +368,14 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
         AUDIO_CLIP_DEFAULT_BEFORE_SEC,
         AUDIO_CLIP_DEFAULT_AFTER_SEC,
     );
+    let cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, duration_ms);
     let (start_ms, end_ms) = resolve_clip_interval(
         explicit_start,
         explicit_end,
         center_ms,
         before_sec,
         after_sec,
-        anchor.position_ms,
+        cutoff_ms,
         duration_ms,
         AUDIO_CLIP_MAX_DURATION_SEC,
     )

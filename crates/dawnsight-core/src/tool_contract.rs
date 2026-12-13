@@ -442,7 +442,12 @@ pub fn resolve_clip_interval(
     max_duration_sec: u32,
 ) -> Result<(u64, u64), ClipIntervalError> {
     let (start_ms, end_ms) = match (explicit_start_ms, explicit_end_ms) {
-        (Some(start), Some(end)) => (start, end),
+        (Some(start), Some(end)) => {
+            if end > anchor_ms {
+                return Err(ClipIntervalError::ExceedsSpoilerAnchor);
+            }
+            (start, end)
+        }
         (Some(_), None) | (None, Some(_)) => return Err(ClipIntervalError::MissingPair),
         (None, None) => {
             let start = center_ms.saturating_sub(u64::from(before_sec) * 1000);

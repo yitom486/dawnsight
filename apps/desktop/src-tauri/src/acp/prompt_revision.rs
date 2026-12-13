@@ -21,6 +21,30 @@ pub fn current_system_prompt_revision() -> &'static str {
         .as_str()
 }
 
+/// Whether a saved session's `prompt_revision` is compatible with auto-resume
+/// under `expected_revision`.
+///
+/// Minor wording or MCP tool description tweaks within the same breaking
+/// `PROMPT_REPOSITORY_VERSION` (e.g. `v1.1-aaaa` -> `v1.1-bbbb`) keep ongoing
+/// drama conversations resumable across app upgrades, while legacy (`None`)
+/// or major contract version bumps (`v1.0-*` vs `v1.1-*`) still reset cleanly.
+pub fn is_auto_resume_compatible(saved_revision: Option<&str>, expected_revision: &str) -> bool {
+    let Some(saved) = saved_revision.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let expected = expected_revision.trim();
+    if saved == expected {
+        return true;
+    }
+    match (
+        saved.split_once('-').map(|(prefix, _)| prefix),
+        expected.split_once('-').map(|(prefix, _)| prefix),
+    ) {
+        (Some(saved_ver), Some(expected_ver)) if !saved_ver.is_empty() => saved_ver == expected_ver,
+        _ => false,
+    }
+}
+
 fn compute_current_revision() -> String {
     let mut parts: Vec<String> = Vec::new();
     for task_id in TaskId::ALL {
@@ -86,6 +110,19 @@ mod tests {
             "revision {first} should start with {expected_prefix}"
         );
         assert_eq!(first.len(), expected_prefix.len() + 16);
+    }
+
+    #[test]
+    fn auto_resume_compatible_survives_minor_wording_tweaks_but_resets_major_bumps() {
+        assert!(is_auto_resume_compatible(
+            Some("v1.1-0123456789abcdef"),
+            "v1.1-fedcba9876543210"
+        ));
+        assert!(!is_auto_resume_compatible(None, "v1.1-fedcba9876543210"));
+        assert!(!is_auto_resume_compatible(
+            Some("v1.0-0123456789abcdef"),
+            "v1.1-fedcba9876543210"
+        ));
     }
 
     #[test]

@@ -15,10 +15,10 @@ use std::path::PathBuf;
 
 use dawnsight_core::tool_contract as contract;
 use dawnsight_library::{
-    load_library_index, resolve_series_stable_id, Database, MediaMetadataContext, StoryAliasInput,
-    StoryClaimInput, StoryEntityInput, StoryEvidenceInput, StoryItemOutcome, StoryQueryParams,
-    StorySpoilerScope, SubtitleSearchHit, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
-    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    load_library_index, resolve_series_stable_id, spoiler_cutoff_ms, Database,
+    MediaMetadataContext, StoryAliasInput, StoryClaimInput, StoryEntityInput, StoryEvidenceInput,
+    StoryItemOutcome, StoryQueryParams, StorySpoilerScope, SubtitleSearchHit, VALID_CLAIM_KINDS,
+    VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1090,8 +1090,9 @@ pub(super) fn record_story_memory(
 
     let anchor_season = resolved.season;
     let anchor_episode = resolved.episode;
+    let anchor_cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, anchor.duration_ms);
     // Write ceiling can never exceed UpToEpisode (for chapter tasks with episode/full_media
-    // boundary) or UpToAnchor (for normal chat or current_position chapter tasks).
+    // boundary) or UpToAnchor (+4 min within-episode grace for normal chat).
     let write_ceiling = if chapter_task.is_some() {
         match host_max_spoiler_scope_with_coords(
             anchor,
@@ -1102,7 +1103,7 @@ pub(super) fn record_story_memory(
             StorySpoilerScope::UpToAnchor { .. } => StorySpoilerScope::UpToAnchor {
                 season: anchor_season,
                 episode: anchor_episode,
-                position_ms: anchor.position_ms,
+                position_ms: anchor_cutoff_ms,
             },
             StorySpoilerScope::UpToEpisode { .. } | StorySpoilerScope::FullSeries => {
                 StorySpoilerScope::UpToEpisode {
@@ -1115,7 +1116,7 @@ pub(super) fn record_story_memory(
         StorySpoilerScope::UpToAnchor {
             season: anchor_season,
             episode: anchor_episode,
-            position_ms: anchor.position_ms,
+            position_ms: anchor_cutoff_ms,
         }
     };
     let source_agent = if chapter_task.is_some() {
