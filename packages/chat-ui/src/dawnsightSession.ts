@@ -17,6 +17,7 @@ import {
   normalizeToolStatus,
   presentToolMessage,
   safeToolIdentifierForFields,
+  sanitizeToolSummary,
   type ChatPresentationMode,
 } from "./presentationPolicy";
 import { turnIdFromMessageId, turnsToChatMessages } from "./toChatMessages";
@@ -716,7 +717,7 @@ export function createDawnsightChatSession(
             const safeThought =
               presentationMode === "development"
                 ? "正在整理回答思路"
-                : "正在分析该段内容";
+                : "正在梳理剧情内容";
             store.ingestThoughtChunk(safeThought, threadId);
           }
           bindMessageIdsForTurn(meta);
@@ -726,6 +727,7 @@ export function createDawnsightChatSession(
           sealDraftSegment(meta);
           const rawTitle = event.title ?? event.toolCallId;
           const rawStatus = event.status ?? "pending";
+          const safeSummary = sanitizeToolSummary(event.detail);
           meta.rawToolTitles[event.toolCallId] = rawTitle;
           meta.rawToolStatuses[event.toolCallId] = rawStatus;
           meta.rawActivities = upsertActivity(meta.rawActivities, {
@@ -747,6 +749,7 @@ export function createDawnsightChatSession(
               title: rawTitle,
               kind: event.kind ?? undefined,
               status: normalizeToolStatus(rawStatus),
+              ...(safeSummary ? { contentText: safeSummary } : {}),
             },
             threadId,
           );
@@ -781,6 +784,9 @@ export function createDawnsightChatSession(
             rawTitle,
             event.toolCallId,
           );
+          const safeSummary = event.appendDetail
+            ? undefined
+            : sanitizeToolSummary(event.detail);
           store.ingestToolCall(
             {
               toolCallId: event.toolCallId,
@@ -789,6 +795,7 @@ export function createDawnsightChatSession(
               status: event.status
                 ? normalizeToolStatus(event.status)
                 : undefined,
+              ...(safeSummary ? { contentText: safeSummary } : {}),
             },
             threadId,
           );
@@ -813,7 +820,7 @@ export function createDawnsightChatSession(
           const safePlan =
             presentationMode === "development"
               ? "正在规划处理步骤"
-              : "正在分析该段内容";
+              : "正在规划分析步骤";
           store.ingestPlan(
             [{ content: safePlan, status: "in_progress" }],
             true,

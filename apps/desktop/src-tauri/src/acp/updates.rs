@@ -76,11 +76,23 @@ pub fn content_blocks_text(content: Option<&Value>) -> String {
 }
 
 fn tool_scalars(update: &Value) -> (Option<String>, Option<String>, Option<String>) {
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            update
+                .get("rawInput")
+                .and_then(|raw| raw.get("tool"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
     (
-        update
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        title,
         update
             .get("status")
             .and_then(Value::as_str)
@@ -90,6 +102,420 @@ fn tool_scalars(update: &Value) -> (Option<String>, Option<String>, Option<Strin
             .and_then(Value::as_str)
             .map(str::to_string),
     )
+}
+
+fn format_clock_ms(ms: u64) -> String {
+    let total_sec = ms / 1000;
+    let h = total_sec / 3600;
+    let m = (total_sec % 3600) / 60;
+    let s = total_sec % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn looks_like_sensitive_or_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.is_empty()
+        || trimmed.contains(":\\")
+        || trimmed.contains(":/")
+        || trimmed.starts_with('/')
+        || trimmed.contains("\\\\")
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.to_ascii_lowercase().contains("stderr")
+}
+
+fn clean_short_label(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if looks_like_sensitive_or_path(&collapsed) {
+        return None;
+    }
+    let count = collapsed.chars().count();
+    if count <= max_chars {
+        Some(collapsed)
+    } else {
+        let truncated: String = collapsed.chars().take(max_chars).collect();
+        Some(format!("{truncated}…"))
+    }
+}
+
+fn scope_label_zh(raw: Option<&str>) -> Option<&'static str> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "up_to_anchor" => Some("截至当前进度"),
+        "up_to_episode" | "current_episode" => Some("本集范围"),
+        "full_series" => Some("全剧范围"),
+        _ => None,
+    }
+}
+
+fn normalize_tool_key(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let stripped = trimmed
+        .rsplit_once("__")
+        .or_else(|| trimmed.rsplit_once('/'))
+        .or_else(|| trimmed.rsplit_once(':'))
+        .map(|(_, tail)| tail)
+        .unwrap_or(&trimmed);
+    stripped.to_string()
+}
+
+fn extract_tool_args(update: &Value) -> Option<&Value> {
+    let raw = update.get("rawInput")?;
+    if let Some(args) = raw.get("arguments").filter(|v| v.is_object()) {
+        return Some(args);
+    }
+    if raw.is_object() {
+        return Some(raw);
+    }
+    None
+}
+
+fn arg_u64(args: &Value, keys: &[&str]) -> Option<u64> {
+    for key in keys {
+        if let Some(val) = args.get(*key) {
+            if let Some(u) = val.as_u64() {
+                return Some(u);
+            }
+            if let Some(f) = val.as_f64().filter(|f| f.is_finite() && *f >= 0.0) {
+                return Some(f.round() as u64);
+            }
+        }
+    }
+    None
+}
+
+fn arg_str<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(s) = args.get(*key).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn arg_string_list(args: &Value, keys: &[&str], limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in keys {
+        if let Some(arr) = args.get(*key).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str().and_then(|v| clean_short_label(v, 18)) {
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                    if out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn format_episode_tag(season: Option<u64>, episode: Option<u64>) -> Option<String> {
+    let ep = episode?;
+    match season {
+        Some(s) if s > 1 => Some(format!("第 {s} 季第 {ep} 集")),
+        _ => Some(format!("第 {ep} 集")),
+    }
+}
+
+fn format_time_span(args: &Value) -> Option<String> {
+    let start_ms = arg_u64(args, &["startMs", "start_ms"]);
+    let end_ms = arg_u64(args, &["endMs", "end_ms"]);
+    if let (Some(s), Some(e)) = (start_ms, end_ms) {
+        return Some(format!("{}–{}", format_clock_ms(s), format_clock_ms(e)));
+    }
+    if let Some(center) = arg_u64(args, &["centerMs", "center_ms"]) {
+        return Some(format!("{} 附近", format_clock_ms(center)));
+    }
+    if let Some(at_sec) = arg_u64(args, &["atSec", "at_sec"]) {
+        return Some(format!(
+            "{} 附近",
+            format_clock_ms(at_sec.saturating_mul(1000))
+        ));
+    }
+    None
+}
+
+fn code_mode_mentioned_tools_summary(code: &str) -> Option<String> {
+    const MAP: &[(&str, &str)] = &[
+        ("dawnsight_query_story", "检索剧情档案"),
+        ("dawnsight_record_story_memory", "记录剧情记忆"),
+        ("dawnsight_get_entity_timeline", "查人物跨集线索"),
+        ("dawnsight_get_episode_transcript", "读分集台词"),
+        ("dawnsight_get_episode_index", "查分集列表"),
+        ("dawnsight_get_library_context", "查剧集背景"),
+        ("dawnsight_search_transcript", "搜索台词"),
+        ("dawnsight_get_transcript_window", "读当前台词"),
+        ("dawnsight_capture_audio_clip", "听原声音频"),
+        ("dawnsight_capture_video_clip", "看视频片段"),
+        ("dawnsight_capture_frames", "截取画面"),
+        ("dawnsight_get_audio_marks", "分析音频信号"),
+        ("dawnsight_collect_chapter_evidence", "收集章节台词"),
+    ];
+    let lower = code.to_ascii_lowercase();
+    let mut hits = Vec::new();
+    for (needle, label) in MAP {
+        if lower.contains(needle) && !hits.contains(label) {
+            hits.push(*label);
+            if hits.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if hits.is_empty() {
+        None
+    } else {
+        Some(hits.join("、"))
+    }
+}
+
+/// Extract a strictly allowlisted, path-free Chinese business summary of what
+/// a tool call is doing so release UI can show concrete agent intent without
+/// ever leaking raw paths, payloads, or stderr.
+fn safe_tool_input_summary(update: &Value, title: Option<&str>) -> Option<String> {
+    let args = extract_tool_args(update)?;
+    let tool_key = title.map(normalize_tool_key).unwrap_or_default();
+
+    if tool_key.contains("query_story") {
+        let mut parts = Vec::new();
+        let mut entities = arg_string_list(args, &["entities"], 3);
+        if let Some(single) = arg_str(args, &["entity"]).and_then(|s| clean_short_label(s, 18)) {
+            if !entities.contains(&single) {
+                entities.insert(0, single);
+            }
+        }
+        if !entities.is_empty() {
+            parts.push(entities.join("、"));
+        }
+        if let Some(q) = arg_str(args, &["query"]).and_then(|s| clean_short_label(s, 24)) {
+            parts.push(format!("「{q}」"));
+        } else {
+            let kws = arg_string_list(args, &["keywords"], 3);
+            if !kws.is_empty() {
+                parts.push(format!("「{}」", kws.join(" / ")));
+            }
+        }
+        if let Some(scope) = scope_label_zh(arg_str(args, &["scope"])) {
+            parts.push(scope.to_string());
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        };
+    }
+
+    if tool_key.contains("record_story_memory") {
+        let entity_count = args
+            .get("entities")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let claim_count = args
+            .get("claims")
+            .or_else(|| args.get("memories"))
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let mut labels = Vec::new();
+        if let Some(arr) = args.get("entities").and_then(Value::as_array) {
+            for item in arr.iter().take(2) {
+                if let Some(name) = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .and_then(|s| clean_short_label(s, 14))
+                {
+                    labels.push(name);
+                }
+            }
+        }
+        if labels.len() < 2 {
+            if let Some(arr) = args
+                .get("claims")
+                .or_else(|| args.get("memories"))
+                .and_then(Value::as_array)
+            {
+                for item in arr.iter().take(2) {
+                    if let Some(t) = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .and_then(|s| clean_short_label(s, 16))
+                    {
+                        if !labels.contains(&t) {
+                            labels.push(t);
+                        }
+                    }
+                    if labels.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut counts = Vec::new();
+        if entity_count > 0 {
+            counts.push(format!("{entity_count} 个人物/实体"));
+        }
+        if claim_count > 0 {
+            counts.push(format!("{claim_count} 条线索"));
+        }
+        let head = if counts.is_empty() {
+            "更新档案".to_string()
+        } else {
+            counts.join("、")
+        };
+        return if labels.is_empty() {
+            Some(head)
+        } else {
+            Some(format!("{head}（{}）", labels.join("、")))
+        };
+    }
+
+    if tool_key.contains("entity_timeline") {
+        let mut parts = Vec::new();
+        let names = arg_string_list(args, &["names", "entities"], 3);
+        if !names.is_empty() {
+            parts.push(names.join("、"));
+        } else if let Some(single) =
+            arg_str(args, &["name", "entity"]).and_then(|s| clean_short_label(s, 18))
+        {
+            parts.push(single);
+        }
+        if let Some(scope) = scope_label_zh(arg_str(args, &["scope"])) {
+            parts.push(scope.to_string());
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        };
+    }
+
+    if tool_key.contains("episode_transcript") {
+        let mut parts = Vec::new();
+        if let Some(ep) =
+            format_episode_tag(arg_u64(args, &["season"]), arg_u64(args, &["episode"]))
+        {
+            parts.push(ep);
+        }
+        if let Some(span) = format_time_span(args) {
+            parts.push(span);
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        };
+    }
+
+    if tool_key.contains("search_transcript") {
+        return arg_str(args, &["query", "keyword"])
+            .and_then(|s| clean_short_label(s, 24))
+            .map(|q| format!("「{q}」"));
+    }
+
+    if tool_key.contains("transcript_window") {
+        if let Some(span) = format_time_span(args) {
+            return Some(span);
+        }
+        if let Some(radius) = arg_u64(args, &["radiusSec", "radius_sec"]) {
+            return Some(format!("前后 {radius} 秒"));
+        }
+        return None;
+    }
+
+    if tool_key.contains("subtitle_cues") {
+        let offset = arg_u64(args, &["offset"]).unwrap_or(0);
+        if let Some(limit) = arg_u64(args, &["limit"]) {
+            return Some(format!("第 {}–{} 句", offset + 1, offset + limit));
+        }
+        return None;
+    }
+
+    if tool_key.contains("capture_audio_clip") {
+        let mut parts = Vec::new();
+        if let Some(span) = format_time_span(args) {
+            parts.push(span);
+        }
+        if let Some(fmt) = arg_str(args, &["format"]) {
+            if matches!(fmt.to_ascii_lowercase().as_str(), "mp3" | "wav") {
+                parts.push(fmt.to_ascii_lowercase());
+            }
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        };
+    }
+
+    if tool_key.contains("capture_video_clip") {
+        let mut parts = Vec::new();
+        if let Some(span) = format_time_span(args) {
+            parts.push(span);
+        }
+        if let Some(quality) = arg_str(args, &["quality"]) {
+            if matches!(
+                quality.to_ascii_lowercase().as_str(),
+                "low" | "standard" | "high"
+            ) {
+                parts.push(quality.to_ascii_lowercase());
+            }
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        };
+    }
+
+    if tool_key.contains("capture_frames") || tool_key.contains("capture_chapter_evidence") {
+        let mut parts = Vec::new();
+        if let Some(span) = format_time_span(args) {
+            parts.push(span);
+        }
+        if let Some(count) = arg_u64(args, &["count", "maxFrames"]) {
+            parts.push(format!("{count} 张"));
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        };
+    }
+
+    if tool_key.contains("seek_playback") {
+        if let Some(ms) = arg_u64(args, &["positionMs", "position_ms"]) {
+            return Some(format_clock_ms(ms));
+        }
+        return None;
+    }
+
+    if tool_key.contains("audio_marks") || tool_key.contains("collect_chapter_evidence") {
+        return format_time_span(args);
+    }
+
+    if tool_key.contains("propose_video_annotation") {
+        return arg_str(args, &["title"]).and_then(|s| clean_short_label(s, 22));
+    }
+
+    if tool_key.contains("execute_code")
+        || tool_key.contains("code_mode")
+        || tool_key.contains("run_code")
+    {
+        if let Some(code) = arg_str(args, &["code", "script"]) {
+            return code_mode_mentioned_tools_summary(code);
+        }
+    }
+
+    None
 }
 
 fn tool_call_id(update: &Value) -> String {
@@ -137,21 +563,23 @@ pub fn project_session_update(value: &Value) -> Vec<AcpEvent> {
         }
         "tool_call" => {
             let (title, status, kind) = tool_scalars(update);
+            let detail = safe_tool_input_summary(update, title.as_deref());
             vec![AcpEvent::ToolCall {
                 tool_call_id: tool_call_id(update),
                 title,
                 kind,
                 status,
-                detail: None,
+                detail,
             }]
         }
         "tool_call_update" => {
             let (title, status, _) = tool_scalars(update);
+            let detail = safe_tool_input_summary(update, title.as_deref());
             vec![AcpEvent::ToolCallUpdate {
                 tool_call_id: tool_call_id(update),
                 status,
                 title,
-                detail: None,
+                detail,
                 append_detail: false,
             }]
         }
@@ -361,6 +789,73 @@ mod tests {
         assert!(matches!(
             events[0],
             AcpEvent::AgentMessage { ref text } if text == "streaming reply"
+        ));
+    }
+
+    #[test]
+    fn tool_call_projects_safe_business_summary_without_leaking_paths() {
+        let story_query = json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-1",
+                "title": "dawnsight_query_story",
+                "status": "in_progress",
+                "rawInput": {
+                    "type": "mcpToolCall",
+                    "tool": "dawnsight_query_story",
+                    "arguments": {
+                        "entity": "吴贞喜",
+                        "query": "亲生女儿",
+                        "scope": "up_to_anchor",
+                        "mediaPath": "D:\\secret\\episode5.mkv"
+                    }
+                }
+            }
+        });
+        let events = project_session_update(&story_query);
+        assert!(matches!(
+            &events[0],
+            AcpEvent::ToolCall { detail: Some(d), .. }
+            if d == "吴贞喜 · 「亲生女儿」 · 截至当前进度" && !d.contains("secret")
+        ));
+
+        let episode_call = json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-2",
+                "title": "dawnsight_get_episode_transcript",
+                "status": "in_progress",
+                "rawInput": {
+                    "arguments": { "season": 1, "episode": 5, "startMs": 60_000, "endMs": 180_000 }
+                }
+            }
+        });
+        let ep_events = project_session_update(&episode_call);
+        assert!(matches!(
+            &ep_events[0],
+            AcpEvent::ToolCall { detail: Some(d), .. }
+            if d == "第 5 集 · 01:00–03:00"
+        ));
+
+        let record_call = json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-3",
+                "title": "dawnsight_record_story_memory",
+                "status": "in_progress",
+                "rawInput": {
+                    "arguments": {
+                        "entities": [{ "name": "卞恩雅" }],
+                        "claims": [{ "title": "吴贞喜与卞恩雅的母女关系" }]
+                    }
+                }
+            }
+        });
+        let rec_events = project_session_update(&record_call);
+        assert!(matches!(
+            &rec_events[0],
+            AcpEvent::ToolCall { detail: Some(d), .. }
+            if d == "1 个人物/实体、1 条线索（卞恩雅、吴贞喜与卞恩雅的母女关系）"
         ));
     }
 }

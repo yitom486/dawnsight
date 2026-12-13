@@ -113,14 +113,14 @@ describe("turnsToChatMessages", () => {
     expect(releaseMessages[2]).toMatchObject({
       id: "t-sec:activity:thought-1",
       role: "thought",
-      text: "正在分析该段内容",
+      text: "正在梳理剧情内容",
       streaming: true,
     });
     expect(releaseMessages[3]).toMatchObject({
       id: "t-sec:activity:plan-1",
       role: "plan",
       toolTitle: "处理计划",
-      text: "正在分析该段内容",
+      text: "正在规划分析步骤",
       streaming: true,
     });
 

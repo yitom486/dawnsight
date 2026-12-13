@@ -83,4 +83,78 @@ describe("presentToolMessage", () => {
       /dawnsight_get_transcript_window|private|secret|stderr/,
     );
   });
+
+  it("maps story, episode, audio/video, and code-mode tools with safe business summaries", () => {
+    const queryStory: ChatMessage = {
+      id: "tool-story",
+      role: "tool",
+      toolCallId: "call-story",
+      toolTitle: "mcp__dawnsight__dawnsight_query_story",
+      toolStatus: "in_progress",
+      toolContentText: "吴贞喜 · 「亲生女儿」 · 截至当前进度",
+      text: "",
+      createdAt: 1,
+    };
+    const presented = presentToolMessage(queryStory, "release");
+    expect(presented.toolTitle).toBe(
+      "正在检索剧情档案 · 吴贞喜 · 「亲生女儿」 · 截至当前进度",
+    );
+    expect(presented.toolContentText).toBe("吴贞喜 · 「亲生女儿」 · 截至当前进度");
+    // Re-running with completed status preserves the summary and stays idempotent.
+    const completed = presentToolMessage(
+      { ...presented, toolStatus: "completed" },
+      "release",
+    );
+    expect(completed.toolTitle).toBe(
+      "已检索剧情档案 · 吴贞喜 · 「亲生女儿」 · 截至当前进度",
+    );
+    expect(presentToolMessage(completed, "release")).toEqual(completed);
+
+    const audioClip = presentToolMessage(
+      {
+        id: "tool-audio",
+        role: "tool",
+        toolCallId: "call-audio",
+        toolTitle: "dawnsight_capture_audio_clip",
+        toolStatus: "running",
+        toolContentText: "00:18–00:23 · mp3",
+        text: "",
+        createdAt: 2,
+      },
+      "release",
+    );
+    expect(audioClip.toolTitle).toBe("正在收听原声音频 · 00:18–00:23 · mp3");
+
+    const episodeTranscript = presentToolMessage(
+      {
+        id: "tool-ep",
+        role: "tool",
+        toolCallId: "call-ep",
+        toolTitle: "dawnsight_get_episode_transcript",
+        toolStatus: "completed",
+        toolContentText: "第 5 集",
+        text: "",
+        createdAt: 3,
+      },
+      "release",
+    );
+    expect(episodeTranscript.toolTitle).toBe("已读取分集台词 · 第 5 集");
+
+    const recordMemory = presentToolMessage(
+      {
+        id: "tool-rec",
+        role: "tool",
+        toolCallId: "call-rec",
+        toolTitle: "dawnsight_record_story_memory",
+        toolStatus: "completed",
+        toolContentText: "1 个人物/实体、1 条线索（卞恩雅）",
+        text: "",
+        createdAt: 4,
+      },
+      "release",
+    );
+    expect(recordMemory.toolTitle).toBe(
+      "已记录剧情记忆 · 1 个人物/实体、1 条线索（卞恩雅）",
+    );
+  });
 });
