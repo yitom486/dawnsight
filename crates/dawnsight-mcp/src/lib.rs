@@ -7,6 +7,7 @@ mod build;
 mod evidence;
 mod executor;
 mod policy;
+pub mod replay;
 mod server;
 mod snapshot;
 mod tools;

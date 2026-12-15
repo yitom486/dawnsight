@@ -36,11 +36,11 @@ pub(super) struct TranscriptLine {
     pub(super) text: String,
 }
 
-pub(super) fn transcript_window(
+pub(crate) fn current_window(
     snapshot: &DawnsightMcpSnapshot,
+    anchor: &PromptAnchor,
     args: &Value,
-) -> Result<Value, String> {
-    let anchor = require_anchor(snapshot)?;
+) -> (u64, u32, u32) {
     let preferred_radius_sec = anchor
         .transcript_window_radius_sec
         .and_then(|value| u32::try_from(value).ok())
@@ -57,6 +57,15 @@ pub(super) fn transcript_window(
     );
     let duration_ms = snapshot_duration_ms(snapshot);
     let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
+    (center_ms, before_sec, after_sec)
+}
+
+pub(super) fn transcript_window(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+) -> Result<Value, String> {
+    let anchor = require_anchor(snapshot)?;
+    let (center_ms, before_sec, after_sec) = current_window(snapshot, anchor, args);
     let choice_id = resolve_subtitle_choice_id(args, anchor)?;
     let lines = if let Some(online) = snapshot.online.as_ref() {
         let transcript = online
@@ -268,6 +277,12 @@ fn parse_write_cues(args: &Value) -> Result<Vec<Cue>, String> {
     Ok(cues)
 }
 
+pub(crate) fn in_window(center_ms: u64, before_sec: u32, after_sec: u32) -> impl Fn(&Cue) -> bool {
+    let start_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
+    let end_ms = center_ms.saturating_add(u64::from(after_sec) * 1000);
+    move |cue| cue.end_ms > start_ms && cue.start_ms < end_ms
+}
+
 pub(super) fn fetch_transcript_lines(
     media_path: &Path,
     choice_id: &str,
@@ -276,12 +291,10 @@ pub(super) fn fetch_transcript_lines(
     after_sec: u32,
 ) -> Result<Vec<TranscriptLine>, String> {
     let transcript = load_tool_transcript(media_path, choice_id)?;
-    let start_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
-    let end_ms = center_ms.saturating_add(u64::from(after_sec) * 1000);
     Ok(transcript
         .cues
         .into_iter()
-        .filter(|cue| cue.end_ms > start_ms && cue.start_ms < end_ms)
+        .filter(in_window(center_ms, before_sec, after_sec))
         .map(|cue| TranscriptLine {
             start_ms: cue.start_ms,
             text: cue.text,
@@ -295,10 +308,9 @@ pub(super) fn transcript_lines_from_cues(
     before_sec: u32,
     after_sec: u32,
 ) -> Vec<TranscriptLine> {
-    let start_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
-    let end_ms = center_ms.saturating_add(u64::from(after_sec) * 1000);
+    let includes = in_window(center_ms, before_sec, after_sec);
     cues.iter()
-        .filter(|cue| cue.end_ms > start_ms && cue.start_ms < end_ms)
+        .filter(|cue| includes(cue))
         .map(|cue| TranscriptLine {
             start_ms: cue.start_ms,
             text: cue.text.clone(),

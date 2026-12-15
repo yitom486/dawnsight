@@ -7,7 +7,7 @@ pub(crate) mod stills;
 pub(crate) mod story;
 #[cfg(test)]
 mod tests;
-mod transcript;
+pub(crate) mod transcript;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};

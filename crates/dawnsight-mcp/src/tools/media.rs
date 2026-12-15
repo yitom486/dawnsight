@@ -277,7 +277,7 @@ impl AudioDeliveryMode {
     }
 }
 
-pub(super) fn capture_video_clip_tool(
+pub(crate) fn capture_video_clip_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
 ) -> Result<Value, String> {

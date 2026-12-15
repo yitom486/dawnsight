@@ -1,0 +1,492 @@
+use super::*;
+use crate::{PromptAnchor, SessionPolicy};
+use serde_json::json;
+use std::{fs, path::PathBuf};
+
+struct Fixture {
+    dir: PathBuf,
+    snapshot: DawnsightMcpSnapshot,
+    active: MediaSource,
+    policy: ToolPolicy,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("dawnsight-replay-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("episode.mkv").to_string_lossy().into_owned();
+        let track = dir.join("episode.srt");
+        fs::write(&path, b"local test media").unwrap();
+        fs::write(&track, "1\n00:00:01,000 --> 00:00:03,000\n我没到场。\n\n2\n00:00:05,000 --> 00:00:06,500\n签收单在这里。\n\n3\n00:00:06,900 --> 00:00:07,200\n未来台词\n").unwrap();
+        let mut snapshot = DawnsightMcpSnapshot::empty();
+        snapshot.anchor = Some(PromptAnchor {
+            media_path: path.clone(),
+            media_title: None,
+            library_root: None,
+            group_key: Some("show".into()),
+            season: Some(1),
+            episode: Some(6),
+            position_ms: 6_500,
+            duration_ms: Some(9_000),
+            sent_at_ms: 123,
+            subtitle_choice_id: Some(format!("sidecar:{}", track.display())),
+            transcript_window_radius_sec: None,
+            max_spoiler_scope: Some("full_series".into()),
+        });
+        snapshot.session = Some(SessionPolicy {
+            turn: 1,
+            media_path: Some(path.clone()),
+            library_warmed_turn: 1,
+            library_warm_every: 5,
+        });
+        Self {
+            dir,
+            snapshot,
+            active: MediaSource::Local { path },
+            policy: ToolPolicy::new(McpToolProfile::Chat),
+        }
+    }
+
+    fn turn(&self) -> ReplayTurn {
+        ReplayTurn::freeze(&self.snapshot, &self.active, self.policy).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+fn cite(source: &Citation) -> Value {
+    json!({"mediaId": source.media_id, "sourceRef": source.source_ref,
+           "startMs": source.start_ms, "endMs": source.end_ms,
+           "claim": "dialogue", "explanation": "解释这句台词"})
+}
+
+#[test]
+fn mixed_sources_use_original_cues_in_explanation_order() {
+    let f = Fixture::new("mixed");
+    let mut turn = f.turn();
+    let search = turn
+        .collect(TOOL_SEARCH_TRANSCRIPT, &json!({"query": "签收单"}))
+        .unwrap();
+    let chapter = turn
+        .collect(
+            TOOL_COLLECT_CHAPTER_EVIDENCE,
+            &json!({"startMs":0,"endMs":6500}),
+        )
+        .unwrap();
+    let chat = turn.collect(TOOL_TRANSCRIPT_WINDOW, &json!({})).unwrap();
+    let mut missing = cite(&chapter[0]);
+    missing["sourceRef"] = json!("invented");
+    let mut fake = cite(&chapter[0]);
+    fake["endMs"] = json!(3050);
+    let mut visual = cite(&chapter[0]);
+    visual["claim"] = json!("visual");
+    assert_eq!(chat.len(), 2);
+    let mut future = cite(&chat[1]);
+    future["endMs"] = json!(6501);
+    let input = [
+        cite(&search[0]),
+        missing,
+        fake,
+        visual,
+        cite(&chat[0]),
+        cite(&chapter[1]),
+        future,
+    ];
+    let answer = turn.resolve(&f.active, f.policy, None, "她发现了矛盾。", &input);
+    assert_eq!(
+        answer,
+        turn.resolve(&f.active, f.policy, None, "她发现了矛盾。", &input)
+    );
+    assert_eq!(answer.text, "她发现了矛盾。");
+    assert_eq!(answer.total_ms, 3500);
+    assert_eq!(
+        answer
+            .segments
+            .iter()
+            .map(|s| (s.source.tool, s.source.start_ms, s.source.end_ms))
+            .collect::<Vec<_>>(),
+        [
+            (TOOL_SEARCH_TRANSCRIPT, 5000, 6500),
+            (TOOL_TRANSCRIPT_WINDOW, 1000, 3000)
+        ]
+    );
+    assert_eq!(
+        answer
+            .omitted
+            .iter()
+            .map(|o| (o.index, o.reason))
+            .collect::<Vec<_>>(),
+        [
+            (1, Reason::Unavailable),
+            (2, Reason::Mismatch),
+            (3, Reason::WrongEvidence),
+            (5, Reason::Duplicate),
+            (6, Reason::BeyondAnchor)
+        ]
+    );
+    assert!(!serde_json::to_string(&answer)
+        .unwrap()
+        .contains("episode.mkv"));
+}
+
+#[test]
+fn no_authority_from_paths_cards_other_turns_or_bad_ranges() {
+    let f = Fixture::new("invalid");
+    let mut turn = f.turn();
+    let original = cite(
+        &turn
+            .collect(TOOL_SEARCH_TRANSCRIPT, &json!({"query":"到场"}))
+            .unwrap()[0],
+    );
+    let other_fixture = Fixture::new("other");
+    let mut other = other_fixture.turn();
+    let mut forged = cite(
+        &other
+            .collect(TOOL_SEARCH_TRANSCRIPT, &json!({"query":"到场"}))
+            .unwrap()[0],
+    );
+    forged["mediaId"] = original["mediaId"].clone();
+    let mut candidates = vec![forged, json!({"startMs":1000,"endMs":3000,"label":"卡片"})];
+    for (key, value) in [
+        ("mediaId", json!("other")),
+        ("startMs", json!(3000)),
+        ("startMs", json!(4000)),
+        ("startMs", json!(-1)),
+        ("endMs", json!(9001)),
+        ("mediaPath", json!(f.active.media_id())),
+        ("explanation", json!(" ")),
+    ] {
+        let mut item = original.clone();
+        item[key] = value;
+        candidates.push(item);
+    }
+    let answer = turn.resolve(&f.active, f.policy, None, "文字保留", &candidates);
+    assert_eq!(answer.text, "文字保留");
+    assert_eq!(answer.total_ms, 0);
+    assert!(answer.segments.is_empty());
+    assert_eq!(answer.omitted.len(), candidates.len());
+    assert!(turn
+        .collect(TOOL_SEEK_PLAYBACK, &json!({"positionMs":0}))
+        .is_err());
+    assert!(turn.collect(TOOL_EPISODE_TRANSCRIPT, &json!({})).is_err());
+}
+
+#[test]
+fn rechecks_track_file_and_current_authority() {
+    let f = Fixture::new("expired");
+    let mut turn = f.turn();
+    let input = [cite(
+        &turn
+            .collect(TOOL_SEARCH_TRANSCRIPT, &json!({"query":"到场"}))
+            .unwrap()[0],
+    )];
+    let no_tools = ToolPolicy::new(McpToolProfile::NoTools);
+    let remote = MediaSource::Remote {
+        url: "https://example.invalid/media".into(),
+    };
+    for (active, policy) in [
+        (&remote, f.policy),
+        (&f.active, no_tools),
+        (
+            &f.active,
+            ToolPolicy::for_chapter_task(McpToolProfile::Chat),
+        ),
+    ] {
+        assert!(ReplayTurn::freeze(&f.snapshot, active, policy).is_err());
+        assert!(turn
+            .resolve(active, policy, None, "文字", &input)
+            .segments
+            .is_empty());
+    }
+    fs::write(
+        f.dir.join("episode.srt"),
+        "1\n00:00:01,000 --> 00:00:03,000\n台词已修改\n",
+    )
+    .unwrap();
+    assert_eq!(
+        turn.resolve(&f.active, f.policy, None, "文字", &input)
+            .omitted[0]
+            .reason,
+        Reason::Unavailable
+    );
+    fs::remove_file(f.dir.join("episode.mkv")).unwrap();
+    assert_eq!(
+        turn.resolve(&f.active, f.policy, None, "文字", &input)
+            .omitted[0]
+            .reason,
+        Reason::MediaChanged
+    );
+}
+
+#[test]
+fn archive_requires_authoritative_episode_and_live_claim() {
+    use dawnsight_library::{
+        model::IndexedMediaFile, Database, GroupResolution, LibraryIndex, MediaGroup,
+        MediaGroupKind, MetadataMediaType, StoryClaimInput, StoryEvidenceInput, StorySpoilerScope,
+        UserStoryClaimUpdate,
+    };
+    let f = Fixture::new("archive");
+    let mut turn = f.turn();
+    let mut db = Database::open_in_memory().unwrap();
+    let mut index = LibraryIndex {
+        schema_version: 1,
+        root: f.dir.to_string_lossy().into_owned(),
+        updated_at_ms: 1,
+        files: vec![IndexedMediaFile {
+            relative_path: "episode.mkv".into(),
+            file_name: "episode.mkv".into(),
+            size_bytes: 16,
+            modified_at_ms: 1,
+            group_key: "show".into(),
+            season: Some(1),
+            episode: Some(6),
+        }],
+        groups: vec![MediaGroup {
+            key: "show".into(),
+            display_name: "show".into(),
+            kind: MediaGroupKind::Series,
+            files: vec!["episode.mkv".into()],
+            manual_title: None,
+            resolution: GroupResolution::Matched {
+                tmdb_id: 42,
+                media_type: MetadataMediaType::Tv,
+            },
+        }],
+    };
+    let series = "tmdb:tv:42";
+    let evidence = |episode, start, end, quote: &str| StoryEvidenceInput {
+        season: 1,
+        episode,
+        start_ms: start,
+        end_ms: Some(end),
+        quote: Some(quote.into()),
+        media_type: "subtitle".into(),
+    };
+    let claim = StoryClaimInput {
+        kind: "event".into(),
+        epistemic: "observed".into(),
+        status: "active".into(),
+        subject_name: None,
+        object_name: None,
+        predicate: None,
+        title: "签收单".into(),
+        summary: "找到签收单".into(),
+        revealed_season: 1,
+        revealed_episode: 6,
+        revealed_ms: 6500,
+        occurred_season: None,
+        occurred_episode: None,
+        occurred_ms: None,
+        confidence: 1.0,
+        source_agent: "chat".into(),
+        evidence: vec![
+            evidence(5, 1000, 3000, "我没到场。"),
+            evidence(6, 1000, 3000, "伪造台词"),
+            evidence(6, 5000, 6500, "签收单在这里。"),
+        ],
+    };
+    db.record_story_memory(series, &[], &[claim]).unwrap();
+    let archive = StorySource {
+        database: &db,
+        index: &index,
+    };
+    let citations = turn.collect_story(archive).unwrap();
+    assert_eq!(citations.len(), 1);
+    assert_eq!(citations[0].start_ms, 5000);
+    let input = [cite(&citations[0])];
+    let resolve = |db: &Database, idx: &LibraryIndex| {
+        turn.resolve(
+            &f.active,
+            f.policy,
+            Some(StorySource {
+                database: db,
+                index: idx,
+            }),
+            "档案",
+            &input,
+        )
+    };
+    assert_eq!(resolve(&db, &index).total_ms, 1500);
+    index.files[0].episode = Some(5);
+    assert!(resolve(&db, &index).segments.is_empty());
+    index.files[0].episode = Some(6);
+    let claim_id = db
+        .repository()
+        .load_story_archive(series, StorySpoilerScope::FullSeries)
+        .unwrap()
+        .claims[0]
+        .id;
+    db.user_update_story_claim(
+        series,
+        claim_id,
+        &UserStoryClaimUpdate {
+            title: "更正".into(),
+            summary: "签收人仍有疑问".into(),
+            status: "confirmed".into(),
+            predicate: None,
+        },
+    )
+    .unwrap();
+    assert!(resolve(&db, &index).segments.is_empty());
+    assert_eq!(
+        turn.collect_story(StorySource {
+            database: &db,
+            index: &index
+        })
+        .unwrap()
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn frozen_scope_does_not_expand_or_follow_another_episode() {
+    let mut f = Fixture::new("scope");
+    let mut turn = f.turn();
+    f.snapshot.anchor.as_mut().unwrap().position_ms = 9000;
+    assert!(turn
+        .collect(TOOL_SEARCH_TRANSCRIPT, &json!({"query":"未来"}))
+        .unwrap()
+        .is_empty());
+    assert!(turn
+        .collect(
+            TOOL_TRANSCRIPT_WINDOW,
+            &json!({"subtitleChoiceId":"embedded:9"})
+        )
+        .is_err());
+    assert_eq!(
+        turn.capture_video(1000, 3000).unwrap_err(),
+        Reason::Unauthorized
+    );
+    let input = [cite(
+        &turn.collect(TOOL_TRANSCRIPT_WINDOW, &json!({})).unwrap()[0],
+    )];
+    let other = Fixture::new("another-episode");
+    assert_eq!(
+        turn.resolve(&other.active, f.policy, None, "", &input)
+            .omitted[0]
+            .reason,
+        Reason::MediaChanged
+    );
+    fs::write(f.dir.join("episode.mkv"), b"replacement").unwrap();
+    assert_eq!(
+        turn.resolve(&f.active, f.policy, None, "", &input).omitted[0].reason,
+        Reason::MediaChanged
+    );
+    f.snapshot.anchor.as_mut().unwrap().duration_ms = None;
+    assert!(matches!(
+        ReplayTurn::freeze(&f.snapshot, &f.active, f.policy),
+        Err(Reason::InvalidRange)
+    ));
+    f.snapshot.anchor.as_mut().unwrap().duration_ms = Some(9000);
+    f.snapshot.session.as_mut().unwrap().media_path = Some(other.active.media_id());
+    assert!(matches!(
+        ReplayTurn::freeze(&f.snapshot, &f.active, f.policy),
+        Err(Reason::Unauthorized)
+    ));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn visual_requires_successful_capture_with_consent() {
+    // Scope fixture environment to a child, keeping concurrent policy tests independent.
+    const CHILD: &str = "DAWNSIGHT_REPLAY_CAPTURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "replay::tests::visual_requires_successful_capture_with_consent",
+            ])
+            .env(CHILD, "1")
+            .env(crate::VIDEO_CLIPS_ENV, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut f = Fixture::new("visual");
+    f.snapshot.capabilities = Some(crate::AgentCapabilities {
+        vision_capable: true,
+        subtitle_workshop_enabled: false,
+        video_annotations_enabled: true,
+    });
+    std::env::set_var("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR", &f.dir);
+    let mut turn = f.turn();
+    assert_eq!(
+        turn.capture_video(1000, 3000).unwrap_err(),
+        Reason::Unavailable
+    );
+    assert!(turn.entries.is_empty());
+    fs::write(f.dir.join("clip.mp4"), b"fixture video").unwrap();
+    assert_eq!(
+        turn.capture_video(6000, 6501).unwrap_err(),
+        Reason::BeyondAnchor
+    );
+    let (source, _) = turn.capture_video(1000, 3000).unwrap();
+    let mut visual = cite(&source);
+    visual["claim"] = json!("visual");
+    let answer = turn.resolve(
+        &f.active,
+        f.policy,
+        None,
+        "画面",
+        &[visual.clone(), cite(&source)],
+    );
+    assert_eq!(answer.total_ms, 2000);
+    assert_eq!(answer.omitted[0].reason, Reason::WrongEvidence);
+    std::env::remove_var(crate::VIDEO_CLIPS_ENV);
+    assert_eq!(
+        turn.resolve(&f.active, f.policy, None, "画面", &[visual])
+            .omitted[0]
+            .reason,
+        Reason::Unauthorized
+    );
+}
+
+#[test]
+fn deleting_an_earlier_cue_only_invalidates_that_citation() {
+    let f = Fixture::new("renumbered");
+    let mut turn = f.turn();
+    let lines = turn.collect(TOOL_TRANSCRIPT_WINDOW, &json!({})).unwrap();
+    let input = [cite(&lines[0]), cite(&lines[1])];
+    fs::write(
+        f.dir.join("episode.srt"),
+        "1\n00:00:05,000 --> 00:00:06,500\n签收单在这里。\n",
+    )
+    .unwrap();
+    let answer = turn.resolve(&f.active, f.policy, None, "文字", &input);
+    assert_eq!(answer.omitted.len(), 1);
+    assert_eq!(answer.omitted[0].index, 0);
+    assert_eq!(answer.total_ms, 1500);
+    assert_eq!(
+        answer.segments[0].source.quote.as_deref(),
+        Some("签收单在这里。")
+    );
+}
+
+#[test]
+fn omission_messages_are_safe_to_display() {
+    use Reason::*;
+    for reason in [
+        Unauthorized,
+        MediaChanged,
+        Unavailable,
+        InvalidRange,
+        BeyondAnchor,
+        Malformed,
+        Mismatch,
+        WrongEvidence,
+        Duplicate,
+    ] {
+        let message = reason.message();
+        assert!(message.chars().any(|c| ('一'..='龥').contains(&c)));
+        for detail in ["/", "dawnsight", "ffmpeg", "stderr", "serde"] {
+            assert!(!message.contains(detail));
+        }
+    }
+}

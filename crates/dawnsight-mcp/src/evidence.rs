@@ -119,7 +119,7 @@ fn timestamp_ref(ms: u64) -> String {
     }
 }
 
-fn preview(text: &str) -> (&str, bool) {
+pub(crate) fn preview(text: &str) -> (&str, bool) {
     text.char_indices()
         .nth(MAX_PREVIEW_CHARS)
         .map_or((text, false), |(index, _)| (&text[..index], true))
@@ -139,6 +139,14 @@ fn cited_cue(cue: &Cue) -> Value {
 pub(crate) fn search_transcript(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+) -> Result<Value, String> {
+    search_transcript_with_hits(snapshot, args, |_| {})
+}
+
+pub(crate) fn search_transcript_with_hits(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    mut hit: impl FnMut(&Cue),
 ) -> Result<Value, String> {
     let args: SearchArgs =
         serde_json::from_value(args.clone()).map_err(|_| "无效的字幕搜索参数")?;
@@ -160,6 +168,7 @@ pub(crate) fn search_transcript(
             continue;
         }
         if total >= offset && matches.len() < limit {
+            hit(cue);
             matches.push(json!({
                 "hit": cited_cue(cue),
                 "before": cues[i.saturating_sub(context)..i].iter().map(|cue| cited_cue(cue)).collect::<Vec<_>>(),
@@ -243,6 +252,14 @@ pub(crate) fn collect_chapter_evidence(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
 ) -> Result<Value, String> {
+    collect_chapter_evidence_with_hits(snapshot, args, |_| {})
+}
+
+pub(crate) fn collect_chapter_evidence_with_hits(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    mut hit: impl FnMut(&Cue),
+) -> Result<Value, String> {
     let args: ChapterArgs =
         serde_json::from_value(args.clone()).map_err(|_| "无效的章节证据参数")?;
     let anchor = require_anchor(snapshot)?;
@@ -285,7 +302,10 @@ pub(crate) fn collect_chapter_evidence(
     let (start, count, has_more) = contract::paginate(scoped.len(), offset, limit);
     let evidence: Vec<_> = scoped[start..start + count]
         .iter()
-        .map(|cue| cited_cue(cue))
+        .map(|cue| {
+            hit(cue);
+            cited_cue(cue)
+        })
         .collect();
     let frame_candidate = (vision_capable(snapshot)
         && snapshot.online.is_none()
