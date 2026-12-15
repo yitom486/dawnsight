@@ -33,6 +33,10 @@ pub struct OwnedSessionRecord {
     pub workspace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_revision: Option<String>,
+    /// Last display hint delivered on a completed free chat turn. Independent of
+    /// prompt_revision, which controls compatibility of session restoration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_revision: Option<String>,
     pub updated_at_ms: i64,
 }
 
@@ -114,6 +118,9 @@ impl SessionRegistry {
             .iter_mut()
             .find(|item| item.profile_id == profile_id && item.session_id == session_id)
         {
+            if !same_workspace(&existing.workspace, &workspace_str) {
+                existing.display_revision = None;
+            }
             existing.workspace = workspace_str.into_owned();
             existing.updated_at_ms = now;
             if revision.is_some() {
@@ -125,6 +132,7 @@ impl SessionRegistry {
                 profile_id: profile_id.to_string(),
                 workspace: workspace_str.into_owned(),
                 prompt_revision: revision,
+                display_revision: None,
                 updated_at_ms: now,
             });
         }
@@ -132,9 +140,48 @@ impl SessionRegistry {
         self.write_snapshot_best_effort(&guard);
     }
 
-    /// Refresh `updated_at_ms` after a completed prompt on an active session.
-    pub fn touch(&self, profile_id: &str, workspace: &Path, session_id: &str) {
-        self.record(profile_id, workspace, session_id, None);
+    pub fn needs_display_hint(
+        &self,
+        profile_id: &str,
+        workspace: &Path,
+        session_id: &str,
+        revision: &str,
+    ) -> bool {
+        let workspace = workspace.to_string_lossy();
+        !self.records.lock().is_ok_and(|records| {
+            records.iter().any(|item| {
+                item.profile_id == profile_id
+                    && item.session_id == session_id
+                    && same_workspace(&item.workspace, &workspace)
+                    && item.display_revision.as_deref() == Some(revision)
+            })
+        })
+    }
+
+    /// Only acknowledge the hint after a successful, nonempty answer.
+    pub fn complete_turn(
+        &self,
+        profile_id: &str,
+        workspace: &Path,
+        session_id: &str,
+        display_revision: Option<&str>,
+    ) {
+        let Ok(mut guard) = self.records.lock() else {
+            return;
+        };
+        let now = next_monotonic_ms(&guard);
+        let workspace = workspace.to_string_lossy();
+        if let Some(item) = guard.iter_mut().find(|item| {
+            item.profile_id == profile_id
+                && item.session_id == session_id
+                && same_workspace(&item.workspace, &workspace)
+        }) {
+            item.updated_at_ms = now;
+            if let Some(revision) = display_revision {
+                item.display_revision = Some(revision.to_owned());
+            }
+            self.write_snapshot_best_effort(&guard);
+        }
     }
 
     /// Remove a deleted or defunct session from ownership tracking.
@@ -325,6 +372,7 @@ fn seed_from_legacy_database(db_path: Option<&Path>) -> Vec<OwnedSessionRecord> 
             profile_id: profile_id.to_string(),
             workspace,
             prompt_revision: row.prompt_revision,
+            display_revision: None,
             updated_at_ms: row.updated_at_ms,
         });
     }
@@ -360,6 +408,31 @@ fn prune_to_cap(records: &mut Vec<OwnedSessionRecord>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_hint_survives_resume_and_upgrades_without_losing_history() {
+        let registry = SessionRegistry::in_memory();
+        let ws = Path::new("/tmp/dawnsight-display");
+        registry.record("agy", ws, "id", Some("v1.1-abc"));
+        let pending = |rev| registry.needs_display_hint("agy", ws, "id", rev);
+        assert!(pending("a"));
+        registry.complete_turn("agy", ws, "id", None); // shortcut
+        assert!(pending("a"));
+        registry.complete_turn("agy", ws, "id", Some("a"));
+        registry.record("agy", ws, "id", Some("v1.1-abc"));
+        registry.complete_turn("agy", ws, "id", None);
+        assert!(!pending("a"));
+        assert!(pending("b"));
+        assert!(registry.needs_display_hint("codex", ws, "id", "a"));
+        assert!(registry.needs_display_hint("agy", ws, "other", "a"));
+        assert!(registry.needs_display_hint("agy", Path::new("/tmp/other"), "id", "a"));
+        assert_eq!(
+            registry
+                .latest_for("agy", ws, Some("v1.1-def"))
+                .map(|r| r.session_id),
+            Some("id".into())
+        );
+    }
 
     #[test]
     fn tracks_ownership_and_latest_per_profile_and_workspace() {
@@ -458,10 +531,13 @@ mod tests {
             "new_ses_1",
             Some("rev-new"),
         );
+        first.complete_turn("antigravity-cli", &resolved_ws, "new_ses_1", Some("a"));
         drop(first);
 
         let reopened = SessionRegistry::open_at(reg_path, Some(&db_path));
         assert!(reopened.owns_in_workspace("antigravity-cli", &resolved_ws, "new_ses_1"));
+        assert!(!reopened.needs_display_hint("antigravity-cli", &resolved_ws, "new_ses_1", "a"));
+        assert!(reopened.needs_display_hint("antigravity-cli", &resolved_ws, "legacy_snap_1", "a"));
         assert!(reopened.owns_in_workspace("antigravity-cli", &resolved_ws, "legacy_snap_1"));
         assert_eq!(
             reopened

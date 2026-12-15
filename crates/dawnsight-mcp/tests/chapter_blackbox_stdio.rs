@@ -1853,6 +1853,9 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         &mut log,
     );
     assert_eq!(agy_init["result"]["protocolVersion"], "2025-11-25");
+    assert!(agy_init["result"]["instructions"]
+        .as_str()
+        .is_some_and(|text| text.contains(dawnsight_mcp::CHAT_GENUI_GUIDANCE)));
     agy_client.notify(
         "notifications/initialized",
         json!({}),
@@ -1895,6 +1898,10 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         "modern_discover",
         None,
         &mut log,
+    );
+    assert_eq!(
+        discover["result"]["instructions"],
+        agy_init["result"]["instructions"]
     );
     assert_eq!(discover["result"]["ttlMs"], 0);
     assert_eq!(discover["result"]["cacheScope"], "private");

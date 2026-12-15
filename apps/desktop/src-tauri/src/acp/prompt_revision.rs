@@ -1,10 +1,8 @@
 //! Deterministic revision fingerprint for compiled-in system and task prompts.
 //!
 //! System/task instructions are compiled into the binary and non-editable by
-//! users. Whenever any prompt text or scoped MCP instruction changes, this
-//! fingerprint changes automatically so startup/reconnect invalidates stale
-//! `savedSession` auto-resume hints and opens a fresh ACP session with the
-//! current prompts.
+//! users. The fingerprint tracks changes, while compatible contract versions
+//! retain history. Free chat display guidance is refreshed independently.
 
 use std::sync::OnceLock;
 
@@ -13,6 +11,14 @@ use dawnsight_mcp::{mcp_instructions_for_scope, McpToolProfile};
 use sha2::{Digest, Sha256};
 
 static CURRENT_SYSTEM_PROMPT_REVISION: OnceLock<String> = OnceLock::new();
+
+pub fn display_revision() -> &'static str {
+    static REVISION: OnceLock<String> = OnceLock::new();
+    REVISION.get_or_init(|| {
+        let text = dawnsight_mcp::CHAT_GENUI_GUIDANCE.replace("\r\n", "\n");
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    })
+}
 
 /// Stable fingerprint for the current binary's compiled system & task prompts.
 pub fn current_system_prompt_revision() -> &'static str {

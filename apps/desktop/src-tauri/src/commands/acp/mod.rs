@@ -13,7 +13,7 @@ use crate::acp::adapter;
 use crate::acp::workspace::resolve_agent_workspace;
 use crate::acp::{
     AcpClientSettings, AcpError, AcpEvent, AcpStatus, AgentProfilesHint, AgentSessionListResult,
-    LoadedTurn, PromptImage, SavedSessionHint, VideoPromptContext,
+    LoadedTurn, PromptImage, PromptKind, SavedSessionHint, VideoPromptContext,
 };
 use crate::mcp::OnlineMediaSnapshot;
 use crate::state::AppState;
@@ -367,7 +367,7 @@ pub async fn acp_prompt(
                         saved_session.clone(),
                         settings.clone(),
                         profiles.clone(),
-                        false,
+                        PromptKind::Shortcut,
                         |event| {
                             if let Err(error) = on_event.send(event) {
                                 tracing::warn!(%error, "failed to send ACP event");
@@ -386,7 +386,7 @@ pub async fn acp_prompt(
                     saved_session,
                     settings,
                     profiles,
-                    false,
+                    PromptKind::Shortcut,
                     |event| {
                         if let Err(error) = on_event.send(event) {
                             tracing::warn!(%error, "failed to send ACP event");
@@ -404,7 +404,7 @@ pub async fn acp_prompt(
                 saved_session,
                 settings,
                 profiles,
-                true,
+                PromptKind::FreeChat,
                 |event| {
                     if let Err(error) = on_event.send(event) {
                         tracing::warn!(%error, "failed to send ACP event");

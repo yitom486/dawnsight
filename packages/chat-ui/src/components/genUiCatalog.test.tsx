@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import guidance from "../../../../crates/dawnsight-mcp/src/chat_genui.md?raw";
 import type { AssistantAction } from "../assistantBlocks";
 import type { ChatTurn } from "../types";
 import { ChatThread } from "./chat/ChatThread";
@@ -36,6 +37,24 @@ describe("Dawnsight GenUI video primitives (VideoMoment & FrameStrip)", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it("renders the actual free-chat guidance examples as inline cards", async () => {
+    const fences = guidance.match(/```gen-ui[\s\S]*?```/g) ?? [];
+    expect(fences).toHaveLength(2);
+    const turns = fences.map((answer, i): ChatTurn => ({
+      id: `example-${i}`,
+      userText: "复盘",
+      answer,
+      status: "done",
+      activities: [],
+      showActivities: false,
+    }));
+    await act(async () => {
+      root.render(<ChatThread turns={turns} components={{}} />);
+    });
+    expect(container.querySelector('[data-testid="gen-ui-timeline"]')?.textContent).toContain("读信后改口");
+    expect(container.querySelector('[data-testid="dawnsight-gen-ui-video-moment"]')?.textContent).toContain("我不走了");
   });
 
   it("renders VideoMoment with seek and save-note actions and blocks unsafe frameUrl", () => {

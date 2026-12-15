@@ -34,6 +34,47 @@ const MAX_LOADED_TRANSCRIPT_MESSAGE_CHARS: usize = 64 * 1024;
 const MAX_SESSION_LIST_PAGES: usize = 5;
 const MAX_FILTERED_SESSIONS: usize = 100;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    FreeChat,
+    Shortcut,
+}
+
+impl PromptKind {
+    fn prepare(
+        self,
+        text: String,
+        registry: &SessionRegistry,
+        session: &LiveSession,
+    ) -> (String, Option<&'static str>) {
+        let revision = super::prompt_revision::display_revision();
+        if self == Self::FreeChat
+            && registry.needs_display_hint(
+                &session.profile_id,
+                &session.cwd,
+                &session.session_id,
+                revision,
+            )
+        {
+            return (
+                format!("{}\n{text}", dawnsight_mcp::CHAT_GENUI_GUIDANCE.trim_end()),
+                Some(revision),
+            );
+        }
+        (text, None)
+    }
+}
+
+// Some agents use a truncated first prompt as the session title.
+fn without_display_hint(text: &str) -> &str {
+    let Some(body) = text.strip_prefix("<dawnsight-chat-display>") else {
+        return text;
+    };
+    body.split_once("</dawnsight-chat-display>")
+        .map(|(_, rest)| rest.trim_start_matches(['\r', '\n']))
+        .unwrap_or_default()
+}
+
 /// One public, completed transcript message replayed by `session/load`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +85,11 @@ pub struct LoadedTurn {
 
 impl LoadedTurn {
     fn new(role: &str, text: String) -> Option<Self> {
+        let text = if role == "user" && text.starts_with("<dawnsight-chat-display>") {
+            without_display_hint(&text).to_owned()
+        } else {
+            text
+        };
         if text.trim().is_empty() {
             return None;
         }
@@ -1027,7 +1073,7 @@ impl AcpService {
         saved_session: Option<SavedSessionHint>,
         client_settings: AcpClientSettings,
         profiles: AgentProfilesHint,
-        allow_steering: bool,
+        kind: PromptKind,
         mut on_event: F,
     ) -> Result<String, AcpError>
     where
@@ -1088,6 +1134,7 @@ impl AcpService {
             }
         };
 
+        let (text, display_revision) = kind.prepare(text, &self.registry, &session);
         let images_param: Vec<Value> = images
             .iter()
             .map(|image| json!({ "mimeType": image.mime_type, "data": image.data }))
@@ -1119,7 +1166,7 @@ impl AcpService {
             .ok()
             .and_then(|guard| guard.as_ref().map(|conn| conn.resolved_runtime.clone()))
             .unwrap_or_else(|| runtime.clone());
-        let can_steer = allow_steering
+        let can_steer = kind == PromptKind::FreeChat
             && matches!(&active_runtime, EngineRuntime::Builtin(id)
                 if self.engine.supports_steering(id, session.engine_gen));
         let mut steering_lease = None;
@@ -1186,8 +1233,16 @@ impl AcpService {
                     });
                     return Err(AcpError::no_output(Some("agent returned no text")));
                 }
-                self.registry
-                    .touch(&session.profile_id, &session.cwd, &session.session_id);
+                let delivered = display_revision.filter(|_| {
+                    matches!(stop_reason.as_deref(), None | Some("end_turn"))
+                        && !self.cancel.load(Ordering::SeqCst)
+                });
+                self.registry.complete_turn(
+                    &session.profile_id,
+                    &session.cwd,
+                    &session.session_id,
+                    delivered,
+                );
                 on_event(AcpEvent::Finished {
                     text: full_text.clone(),
                     stop_reason,
@@ -2011,6 +2066,36 @@ pub(crate) enum EngineRuntime {
 mod tests {
     use super::*;
 
+    #[test]
+    fn chat_guidance_is_retryable_scoped_and_hidden_in_replay() {
+        let registry = SessionRegistry::in_memory();
+        let session = ghost_session();
+        registry.record(&session.profile_id, &session.cwd, &session.session_id, None);
+        let prepare = |kind: PromptKind| kind.prepare("继续".into(), &registry, &session);
+        let plain = ("继续".to_string(), None);
+        assert_eq!(without_display_hint("<dawnsight-chat-display>以下是播"), "");
+        assert_eq!(without_display_hint("剧情回顾"), "剧情回顾");
+        assert_eq!(prepare(PromptKind::Shortcut), plain);
+        let (text, revision) = prepare(PromptKind::FreeChat);
+        assert!(text.contains(dawnsight_mcp::CHAT_GENUI_GUIDANCE.trim_end()));
+        assert_eq!(prepare(PromptKind::FreeChat).0, text);
+        assert_eq!(
+            LoadedTurn::new("user", text.clone()).map(|turn| turn.text),
+            Some("继续".into())
+        );
+        assert_eq!(
+            LoadedTurn::new("agent", text.clone()).map(|turn| turn.text),
+            Some(text)
+        );
+        registry.complete_turn(
+            &session.profile_id,
+            &session.cwd,
+            &session.session_id,
+            revision,
+        );
+        assert_eq!(prepare(PromptKind::FreeChat), plain);
+    }
+
     fn ghost_session() -> LiveSession {
         LiveSession {
             session_id: "ghost".to_string(),
@@ -2482,7 +2567,7 @@ mod tests {
                 None,
                 AcpClientSettings::default(),
                 hint,
-                false,
+                PromptKind::FreeChat,
                 |event| {
                     if let AcpEvent::Failed { code, message } = &event {
                         panic!("prompt failed event: {code} {message}");
@@ -2919,10 +3004,16 @@ fn filter_owned_sessions(
 ) -> Vec<AgentSessionInfo> {
     let workspace_str = workspace.to_string_lossy();
     let mut kept = Vec::new();
-    for item in items {
+    for mut item in items {
         let session_id = item.session_id.trim();
         if session_id.is_empty() || !seen_ids.insert(session_id.to_string()) {
             continue;
+        }
+        if let Some(title) = item.title.as_deref() {
+            if title.starts_with("<dawnsight-chat-display>") {
+                let cleaned = without_display_hint(title);
+                item.title = (!cleaned.is_empty()).then(|| cleaned.to_owned());
+            }
         }
         let is_live = live.is_some_and(|active| {
             active.profile_id == profile_id

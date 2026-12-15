@@ -35,5 +35,5 @@ pub use model::{
     ResumeOutcome, SavedSessionHint, SessionConfigKind, SessionConfigOption, SessionConfigValue,
     SessionKind,
 };
-pub use service::{AcpService, LiveSession, LoadedTurn};
+pub use service::{AcpService, LiveSession, LoadedTurn, PromptKind};
 pub use settings::{AcpClientSettings, PermissionMode, ThinkingLevel};

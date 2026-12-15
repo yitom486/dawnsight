@@ -14,6 +14,9 @@ mod tools;
 pub use build::{McpPromptContext, PromptSnapshotState, SnapshotBuildResult};
 pub use policy::{tool_profile_from_env, McpToolProfile, ToolPolicy, TOOL_PROFILE_ENV};
 pub use server::mcp_instructions_for_scope;
+
+/// One source for MCP discovery and the per-session ACP compatibility hint.
+pub const CHAT_GENUI_GUIDANCE: &str = include_str!("chat_genui.md");
 pub use snapshot::{
     read_chapter_task_context, read_snapshot, snapshot_path_for_cwd, sync_snapshot_capabilities,
     write_chapter_task_snapshot, write_snapshot, AgentCapabilities, ChapterTaskContext,

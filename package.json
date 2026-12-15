@@ -20,6 +20,7 @@
     "test": "cd apps/desktop && bun run test",
     "test:e2e:online": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --test online_source_e2e -- --nocapture",
     "test:e2e:deterministic": "node scripts/test-deterministic-e2e.mjs",
+    "test:e2e:acp-genui": "node scripts/test-acp-genui.mjs",
     "test:e2e:acp-mcp-priority": "node scripts/test-acp-mcp-tool-priority.mjs",
     "test:unit": "cd apps/desktop && bun run test:unit",
     "test:ui": "cd apps/desktop && bun run test:ui",
