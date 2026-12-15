@@ -490,3 +490,50 @@ fn omission_messages_are_safe_to_display() {
         }
     }
 }
+
+#[test]
+fn chat_offer_binds_only_this_turn_and_rechecks_selection() {
+    let f = Fixture::new("chat");
+    let offer = ReplayOffer::prepare(&f.snapshot, &f.active).unwrap();
+    assert!(!offer.hint.contains("未来台词"));
+    let ids = offer
+        .hint
+        .split_whitespace()
+        .skip(1)
+        .map(|s| s.split_once('=').unwrap().1)
+        .collect::<Vec<_>>();
+    let card = json!({"id":"a","type":"FrameStrip","props":{"frames":[
+        {"startMs":5000,"sourceRef":ids[1],"quote":"签收单在这里。"},
+        {"startMs":1000,"sourceRef":ids[0],"quote":"改写"},
+        {"startMs":1000,"sourceRef":ids[0],"quote":"我没到场。"},
+        {"startMs":1000,"sourceRef":ids[0],"quote":"我没到场。","path":"other"}
+    ]}});
+    let answer = format!("原文\n```gen-ui\n{{\"meta\":{{\"root\":\"a\"}}}}\n{card}\n```");
+    let (other, plan) = ReplayOffer::prepare(&f.snapshot, &f.active)
+        .unwrap()
+        .bind(&f.active, &answer)
+        .unwrap();
+    assert!(plan.is_none() && other.segments.is_empty());
+    let (preview, plan) = offer.bind(&f.active, &answer).unwrap();
+    assert_eq!((preview.total_ms, preview.omissions.len()), (3500, 2));
+    let plan = plan.unwrap();
+    assert_eq!(
+        plan.recheck(&f.active, None).unwrap(),
+        vec![(5000, 6500), (1000, 3000)]
+    );
+    assert_eq!(
+        plan.recheck(&f.active, Some(1)).unwrap(),
+        vec![(1000, 3000)]
+    );
+    assert!(plan.recheck(&f.active, Some(2)).is_err());
+    fs::remove_file(f.dir.join("episode.srt")).unwrap();
+    assert!(plan.recheck(&f.active, None).is_err());
+}
+
+#[test]
+fn no_replay_from_plain_time_unclosed_or_unreachable_card() {
+    let f = Fixture::new("no-card");
+    for text in ["[00:01]", "```gen-ui\n{\"meta\":{\"root\":\"v\"}}\n{\"id\":\"v\",\"type\":\"VideoMoment\",\"props\":{\"sourceRef\":\"x\"}}", "```gen-ui\n{\"meta\":{\"root\":\"other\"}}\n{\"id\":\"v\",\"type\":\"VideoMoment\",\"props\":{\"sourceRef\":\"x\"}}\n```"] {
+        assert!(ReplayOffer::prepare(&f.snapshot,&f.active).unwrap().bind(&f.active,text).is_none());
+    }
+}

@@ -208,3 +208,40 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
     ).toBeInTheDocument();
   });
 });
+
+it("only a completed host offer can start replay, and only after a user click", async () => {
+  usePlayerStore.setState({
+    currentFile: "/videos/episode.mp4", status: "Paused",
+    currentTimeMs: 30000, durationMs: 60000,
+  });
+  renderPanel();
+  await screen.findByText("已连接");
+  const composer = screen.getByPlaceholderText(/输入问题/);
+  fireEvent.change(composer, { target: { value: "她为什么留下？" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() => expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "acp_prompt")).toBe(true));
+  const channel = channels[channels.length - 1];
+  const text = [
+    "她决定留下。",
+    "```gen-ui",
+    JSON.stringify({ meta: { root: "line" } }),
+    JSON.stringify({ id: "line", type: "VideoMoment", props: {
+      startMs: 12000, label: "决定留下", quote: "我不走了。", sourceRef: "turn:1",
+    } }),
+    "```",
+  ].join("\n");
+  await act(async () => channel?.onmessage?.({ type: "agentMessage", text }));
+  expect(screen.queryByText(/看原片/)).toBeNull();
+  await act(async () => channel?.onmessage?.({
+    type: "finished", text, stopReason: "end_turn",
+    replay: {
+      id: "host-plan", totalMs: 2000, omissions: [],
+      segments: [{ startMs: 12000, endMs: 14000, quote: "我不走了。" }],
+    },
+  }));
+  const play = await screen.findByRole("button", { name: /看原片 · 1 段/ });
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) =>
+    ["player_seek", "player_play", "player_start_replay"].includes(cmd))).toBe(false);
+  fireEvent.click(play);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("player_start_replay", { id: "host-plan", index: null }));
+});

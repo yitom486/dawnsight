@@ -227,7 +227,7 @@ export function EvidenceCitation({ cite: ref }: { cite: EvidenceRef }) {
                       .getState()
                       .saveProgress(
                         store.currentFile,
-                        store.currentTimeMs,
+                        store.replay?.returnMs ?? store.currentTimeMs,
                       );
                   }
                   const opened = await store.openPath(mediaPath, {

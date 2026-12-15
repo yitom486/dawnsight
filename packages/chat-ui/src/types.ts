@@ -286,7 +286,7 @@ export type AcpEvent =
       /** 缺省表示本次没有尝试恢复，即一条全新对话。 */
       resume?: ResumeOutcome | null;
     }
-  | { type: "finished"; text: string; stopReason?: string | null }
+  | { type: "finished"; replay?: ReplayPreview; text: string; stopReason?: string | null }
   | { type: "failed"; code: string; message: string };
 
 export type ChatActivityKind = "thought" | "tool" | "plan";
@@ -316,7 +316,15 @@ export type ChatShortcutTaskId =
   | "question_candidates"
   | "plot_summary";
 
+export type ReplayPreview = {
+  id: string;
+  segments: { startMs: number; endMs: number; quote: string }[];
+  totalMs: number;
+  omissions: string[];
+};
+
 export type ChatTurn = {
+  replay?: ReplayPreview;
   id: string;
   userText: string;
   answer: string;

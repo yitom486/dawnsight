@@ -4,7 +4,18 @@ import type { PlayerErrorDto } from "./errors";
 
 export type MediaSourceKind = "local" | "remote";
 
+export type ReplayStatus = {
+  id: number;
+  index: number;
+  count: number;
+  returnMs: number;
+  restoreFailed: boolean;
+  returning: boolean;
+};
+
 export type PlayerSnapshot = {
+  replay?: ReplayStatus | null;
+  revision: number;
   status: string;
   currentTimeMs: number;
   durationMs: number;
@@ -22,6 +33,7 @@ export type PlayerSnapshot = {
 };
 
 export type PlayerEvent =
+  | { type: "ReplayChanged"; payload: { snapshot: PlayerSnapshot; message?: string | null } }
   | { type: "StateChanged"; payload: { status: string } }
   | { type: "PositionChanged"; payload: { positionMs: number } }
   | { type: "DurationChanged"; payload: { durationMs: number } }
@@ -32,6 +44,7 @@ export type PlayerEvent =
   | { type: "SurfaceDoubleClick" };
 
 export const IDLE_SNAPSHOT: PlayerSnapshot = {
+  revision: 0,
   status: "Idle",
   currentTimeMs: 0,
   durationMs: 0,

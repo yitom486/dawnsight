@@ -6,6 +6,7 @@ import { cn } from "@dawnsight/ui/utils";
 import { usePlaybackChromeReveal } from "../hooks/usePlaybackChromeReveal";
 import { ensureSurfaceBounds } from "../surfaceBridge";
 import { useUiStore } from "../uiStore";
+import { ReplayControls } from "./ReplayControls";
 import { SeekBar } from "./SeekBar";
 import { StatusLine } from "./StatusLine";
 import { TrackControlButtons } from "./TrackControlButtons";
@@ -70,6 +71,7 @@ export function PlayerBar() {
             (menuPinned || volumeHover) && "pt-8",
           )}
         >
+          <ReplayControls />
           <div className="flex items-center gap-2">
             <TransportControls />
             <div className="min-w-0 flex-1">
@@ -98,6 +100,7 @@ export function PlayerBar() {
   return (
     <div className="relative z-20 shrink-0 border-t border-border/70 bg-player-chrome px-[var(--space-ui-4)] pb-[var(--space-ui-3)] pt-[var(--space-ui-2)]">
       <div className="flex flex-col gap-2">
+        <ReplayControls />
         <SeekBar />
         <div className="flex items-center justify-between gap-3">
           <TransportControls />

@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::player::error::PlayerError;
 use crate::player::model::{PlayerEvent, PlayerSnapshot, PlayerState};
+use crate::player::service::replay::ReplayAction;
 use crate::player::source::{MediaSource, MediaSourceKind};
 use crate::state::AppState;
 use crate::ytdl::error::YtdlError;
@@ -270,9 +271,24 @@ pub async fn player_stop(app: AppHandle) -> Result<PlayerSnapshot, PlayerError> 
 #[tauri::command]
 pub async fn player_seek(app: AppHandle, position_ms: u64) -> Result<PlayerSnapshot, PlayerError> {
     on_worker(app, move |state| {
-        let (snapshot, events) = state.with_player(|player| player.seek(position_ms))?;
-        state.emit_all(events);
-        Ok(snapshot)
+        state.with_player(|player| {
+            let replaying = player.replaying();
+            match player.seek(position_ms) {
+                Ok((snapshot, events)) => {
+                    state.emit_all(events);
+                    Ok(snapshot)
+                }
+                Err(error) => {
+                    if replaying && !player.replaying() {
+                        state.emit(PlayerEvent::ReplayChanged {
+                            snapshot: Box::new(player.snapshot()),
+                            message: Some(error.message.clone()),
+                        });
+                    }
+                    Err(error)
+                }
+            }
+        })
     })
     .await
 }
@@ -370,6 +386,52 @@ pub fn player_set_surface_bounds(
 pub async fn player_set_surface_mode(app: AppHandle, fullscreen: bool) -> Result<(), PlayerError> {
     on_worker(app, move |state| {
         state.with_player(|player| player.set_surface_mode(fullscreen))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn player_start_replay(
+    app: AppHandle,
+    id: String,
+    index: Option<usize>,
+) -> Result<(), PlayerError> {
+    on_worker(app, move |state| {
+        let (epoch, plan) = state.replays.get(&id).ok_or_else(|| {
+            PlayerError::new(
+                crate::player::PlayerErrorCode::InvalidState,
+                "原片引用已失效，请重新提问",
+                None,
+            )
+        })?;
+        let (ticket, media) = state.with_player(|player| player.replay_ticket(epoch))?;
+        // Never hold the player mutex while inspecting subtitles/files on disk.
+        let ranges = plan.recheck(&media, index).map_err(|reason| {
+            PlayerError::new(
+                crate::player::PlayerErrorCode::InvalidState,
+                reason.message(),
+                None,
+            )
+        })?;
+        state.with_player(|player| {
+            state.emit(player.start_replay(ticket, plan.anchor_ms(), ranges)?);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn player_control_replay(
+    app: AppHandle,
+    id: u64,
+    action: ReplayAction,
+) -> Result<(), PlayerError> {
+    on_worker(app, move |state| {
+        state.with_player(|player| {
+            state.emit(player.control_replay(id, action)?);
+            Ok(())
+        })
     })
     .await
 }

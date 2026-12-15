@@ -278,7 +278,15 @@ unsafe extern "system" fn surface_wnd_proc(
                 unsafe {
                     SetCapture(hwnd);
                 }
-                forward_surface_event("down", x, y);
+                let mut rect = RECT::default();
+                let on_seek = unsafe { GetClientRect(hwnd, &mut rect).is_ok() }
+                    && should_seek_immediately(
+                        x,
+                        y,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    );
+                forward_surface_event(if on_seek { "seek-down" } else { "down" }, x, y);
             }
             return LRESULT(0);
         }

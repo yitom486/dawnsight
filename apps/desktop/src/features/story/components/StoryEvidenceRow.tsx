@@ -91,7 +91,7 @@ export function StoryEvidenceRow({
         if (store.currentFile) {
           useProgressStore
             .getState()
-            .saveProgress(store.currentFile, store.currentTimeMs);
+            .saveProgress(store.currentFile, store.replay?.returnMs ?? store.currentTimeMs);
         }
         const opened = await store.openPath(confirmPath, {
           rebuildPlaylist: true,

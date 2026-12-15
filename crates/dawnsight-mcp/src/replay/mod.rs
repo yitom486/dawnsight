@@ -3,6 +3,8 @@
 //! Only the candidates are model input. Neither the frozen host state nor
 //! the evidence registry can be deserialized from a chat message.
 
+mod chat;
+pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
 mod sources;
 #[cfg(test)]
 mod tests;

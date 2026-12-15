@@ -31,6 +31,7 @@ impl LibMpvPlayer {
         tracing::info!("libmpv initializing (null vo)");
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("vo", "null")?;
+            init.set_option("keep-open", "yes")?;
             init.set_option("idle", "yes")?;
             init.set_option("terminal", "no")?;
             Ok(())
@@ -57,6 +58,10 @@ impl LibMpvPlayer {
         let script = resolve_dawnsight_osc_script(script_path);
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("wid", wid)?;
+            #[cfg(all(test, target_os = "linux"))]
+            if std::env::var_os("DAWNSIGHT_TEST_X11").is_some() {
+                init.set_option("vo", "x11")?;
+            }
             init.set_option("idle", "yes")?;
             init.set_option("terminal", "no")?;
             init.set_option("keep-open", "yes")?;
@@ -221,6 +226,33 @@ impl LibMpvPlayer {
 
     pub fn quit(&self) {
         let _ = self.mpv.command("quit", &[]);
+    }
+
+    pub(crate) fn seek_exact_ms(&self, position_ms: u64) -> Result<(), PlayerError> {
+        let seconds = position_ms as f64 / 1000.0;
+        self.mpv
+            .command("seek", &[&seconds.to_string(), "absolute+exact"])
+            .map_err(map_playback_error)
+    }
+
+    pub(crate) fn waiting(&self) -> Result<bool, PlayerError> {
+        let seeking: bool = self
+            .mpv
+            .get_property("seeking")
+            .map_err(map_playback_error)?;
+        let buffering: bool = self
+            .mpv
+            .get_property("paused-for-cache")
+            .map_err(map_playback_error)?;
+        Ok(seeking || buffering)
+    }
+
+    pub(crate) fn playback_rate(&self) -> Result<f64, PlayerError> {
+        self.mpv.get_property("speed").map_err(map_playback_error)
+    }
+
+    pub(crate) fn paused(&self) -> Result<bool, PlayerError> {
+        self.mpv.get_property("pause").map_err(map_playback_error)
     }
 
     pub fn seek_ms(&self, position_ms: u64) -> Result<(), PlayerError> {

@@ -38,6 +38,7 @@ const DEFAULT_PRESENTATION_MODE: ChatPresentationMode =
   import.meta.env?.DEV ? "development" : "release";
 
 export interface DawnsightTurnMeta {
+  replay?: ChatTurn["replay"];
   turnId: string;
   profileId: string;
   userMessageId: string;
@@ -342,6 +343,7 @@ export function createDawnsightChatSession(
     const hasActivities = activities.length > 0;
     return {
       id: meta.turnId,
+      ...(meta.replay ? { replay: meta.replay } : {}),
       userText: meta.userText,
       answer,
       status: meta.status,
@@ -830,6 +832,7 @@ export function createDawnsightChatSession(
           return { fetchProposal: false };
         }
         case "finished": {
+          meta.replay = event.replay;
           const beforeFinish = getMessages(meta.profileId);
           const bounds = turnMessageBounds(meta, beforeFinish);
           const turnSlice =
@@ -1020,7 +1023,11 @@ export function createDawnsightChatSession(
       const result: ChatTurn[] = [];
       for (const turnId of order) {
         const meta = metaByTurnId.get(turnId);
-        if (meta) result.push(buildTurnView(meta));
+        if (meta) {
+          const turn = buildTurnView(meta);
+          delete turn.replay;
+          result.push(turn);
+        }
       }
       return result;
     },

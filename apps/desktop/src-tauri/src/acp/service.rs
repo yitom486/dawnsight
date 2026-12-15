@@ -1244,6 +1244,7 @@ impl AcpService {
                     delivered,
                 );
                 on_event(AcpEvent::Finished {
+                    replay: None,
                     text: full_text.clone(),
                     stop_reason,
                 });

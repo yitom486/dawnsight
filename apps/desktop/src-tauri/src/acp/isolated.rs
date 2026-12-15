@@ -135,6 +135,7 @@ impl IsolatedSession {
                     return Err(AcpError::no_output(Some("agent returned no text")));
                 }
                 on_event(AcpEvent::Finished {
+                    replay: None,
                     text: full_text.clone(),
                     stop_reason: response
                         .get("result")

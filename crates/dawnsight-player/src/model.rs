@@ -19,7 +19,22 @@ pub enum PlayerState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReplayStatus {
+    pub id: u64,
+    pub index: usize,
+    pub count: usize,
+    pub return_ms: u64,
+    pub restore_failed: bool,
+    pub returning: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlayerSnapshot {
+    #[serde(default)]
+    pub replay: Option<ReplayStatus>,
+    #[serde(default)]
+    pub revision: u64,
     pub status: PlayerState,
     pub current_time_ms: u64,
     pub duration_ms: u64,
@@ -55,6 +70,8 @@ impl PlayerSnapshot {
             playback_format_id: None,
             duration_hint_ms: None,
             error: None,
+            replay: None,
+            revision: 0,
         }
     }
 }
@@ -77,6 +94,8 @@ mod tests {
             playback_format_id: Some("22".into()),
             duration_hint_ms: Some(60_000),
             error: None,
+            replay: None,
+            revision: 0,
         };
         let text = serde_json::to_value(&snapshot)
             .expect("serialize")
@@ -110,6 +129,10 @@ mod tests {
     rename_all_fields = "camelCase"
 )]
 pub enum PlayerEvent {
+    ReplayChanged {
+        snapshot: Box<PlayerSnapshot>,
+        message: Option<String>,
+    },
     StateChanged {
         status: PlayerState,
     },

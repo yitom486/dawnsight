@@ -277,3 +277,16 @@ describe("createDawnsightChatSession", () => {
     expect(session.countDawnsightToolCalls("codex")).toBe(1);
   });
 });
+
+it("keeps replay controls only on a live completed answer, outside saved history", () => {
+  const session = createDawnsightChatSession({ initialProfileId: "codex" });
+  const id = session.beginTurn("codex", {
+    text: "为什么？", anchorMs: 42000, images: [], thinkingLevel: "minimal", idSeq: { n: 0 },
+  });
+  const replay = { id: "local", segments: [], totalMs: 0, omissions: ["原始证据已失效或无法核实"] };
+  session.ingestAcpEvent(id, { type: "finished", text: "保留文字解释", replay }, "minimal");
+  expect(session.getTurnById(id)).toMatchObject({ answer: "保留文字解释", replay });
+  expect(session.exportTurns("codex")[0]).not.toHaveProperty("replay");
+  session.hydrateTurns("codex", [{ ...session.exportTurns("codex")[0]!, replay }]);
+  expect(session.getTurnById(id)?.replay).toBeUndefined();
+});

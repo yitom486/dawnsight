@@ -257,6 +257,7 @@ pub async fn acp_sync_mcp_capabilities(
 // Tauri maps IPC payload fields to command arguments directly.
 #[allow(clippy::too_many_arguments)]
 pub async fn acp_prompt(
+    app: AppHandle,
     state: State<'_, AppState>,
     text: String,
     cwd: Option<String>,
@@ -395,7 +396,21 @@ pub async fn acp_prompt(
                 )
             }
         } else {
-            let prompt_text = fold_context_text(&context, text);
+            let host = app.state::<AppState>();
+            let mut offer = host
+                .with_player(|p| Ok(p.local_media()))
+                .ok()
+                .flatten()
+                .and_then(|(epoch, media)| {
+                    crate::mcp::replay::ReplayOffer::prepare(&snapshot, &media)
+                        .ok()
+                        .map(|offer| (epoch, offer))
+                });
+            let mut prompt_text = fold_context_text(&context, text);
+            if let Some((_, offer)) = &offer {
+                let at = prompt_text.find('\n').unwrap_or(prompt_text.len());
+                prompt_text.insert_str(at, &offer.hint);
+            }
             acp.prompt(
                 prompt_text,
                 cwd,
@@ -405,7 +420,28 @@ pub async fn acp_prompt(
                 settings,
                 profiles,
                 PromptKind::FreeChat,
-                |event| {
+                |mut event| {
+                    if let AcpEvent::Finished {
+                        text,
+                        stop_reason,
+                        replay,
+                    } = &mut event
+                    {
+                        if matches!(stop_reason.as_deref(), None | Some("end_turn")) {
+                            *replay = offer.take().and_then(|(epoch, offer)| {
+                                let (current, media) =
+                                    host.with_player(|p| Ok(p.local_media())).ok()??;
+                                if epoch != current {
+                                    return None;
+                                }
+                                let (preview, plan) = offer.bind(&media, text)?;
+                                if let Some(plan) = plan {
+                                    host.replays.insert(epoch, plan)?;
+                                }
+                                Some(preview)
+                            });
+                        }
+                    }
                     if let Err(error) = on_event.send(event) {
                         tracing::warn!(%error, "failed to send ACP event");
                     }

@@ -1,0 +1,500 @@
+//! A queue is owned by one loaded media instance. All backend operations and
+//! observations are serialized by the same PlayerService as ordinary playback.
+use super::*;
+use crate::{model::ReplayStatus, MediaSource, PlayerErrorCode};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayAction {
+    Return,
+    Question,
+    Continue,
+    TakeOver,
+}
+
+pub struct Ticket {
+    revision: u64,
+    at: u64,
+    paused: bool,
+    rate: f64,
+}
+
+pub(super) struct Queue {
+    ticket: Ticket,
+    anchor: u64,
+    ranges: Vec<(u64, u64)>,
+    pending: Option<(u64, Instant)>,
+    interrupted: bool,
+    last_position_event: Instant,
+}
+
+/// Old EOF and position samples can survive submission of an exact seek.
+/// Never advance on a clock tick alone, even if the old position is past end.
+fn landed(target: u64, waiting: bool, position: Option<u64>) -> Option<u64> {
+    position.filter(|at| !waiting && at.abs_diff(target) <= 100)
+}
+
+fn unavailable() -> PlayerError {
+    PlayerError::new(
+        PlayerErrorCode::InvalidState,
+        "当前播放已变化，请重新选择原片",
+        None,
+    )
+}
+
+impl PlayerService {
+    pub fn local_media(&self) -> Option<(u64, MediaSource)> {
+        if self.shutdown
+            || self.snapshot.source_kind != Some(MediaSourceKind::Local)
+            || !matches!(
+                self.snapshot.status,
+                PlayerState::Playing | PlayerState::Paused
+            )
+        {
+            return None;
+        }
+        Some((
+            self.media_epoch,
+            MediaSource::Local {
+                path: self.snapshot.current_file.clone()?,
+            },
+        ))
+    }
+
+    pub(super) fn change_media(&mut self) {
+        self.media_epoch += 1;
+        self.take_over();
+    }
+
+    pub(super) fn take_over(&mut self) -> bool {
+        self.snapshot.revision += 1;
+        self.snapshot.replay = None;
+        self.queue.take().is_some()
+    }
+
+    pub(super) fn holding_seek(&self) -> bool {
+        self.queue.as_ref().is_some_and(|q| q.pending.is_some())
+    }
+
+    pub fn native_seek_takeover(&mut self) -> Option<PlayerEvent> {
+        if !self.surface_fullscreen {
+            return None;
+        }
+        if let Some(id) = self.snapshot.replay.as_ref().map(|s| s.id) {
+            return self.control_replay(id, ReplayAction::TakeOver).ok();
+        }
+        self.snapshot.revision += 1;
+        None
+    }
+
+    pub fn replay_ticket(&self, epoch: u64) -> Result<(Ticket, MediaSource), PlayerError> {
+        let (current, source) = self.local_media().ok_or_else(unavailable)?;
+        let backend = self
+            .backend
+            .as_ref()
+            .ok_or_else(PlayerError::backend_missing)?;
+        if current != epoch || self.queue.is_some() || backend.waiting()? {
+            return Err(unavailable());
+        }
+        Ok((
+            Ticket {
+                revision: self.snapshot.revision,
+                at: backend.position_ms()?,
+                paused: backend.paused()?,
+                rate: backend.playback_rate()?,
+            },
+            source,
+        ))
+    }
+
+    pub fn start_replay(
+        &mut self,
+        ticket: Ticket,
+        anchor: u64,
+        ranges: Vec<(u64, u64)>,
+    ) -> Result<PlayerEvent, PlayerError> {
+        if ticket.revision != self.snapshot.revision
+            || self.local_media().is_none()
+            || self.queue.is_some()
+            || ranges.is_empty()
+            || anchor > self.snapshot.duration_ms
+            || ranges
+                .iter()
+                .any(|&(start, end)| start >= end || end > anchor)
+        {
+            return Err(unavailable());
+        }
+        let target = ranges[0].0;
+        self.snapshot.revision += 1;
+        self.snapshot.replay = Some(ReplayStatus {
+            id: self.snapshot.revision,
+            index: 0,
+            count: ranges.len(),
+            return_ms: ticket.at,
+            restore_failed: false,
+            returning: false,
+        });
+        self.queue = Some(Queue {
+            ticket,
+            anchor,
+            ranges,
+            pending: None,
+            interrupted: false,
+            last_position_event: Instant::now(),
+        });
+        self.snapshot.status = PlayerState::Playing;
+        if self.locate(target).is_err() {
+            return Ok(self.restore(false, true));
+        }
+        Ok(self.replay_event(None))
+    }
+
+    pub fn control_replay(
+        &mut self,
+        id: u64,
+        action: ReplayAction,
+    ) -> Result<PlayerEvent, PlayerError> {
+        if self.snapshot.replay.as_ref().is_none_or(|s| s.id != id) {
+            return Err(unavailable());
+        }
+        match action {
+            ReplayAction::Return | ReplayAction::Question => {
+                Ok(self.restore(matches!(action, ReplayAction::Question), false))
+            }
+            ReplayAction::Continue | ReplayAction::TakeOver => {
+                let backend = self
+                    .backend
+                    .as_ref()
+                    .ok_or_else(PlayerError::backend_missing)?;
+                if matches!(action, ReplayAction::Continue)
+                    || self.snapshot.status == PlayerState::Playing
+                {
+                    backend.play()?;
+                    self.snapshot.status = PlayerState::Playing;
+                }
+                self.take_over();
+                Ok(self.replay_event(None))
+            }
+        }
+    }
+
+    fn locate(&mut self, target: u64) -> Result<(), PlayerError> {
+        let backend = self
+            .backend
+            .as_ref()
+            .ok_or_else(PlayerError::backend_missing)?;
+        backend.pause()?;
+        backend.seek_exact_ms(target)?;
+        let queue = self.queue.as_mut().ok_or_else(unavailable)?;
+        queue.pending = Some((target, Instant::now()));
+        Ok(())
+    }
+
+    fn restore(&mut self, question: bool, interrupted: bool) -> PlayerEvent {
+        let Some(queue) = self.queue.as_mut() else {
+            return self.replay_event(None);
+        };
+        let target = if question {
+            queue.anchor
+        } else {
+            queue.ticket.at
+        };
+        queue.interrupted = interrupted;
+        if let Some(status) = self.snapshot.replay.as_mut() {
+            status.returning = true;
+            status.restore_failed = false;
+        }
+        if self.locate(target).is_err() {
+            return self.failed_restore();
+        }
+        self.replay_event(None)
+    }
+
+    fn failed_restore(&mut self) -> PlayerEvent {
+        if let Some(backend) = self.backend.as_ref() {
+            let _ = backend.pause();
+        }
+        self.snapshot.status = PlayerState::Paused;
+        if let Some(status) = self.snapshot.replay.as_mut() {
+            status.restore_failed = true;
+            status.returning = false;
+        }
+        self.replay_event(Some("未能返回正片，请重试或从这里继续"))
+    }
+
+    pub(super) fn replay_event(&mut self, message: Option<&str>) -> PlayerEvent {
+        self.snapshot.revision += 1;
+        PlayerEvent::ReplayChanged {
+            snapshot: Box::new(self.snapshot()),
+            message: message.map(str::to_owned),
+        }
+    }
+
+    pub fn replaying(&self) -> bool {
+        self.queue.is_some()
+    }
+
+    pub(super) fn poll_replay(&mut self) -> Vec<PlayerEvent> {
+        match self.advance_replay() {
+            Ok(event) => event.into_iter().collect(),
+            Err(error) => {
+                tracing::warn!(%error,"replay positioning failed");
+                if self.snapshot.replay.as_ref().is_some_and(|s| s.returning) {
+                    vec![self.failed_restore()]
+                } else {
+                    vec![self.restore(false, true)]
+                }
+            }
+        }
+    }
+
+    fn advance_replay(&mut self) -> Result<Option<PlayerEvent>, PlayerError> {
+        let backend = self
+            .backend
+            .as_ref()
+            .ok_or_else(PlayerError::backend_missing)?;
+        let queue = self.queue.as_mut().ok_or_else(unavailable)?;
+        let status = self.snapshot.replay.as_mut().ok_or_else(unavailable)?;
+        if status.restore_failed {
+            return Ok(None);
+        }
+        backend.drain_diagnostic_events();
+        // A seek command only acknowledges submission. Ignore old positions/EOF
+        // until the backend actually lands, allowing for a frame's rounding.
+        if let Some((target, since)) = queue.pending {
+            if since.elapsed() > Duration::from_secs(5) {
+                return Err(unavailable());
+            }
+            let Some(at) = landed(target, backend.waiting()?, backend.position_ms().ok()) else {
+                return Ok(None);
+            };
+            self.snapshot.current_time_ms = at;
+            queue.pending = None;
+            if status.returning {
+                backend.set_rate(queue.ticket.rate)?;
+                self.snapshot.rate = queue.ticket.rate;
+                self.snapshot.status = if queue.ticket.paused {
+                    backend.pause()?;
+                    PlayerState::Paused
+                } else {
+                    backend.play()?;
+                    PlayerState::Playing
+                };
+                let interrupted = queue.interrupted;
+                self.take_over();
+                return Ok(Some(
+                    self.replay_event(interrupted.then_some("回看定位失败，已返回正片")),
+                ));
+            }
+            if self.snapshot.status == PlayerState::Playing {
+                backend.play()?;
+            }
+            return Ok(Some(self.replay_event(None)));
+        }
+        if backend.waiting()? {
+            return Ok(None);
+        }
+        let eof = backend.eof_reached()?;
+        // The native fullscreen OSC can toggle pause without a WebView command.
+        if !eof {
+            let paused = backend.paused()?;
+            if paused != (self.snapshot.status == PlayerState::Paused) {
+                self.snapshot.status = if paused {
+                    PlayerState::Paused
+                } else {
+                    PlayerState::Playing
+                };
+                return Ok(Some(self.replay_event(None)));
+            }
+        }
+        if self.snapshot.status != PlayerState::Playing {
+            return Ok(None);
+        }
+        if !eof {
+            let at = backend.position_ms()?;
+            if at < queue.ranges[status.index].1 {
+                if at == self.snapshot.current_time_ms {
+                    return Ok(None);
+                }
+                self.snapshot.current_time_ms = at;
+                if queue.last_position_event.elapsed() < Duration::from_millis(150) {
+                    return Ok(None);
+                }
+                queue.last_position_event = Instant::now();
+                return Ok(Some(self.replay_event(None)));
+            }
+        }
+        if status.index + 1 == queue.ranges.len() {
+            return Ok(Some(self.restore(false, false)));
+        }
+        status.index += 1;
+        let target = queue.ranges[status.index].0;
+        self.locate(target)?;
+        Ok(Some(self.replay_event(None)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread::sleep;
+
+    #[test]
+    fn wait_for_current_seek_even_when_old_sample_is_past_end() {
+        assert_eq!(landed(1000, true, Some(1000)), None);
+        assert_eq!(landed(1000, false, Some(12000)), None);
+        assert_eq!(landed(1000, false, None), None);
+        assert_eq!(landed(1000, false, Some(1040)), Some(1040));
+    }
+
+    #[test]
+    fn invalid_or_superseded_tickets_do_not_create_queues() {
+        let mut player = PlayerService::new();
+        player.snapshot.status = PlayerState::Paused;
+        player.snapshot.duration_ms = 10000;
+        player.snapshot.source_kind = Some(MediaSourceKind::Local);
+        player.snapshot.current_file = Some("/test.mp4".into());
+        for (revision, end) in [(0, 6001), (0, 1000), (1, 5000)] {
+            let ticket = Ticket {
+                revision,
+                at: 9000,
+                paused: true,
+                rate: 1.0,
+            };
+            assert!(player
+                .start_replay(ticket, 6000, vec![(1000, end)])
+                .is_err());
+            assert!(!player.replaying());
+            assert_eq!(player.snapshot.status, PlayerState::Paused);
+        }
+    }
+
+    fn until(player: &mut PlayerService, done: impl Fn(&PlayerService) -> bool) {
+        let start = Instant::now();
+        loop {
+            let events = player.poll_tick();
+            assert!(!events.iter().any(|e| matches!(e, PlayerEvent::Ended)));
+            if done(player) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(7),
+                "{:?}",
+                player.snapshot
+            );
+            sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn ticket(player: &PlayerService) -> Ticket {
+        player.replay_ticket(player.media_epoch).unwrap().0
+    }
+
+    #[test]
+    #[ignore = "requires a local video >=4s via DAWNSIGHT_REPLAY_FIXTURE, optional native DAWNSIGHT_TEST_WID"]
+    fn native_replay() {
+        let path = std::env::var("DAWNSIGHT_REPLAY_FIXTURE").unwrap();
+        let mut p = PlayerService::new();
+        if let Ok(wid) = std::env::var("DAWNSIGHT_TEST_WID") {
+            p.attach_backend_with_wid(wid.parse().unwrap(), None)
+                .unwrap();
+        } else {
+            p.backend = Some(LibMpvPlayer::initialize().unwrap());
+        }
+        p.open(path.clone()).unwrap();
+        until(&mut p, |p| {
+            p.get_position() > 250 && p.get_duration() >= 4000
+        });
+        p.pause().unwrap();
+        p.set_rate(1.5).unwrap();
+        p.backend.as_ref().unwrap().seek_exact_ms(3200).unwrap();
+        until(&mut p, |p| {
+            p.get_position().abs_diff(3200) < 90 && p.replay_ticket(p.media_epoch).is_ok()
+        });
+        let original = ticket(&p);
+        let at = original.at;
+        p.start_replay(original, 2600, vec![(1750, 2200), (400, 850)])
+            .unwrap();
+        let old = p.snapshot.replay.as_ref().unwrap().id;
+        until(&mut p, |p| {
+            p.get_position() < 2150 && p.get_position() >= 1750
+        });
+        p.pause().unwrap();
+        sleep(Duration::from_millis(600));
+        p.poll_tick();
+        assert_eq!(p.snapshot.replay.as_ref().unwrap().index, 0);
+        p.set_rate(2.0).unwrap();
+        p.play().unwrap();
+        until(&mut p, |p| {
+            p.get_position() < 850 && p.snapshot.replay.as_ref().is_some_and(|r| r.index == 1)
+        });
+        until(&mut p, |p| !p.replaying());
+        assert_eq!(p.get_state(), PlayerState::Paused);
+        assert_eq!(p.snapshot.rate, 1.5);
+        assert!(p.get_position().abs_diff(at) < 100);
+        p.play().unwrap();
+        p.start_replay(ticket(&p), 2600, vec![(200, 2200)]).unwrap();
+        assert!(p.control_replay(old, ReplayAction::Return).is_err());
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        until(&mut p, |p| p.get_position() < 1000);
+        p.control_replay(id, ReplayAction::Return).unwrap();
+        until(&mut p, |p| !p.replaying());
+        assert!(p.get_position().abs_diff(at) < 150);
+        assert_eq!(p.get_state(), PlayerState::Playing);
+        p.pause().unwrap();
+        p.start_replay(ticket(&p), 2600, vec![(300, 1800)]).unwrap();
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        p.control_replay(id, ReplayAction::Question).unwrap();
+        until(&mut p, |p| !p.replaying());
+        assert!(p.get_position().abs_diff(2600) < 100);
+        // A seek timeout falls back to the click point. If that seek also
+        // times out the retry is explicit and the original ticket stays live.
+        p.start_replay(ticket(&p), 2600, vec![(400, 1700)]).unwrap();
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        let expired = Instant::now() - Duration::from_secs(6);
+        p.queue.as_mut().unwrap().pending = Some((400, expired));
+        p.poll_tick();
+        assert!(p.snapshot.replay.as_ref().unwrap().returning);
+        p.queue.as_mut().unwrap().pending = Some((2600, expired));
+        p.poll_tick();
+        assert!(p.snapshot.replay.as_ref().unwrap().restore_failed);
+        p.control_replay(id, ReplayAction::Return).unwrap();
+        until(&mut p, |p| !p.replaying());
+        assert!(p.get_position().abs_diff(2600) < 100);
+
+        let end = p.get_duration();
+        p.start_replay(ticket(&p), end, vec![(end - 500, end)])
+            .unwrap();
+        until(&mut p, |p| p.get_position() >= end - 550);
+        until(&mut p, |p| !p.replaying());
+        assert_eq!(p.get_state(), PlayerState::Paused);
+        assert!(p.get_position().abs_diff(2600) < 100);
+
+        p.start_replay(ticket(&p), 2600, vec![(400, 1700)]).unwrap();
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        until(&mut p, |p| p.get_position() < 1000);
+        p.control_replay(id, ReplayAction::Continue).unwrap();
+        assert!(!p.replaying());
+        assert_eq!(p.get_state(), PlayerState::Playing);
+        assert!(p.get_position() < 1000);
+        p.pause().unwrap();
+        let stale = ticket(&p);
+        p.start_replay(ticket(&p), 2600, vec![(400, 1700)]).unwrap();
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        until(&mut p, |p| p.get_position() < 1200);
+        p.seek(1200).unwrap();
+        assert!(p.control_replay(id, ReplayAction::Return).is_err());
+        assert!(p.start_replay(stale, 2600, vec![(400, 1700)]).is_err());
+        until(&mut p, |p| p.replay_ticket(p.media_epoch).is_ok());
+        let epoch = p.media_epoch;
+        p.start_replay(ticket(&p), 2600, vec![(400, 1700)]).unwrap();
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        p.open(std::env::var("DAWNSIGHT_REPLAY_OTHER").unwrap_or(path))
+            .unwrap();
+        assert!(p.control_replay(id, ReplayAction::Return).is_err());
+        assert!(p.replay_ticket(epoch).is_err());
+        assert!(!p.replaying());
+        p.shutdown();
+    }
+}

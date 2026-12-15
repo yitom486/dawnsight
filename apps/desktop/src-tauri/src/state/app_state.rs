@@ -101,6 +101,7 @@ fn evict_workshop_if_needed(map: &mut HashMap<String, WorkshopJobSnapshot>, inco
 
 pub struct AppState {
     player: Mutex<PlayerService>,
+    pub replays: super::replay::ReplayCache,
     surface: Mutex<Option<VideoSurface>>,
     events: Mutex<Option<Channel<PlayerEvent>>>,
     workshop_jobs: Mutex<HashMap<String, WorkshopJobSnapshot>>,
@@ -134,6 +135,7 @@ impl AppState {
     pub fn new() -> Self {
         crate::acp::adapter::install_session_environment();
         Self {
+            replays: Default::default(),
             player: Mutex::new(PlayerService::new()),
             surface: Mutex::new(None),
             events: Mutex::new(None),
@@ -295,8 +297,9 @@ impl AppState {
                     interval_ms = POSITION_TICK_MS,
                     "player event ticker started"
                 );
+                let mut interval_ms = POSITION_TICK_MS;
                 loop {
-                    std::thread::sleep(Duration::from_millis(POSITION_TICK_MS));
+                    std::thread::sleep(Duration::from_millis(interval_ms));
                     let Some(state) = app.try_state::<AppState>() else {
                         break;
                     };
@@ -304,19 +307,17 @@ impl AppState {
                         break;
                     }
 
-                    let events = match state.with_player(|player| {
-                        if player.is_shutdown() {
-                            return Ok(Vec::new());
+                    let _ = state.with_player(|player| {
+                        if !player.is_shutdown() {
+                            state.emit_all(player.poll_tick());
+                            interval_ms = if player.replaying() {
+                                20
+                            } else {
+                                POSITION_TICK_MS
+                            };
                         }
-                        Ok(player.poll_tick())
-                    }) {
-                        Ok(events) => events,
-                        Err(_) => continue,
-                    };
-
-                    if !events.is_empty() {
-                        state.emit_all(events);
-                    }
+                        Ok(())
+                    });
                 }
                 tracing::info!("player event ticker stopped");
             });

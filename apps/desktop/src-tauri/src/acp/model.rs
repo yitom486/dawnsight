@@ -458,6 +458,8 @@ pub enum AcpEvent {
     },
     #[serde(rename_all = "camelCase")]
     Finished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay: Option<crate::mcp::replay::ReplayPreview>,
         text: String,
         stop_reason: Option<String>,
     },

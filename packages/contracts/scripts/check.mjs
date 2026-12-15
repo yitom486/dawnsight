@@ -396,7 +396,9 @@ function normalizeTsType(tsType) {
 
 /** Check a Rust field type against a TS field type; returns a reason or null. */
 function checkKind(rustType, tsType, fieldLabel) {
-  const inner = unwrapOption(rustType) ?? rustType.trim();
+  // Box is transparent on the serde wire. Still check the payload's exact type.
+  const unwrapped = unwrapOption(rustType) ?? rustType.trim();
+  const inner = unwrapped.match(/^Box\s*<\s*(.+)\s*>$/)?.[1].trim() ?? unwrapped;
   const alts = normalizeTsType(tsType);
   const vec = inner.match(/^Vec\s*<\s*(.+)\s*>$/);
   if (vec) {
@@ -438,6 +440,7 @@ const GROUPS = [
     rustFile: "crates/dawnsight-player/src/model.rs",
     tsFile: "packages/contracts/src/player.ts",
     pairs: [
+      { rust: "ReplayStatus", ts: "ReplayStatus", kind: "struct" },
       { rust: "PlayerSnapshot", ts: "PlayerSnapshot", kind: "struct" },
       { rust: "PlayerEvent", ts: "PlayerEvent", kind: "event" },
       { rust: "MediaSourceKind", ts: "MediaSourceKind", kind: "literals", rustFile: "crates/dawnsight-core/src/media_source.rs" },

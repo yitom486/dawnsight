@@ -1,5 +1,6 @@
 //! PlayerService — domain API. Does not depend on libmpv FFI types.
 
+pub mod replay;
 use std::time::{Duration, Instant};
 
 use crate::error::PlayerError;
@@ -36,6 +37,8 @@ fn subtitle_owner_matches(owner: Option<&str>, current: Option<&str>) -> bool {
 
 pub struct PlayerService {
     snapshot: PlayerSnapshot,
+    media_epoch: u64,
+    queue: Option<replay::Queue>,
     backend: Option<LibMpvPlayer>,
     shutdown: bool,
     /// When set, remote open is waiting for mpv demux (duration/position).
@@ -48,6 +51,8 @@ impl PlayerService {
     pub fn new() -> Self {
         Self {
             snapshot: PlayerSnapshot::idle(),
+            media_epoch: 0,
+            queue: None,
             backend: None,
             shutdown: false,
             remote_demux_deadline: None,
@@ -90,6 +95,7 @@ impl PlayerService {
     }
 
     pub fn shutdown(&mut self) {
+        self.change_media();
         self.shutdown = true;
         if let Some(backend) = self.backend.as_ref() {
             let _ = backend.stop();
@@ -127,6 +133,7 @@ impl PlayerService {
         let source = match dawnsight_core::MediaSource::parse(&path) {
             Ok(source) => source,
             Err(error) => {
+                self.change_media();
                 self.snapshot.current_file = Some(path);
                 self.snapshot.media_id = None;
                 self.snapshot.source_kind = None;
@@ -178,6 +185,7 @@ impl PlayerService {
             return Err(PlayerError::invalid_state("open", self.snapshot.status));
         }
 
+        self.change_media();
         let display_path = source.playback_target().to_string();
         let media_id = source.media_id();
         let source_kind = source.kind();
@@ -282,6 +290,7 @@ impl PlayerService {
         ];
 
         // Seek requires a playable state — mark Playing before resume seek.
+        self.snapshot.revision += 1;
         self.snapshot.status = PlayerState::Playing;
 
         if let Some(position_ms) = resume_ms.filter(|ms| *ms > 0) {
@@ -324,12 +333,23 @@ impl PlayerService {
             .backend
             .as_ref()
             .ok_or_else(PlayerError::backend_missing)
-            .and_then(LibMpvPlayer::play);
+            .and_then(|backend| {
+                if self.holding_seek() {
+                    Ok(())
+                } else {
+                    backend.play()
+                }
+            });
         if let Err(error) = result {
             self.fail(error.clone());
             return Err(error);
         }
+        self.snapshot.revision += 1;
         self.snapshot.status = PlayerState::Playing;
+        if self.replaying() {
+            let event = self.replay_event(None);
+            return Ok((self.snapshot(), vec![event]));
+        }
         Ok((
             self.snapshot(),
             vec![PlayerEvent::StateChanged {
@@ -358,7 +378,12 @@ impl PlayerService {
             self.fail(error.clone());
             return Err(error);
         }
+        self.snapshot.revision += 1;
         self.snapshot.status = PlayerState::Paused;
+        if self.replaying() {
+            let event = self.replay_event(None);
+            return Ok((self.snapshot(), vec![event]));
+        }
         Ok((
             self.snapshot(),
             vec![PlayerEvent::StateChanged {
@@ -377,6 +402,7 @@ impl PlayerService {
             ],
             "stop",
         )?;
+        self.change_media();
         tracing::info!("stop");
         let result = self
             .backend
@@ -410,12 +436,20 @@ impl PlayerService {
             ],
             "seek",
         )?;
+        let resume_after_seek = self.holding_seek() && self.snapshot.status == PlayerState::Playing;
+        let was_replaying = self.take_over();
         tracing::info!(position_ms, "seek");
         let result = self
             .backend
             .as_ref()
             .ok_or_else(PlayerError::backend_missing)
-            .and_then(|backend| backend.seek_ms(position_ms));
+            .and_then(|backend| {
+                backend.seek_ms(position_ms)?;
+                if resume_after_seek {
+                    backend.play()?;
+                }
+                Ok(())
+            });
         if let Err(error) = result {
             // Seek can fail transiently (demux not ready after open/resume).
             // Do not hard-fault the whole session into Error.
@@ -431,10 +465,12 @@ impl PlayerService {
                 }
             }
         }
-        Ok((
-            self.snapshot(),
-            vec![PlayerEvent::PositionChanged { position_ms }],
-        ))
+        let event = if was_replaying {
+            self.replay_event(None)
+        } else {
+            PlayerEvent::PositionChanged { position_ms }
+        };
+        Ok((self.snapshot(), vec![event]))
     }
 
     pub fn set_volume(&mut self, volume: f64) -> Result<PlayerSnapshot, PlayerError> {
@@ -456,6 +492,7 @@ impl PlayerService {
             return Err(PlayerError::playback(Some(&msg)));
         }
         tracing::info!(rate, "set_rate");
+        self.snapshot.revision += 1;
         self.snapshot.rate = rate;
         if let Some(backend) = self.backend.as_ref() {
             backend.set_rate(rate)?;
@@ -494,6 +531,9 @@ impl PlayerService {
 
     /// Periodic poll from the event ticker (~100–250ms). Does not log position.
     pub fn poll_tick(&mut self) -> Vec<PlayerEvent> {
+        if self.queue.is_some() {
+            return self.poll_replay();
+        }
         let mut events = Vec::new();
         let Some(backend) = self.backend.as_ref() else {
             return events;

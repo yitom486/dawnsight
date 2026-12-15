@@ -38,6 +38,12 @@ pub(crate) fn forward_surface_event(phase: &str, x: i32, y: i32) {
         return;
     };
     let result = state.with_player(|player| {
+        if matches!(phase, "seek-click" | "seek-down") {
+            if let Some(event) = player.native_seek_takeover() {
+                state.emit(event);
+            }
+        }
+        let phase = if phase == "seek-down" { "down" } else { phase };
         player.forward_surface_event(phase, x, y);
         Ok(())
     });

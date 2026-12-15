@@ -122,3 +122,11 @@ export function setSurfaceMode(fullscreen: boolean): Promise<void> {
 export function listSiblingVideos(path: string): Promise<string[]> {
   return invoke<string[]>("media_list_siblings", { path });
 }
+
+export const startReplay = (id: string, index?: number) =>
+  invoke<void>("player_start_replay", { id, index: index ?? null });
+
+export const controlReplay = (
+  id: number,
+  action: "return" | "question" | "continue" | "takeOver",
+) => invoke<void>("player_control_replay", { id, action });

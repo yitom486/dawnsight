@@ -235,9 +235,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
   applySnapshot: (snapshot) => {
     set((state) => {
+      if (snapshot.revision < state.revision) return state;
       const fileChanged =
         (snapshot.currentFile ?? null) !== (state.currentFile ?? null);
       return {
+        revision: snapshot.revision,
+        replay: snapshot.replay ?? null,
         status: snapshot.status,
         currentTimeMs: snapshot.currentTimeMs,
         // Same file: never clobber a known duration with 0 (mpv demux lag).
@@ -266,12 +269,23 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
   applyEvent: (event) => {
     switch (event.type) {
+      case "ReplayChanged": {
+        const { snapshot, message } = event.payload;
+        if (snapshot.currentFile !== get().currentFile ||
+            snapshot.revision <= get().revision) break;
+        const preview = get().isSeeking ? get().currentTimeMs : null;
+        get().applySnapshot(snapshot);
+        if (preview !== null) set({ currentTimeMs: preview });
+        if (message) set({ statusMessage: message });
+        break;
+      }
       case "StateChanged":
+        if (get().replay && ["Playing", "Paused", "Ended"].includes(event.payload.status)) break;
         set({ status: event.payload.status });
         break;
       case "PositionChanged":
         // Ignore ghost ticks after HMR reset (Zustand idle, mpv still ticking).
-        if (!get().currentFile) break;
+        if (!get().currentFile || get().replay) break;
         // Remote streams often report 0 duration until HLS/DASH settles; ignore
         // stale position ticks so we don't persist another file's offset onto this URL.
         if (get().sourceKind === "remote" && get().durationMs <= 0) break;
@@ -295,6 +309,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         const idx = indexOfPath(get().playlist, path);
         set((state) => ({
           currentFile: path,
+          replay: null,
+          currentTimeMs: state.currentFile === path && !state.replay ? state.currentTimeMs : 0,
           durationMs:
             durationMs > 0 ? durationMs : state.durationMs,
           error: null,
@@ -313,12 +329,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         break;
       }
       case "Ended":
+        if (get().replay) break;
         set({ status: "Ended", statusMessage: "播放结束" });
         // Auto-advance folder playlist when possible.
         void get().playNext();
         break;
       case "Error":
         set({
+          replay: null,
           status: "Error",
           error: event.payload.error,
           statusMessage: event.payload.error.message,
@@ -329,7 +347,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
   setRuntimeSynced: (runtimeSynced) => set({ runtimeSynced }),
 
-  setSeeking: (seeking) => set({ isSeeking: seeking }),
+  setSeeking: (seeking) => {
+    const { isSeeking, replay } = get();
+    if (seeking && !isSeeking && replay) {
+      void api.controlReplay(replay.id, "takeOver").catch((error) => {
+        if (get().replay?.id === replay.id) set({ statusMessage: errorMessage(error) });
+      });
+    }
+    set({ isSeeking: seeking });
+  },
   setPreviewTime: (currentTimeMs) => set({ currentTimeMs }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
 

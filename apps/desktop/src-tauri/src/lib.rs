@@ -82,10 +82,10 @@ use commands::notes::{
     notes_load_latest_proposal, notes_preview_quotes, notes_update,
 };
 use commands::player::{
-    player_get_state, player_list_playback_formats, player_open, player_pause, player_play,
-    player_seek, player_set_audio, player_set_playback_format, player_set_rate,
-    player_set_subtitle, player_set_surface_bounds, player_set_surface_mode, player_set_volume,
-    player_stop, player_subscribe,
+    player_control_replay, player_get_state, player_list_playback_formats, player_open,
+    player_pause, player_play, player_seek, player_set_audio, player_set_playback_format,
+    player_set_rate, player_set_subtitle, player_set_surface_bounds, player_set_surface_mode,
+    player_set_volume, player_start_replay, player_stop, player_subscribe,
 };
 use commands::story::{
     story_archive_get, story_claim_delete, story_claim_update, story_entity_delete,
@@ -152,6 +152,8 @@ pub fn run() {
             player_play,
             player_pause,
             player_stop,
+            player_start_replay,
+            player_control_replay,
             player_seek,
             player_set_volume,
             player_set_rate,

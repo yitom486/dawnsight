@@ -7,8 +7,8 @@ import { useProgressStore } from "@dawnsight/player-ui";
 import { parentDirectory, useSessionStore } from "@dawnsight/player-ui";
 
 export function flushPlaybackPersistence(): void {
-  const { currentFile: path, currentTimeMs: pos, status } =
-    usePlayerStore.getState();
+  const { currentFile: path, currentTimeMs, replay, status } = usePlayerStore.getState();
+  const pos = replay?.returnMs ?? currentTimeMs;
   if (!path) return;
 
   if (status === "Ended") {
@@ -34,7 +34,7 @@ export function flushPlaybackPersistence(): void {
 export function useSessionPersistence(): void {
   const status = usePlayerStore((s) => s.status);
   const currentFile = usePlayerStore((s) => s.currentFile);
-  const currentTimeMs = usePlayerStore((s) => s.currentTimeMs);
+  const currentTimeMs = usePlayerStore((s) => s.replay?.returnMs ?? s.currentTimeMs);
 
   useEffect(() => {
     if (!currentFile) return;

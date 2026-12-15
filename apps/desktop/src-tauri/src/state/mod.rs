@@ -1,4 +1,5 @@
 //! App-owned runtime state.
 pub mod app_state;
+mod replay;
 
 pub use app_state::{workshop_now_ms, AppState, WorkshopJobPhase, WorkshopJobSnapshot};

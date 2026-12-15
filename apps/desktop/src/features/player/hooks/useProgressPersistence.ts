@@ -11,7 +11,7 @@ const SAVE_INTERVAL_MS = 2_500;
 export function useProgressPersistence() {
   const status = usePlayerStore((s) => s.status);
   const currentFile = usePlayerStore((s) => s.currentFile);
-  const currentTimeMs = usePlayerStore((s) => s.currentTimeMs);
+  const currentTimeMs = usePlayerStore((s) => s.replay?.returnMs ?? s.currentTimeMs);
   const saveProgress = useProgressStore((s) => s.saveProgress);
   const clearProgress = useProgressStore((s) => s.clearProgress);
   const lastSavedAt = useRef(0);

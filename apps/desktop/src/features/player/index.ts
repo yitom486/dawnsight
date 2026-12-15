@@ -18,3 +18,4 @@ export {
   type PlayerStatusContext,
 } from "./components/playerStatusText";
 export { ResumeChip } from "./components/ResumeChip";
+export { startReplay } from "./api";

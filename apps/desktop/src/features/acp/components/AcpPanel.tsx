@@ -117,6 +117,7 @@ import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat
 import { ContextView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 import { ChatEmptyState } from "@yitom/chat-ui";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
+import { ReplayAnswer } from "./ReplayAnswer";
 import { SaveAnswerNote } from "./SaveAnswerNote";
 import { localEvidenceSource, parseChapterEvidence } from "../chapterEvidence";
 import { ComposerModelControls } from "./ComposerModelControls";
@@ -1356,7 +1357,10 @@ export function AcpPanel() {
         />
       ),
       renderMessageFooterExtra: (turn: ChatTurn) => (
-        <SaveAnswerNote turn={turn} />
+        <>
+          {turn.replay && <ReplayAnswer replay={turn.replay} />}
+          <SaveAnswerNote turn={turn} />
+        </>
       ),
     }),
     [
