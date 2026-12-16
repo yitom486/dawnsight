@@ -132,7 +132,9 @@ impl WatchedCatalog {
         crate::tools::text_result(&result)
     }
 
-    fn lookup(&self, name: &str, args: Value) -> Result<Value, String> {
+    /// Pure query over this frozen catalog. The stdio handler separately
+    /// checks permissions and reloads the revocable snapshot on each call.
+    pub fn lookup(&self, name: &str, args: Value) -> Result<Value, String> {
         match name {
             TOOL_SEARCH_WATCHED => {
                 let Search {

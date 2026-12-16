@@ -11,7 +11,7 @@ let waiting;
 let evidence;
 
 // Only agent decisions are synthetic. Run the desktop's actual MCP process.
-async function supplement(turnId, initial) {
+async function supplement(turnId, initial, evaluation) {
   const child = spawn(evidence.command, evidence.args, {
     env: { ...process.env, ...evidence.env }, stdio: ["pipe", "pipe", "inherit"],
   });
@@ -39,6 +39,20 @@ async function supplement(turnId, initial) {
     const search = "dawnsight_search_watched", context = "dawnsight_watched_context";
     const { tools } = await rpc("tools/list", {});
     if (tools.map(t => t.name).join() !== [search, context].join()) throw Error("Unexpected tools");
+    if (evaluation === "阿禾最后把包裹寄到了哪里？") {
+      const both = await call(search, { query: "周禾" });
+      if (both.map(c => c.episode).join() !== "1,2") throw Error("Missing alias or destination");
+      return JSON.stringify({ interpretation: [{ text: "阿禾是周禾，寄往青屿。", refs: both.map(c => c.ref) }] });
+    }
+    if (evaluation === "她在灯塔发现了什么？") {
+      const [anchor] = await call(search, { query: "灯塔" });
+      const nearby = await call(context, { ref: anchor.ref, radius: 3 });
+      return JSON.stringify({ refs: [anchor.ref, nearby.find(c => c.quote.includes("铜钥匙")).ref] });
+    }
+    if (evaluation === "有没有说过保险箱的密码？") {
+      if ((await call(search, { query: "密码" })).length) throw Error("Replay-only line available");
+      return JSON.stringify({ refs: [] });
+    }
     if (initial) {
       const same = await call(context, { ref: initial.ref, radius: 6 });
       const all = await call(search, {});
@@ -137,6 +151,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           { text: "只能确认有人开门，第二集的说法没有指明是谁。", refs: [refs[0], refs[1]] },
           { text: "门铃与开门可能有关，不能据此确认来人身份。", refs: [refs[2], refs[0]] },
         ] });
+      }
+      if (valid && process.env.DAWNSIGHT_EVAL_PEER === "1" && cues.length === 96) {
+        lookup = () => supplement(turnId, null, question);
       }
       if (valid && clean && question === "请查暗号" && !/车票|抽屉/.test(input)) {
         lookup = () => supplement(turnId);

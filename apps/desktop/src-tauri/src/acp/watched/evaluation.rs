@@ -1,0 +1,287 @@
+//! A deterministic retrieval comparison, not a simulated model score.
+mod agent;
+mod fixture;
+
+use super::*;
+use crate::commands::story::watched::StoryRecall;
+use dawnsight_mcp::replay::{SeriesOffer, WatchMode};
+use fixture::{line, visible, Case, Fixture, Point, ANCHOR, CASES};
+use std::collections::BTreeSet;
+
+type Points = BTreeSet<Point>;
+
+struct Sample {
+    offer: SeriesOffer,
+    prompt: String,
+    catalog: WatchedCatalog,
+    initial: Points,
+    refs: HashMap<Point, String>,
+    prepare_us: u128,
+}
+
+impl Sample {
+    fn prepare(f: &Fixture, case: &Case) -> Self {
+        let started = Instant::now();
+        let (mut offer, recall) = f.prepare(case);
+        let prompt = offer.prompt();
+        let catalog = offer.catalog().unwrap();
+        let prepare_us = started.elapsed().as_micros();
+        assert_eq!(recall.is_some(), case.id == "witness");
+        if let Some(r) = recall {
+            r.verify(&f.db).unwrap();
+        }
+
+        // Audit *all* potentially accessible rows, including pages that no
+        // query visits. The reference map stays local to the scorer.
+        let data = serde_json::to_value(&catalog).unwrap();
+        let expected = (1..=2)
+            .flat_map(|ep| (0..fixture::LENGTH).map(move |s| (ep, s)))
+            .filter(|&p| visible(case.mode(), p))
+            .collect::<Vec<_>>();
+        let rows = data["lines"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        let mut refs = HashMap::new();
+        let mut points = HashMap::new();
+        for (row, p) in rows.iter().zip(expected) {
+            let c = &row["cue"];
+            let key = c["ref"].as_str().unwrap();
+            check_line(c, p);
+            assert!(points.insert(key, p).is_none());
+            refs.insert(p, key.to_owned());
+        }
+        assert!(!prompt.contains("档案可见") && !prompt.contains("经用户修正"));
+        let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        assert_eq!(input["question"], case.question);
+        let mut initial = Points::new();
+        for cue in input["cues"].as_array().unwrap() {
+            let p = points[cue["ref"].as_str().unwrap()];
+            check_line(cue, p);
+            assert!(initial.insert(p));
+        }
+        assert_eq!(initial.len(), 96);
+        Self {
+            offer,
+            prompt,
+            catalog,
+            initial,
+            refs,
+            prepare_us,
+        }
+    }
+
+    // Probes are predeclared, independent of ranking and expected positions.
+    // Keep every match (even the wrong character) and its requested context.
+    fn supplement(&self, case: &Case) -> (Points, usize, u128) {
+        let started = Instant::now();
+        let mut calls = 0;
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = self
+                .catalog
+                .lookup(
+                    TOOL_SEARCH_WATCHED,
+                    json!({"query":case.probe,"offset":offset,"limit":1}),
+                )
+                .unwrap();
+            calls += 1;
+            for hit in page["cues"].as_array().unwrap() {
+                rows.push(hit.clone());
+                if case.radius > 0 {
+                    let around = self
+                        .catalog
+                        .lookup(
+                            TOOL_WATCHED_CONTEXT,
+                            json!({"ref":hit["ref"],"radius":case.radius}),
+                        )
+                        .unwrap();
+                    calls += 1;
+                    rows.extend_from_slice(around["cues"].as_array().unwrap());
+                }
+            }
+            let Some(next) = page["nextOffset"].as_u64() else {
+                break;
+            };
+            assert!(next > offset && next <= self.refs.len() as u64);
+            offset = next;
+        }
+        let lookup_us = started.elapsed().as_micros();
+        let points: HashMap<_, _> = self.refs.iter().map(|(p, k)| (k.as_str(), *p)).collect();
+        let mut result = self.initial.clone();
+        for cue in rows {
+            let p = points[cue["ref"].as_str().unwrap()];
+            check_line(&cue, p);
+            result.insert(p);
+        }
+        (result, calls, lookup_us)
+    }
+}
+
+fn check_line(cue: &Value, (ep, s): Point) {
+    assert_eq!(cue.as_object().unwrap().len(), 5);
+    assert!(cue["ref"].as_str().is_some_and(|r| !r.is_empty()));
+    assert_eq!(cue["season"], 1);
+    assert_eq!(cue["episode"], ep);
+    assert_eq!(cue["quote"], line((ep, s)));
+    assert_eq!(cue["afterAnchor"], ep == 2 && s >= ANCHOR);
+}
+
+// Only host-verified source ranges count. Same words in another episode
+// or another time slot are a different citation.
+fn bind(
+    offer: SeriesOffer,
+    response: &str,
+    mode: WatchMode,
+) -> Result<(Points, Value), dawnsight_mcp::replay::Reason> {
+    let Some((preview, plan)) = offer.select(response)? else {
+        return Ok((Points::new(), Value::Null));
+    };
+    let preview = serde_json::to_value(preview).unwrap();
+    let ranges = plan.recheck(None)?;
+    let mut selected = Points::new();
+    for (i, &((season, ep), start, end)) in ranges.iter().enumerate() {
+        assert_eq!(season, 1);
+        let at = (ep, start / 1000);
+        assert!(visible(mode, at));
+        assert_eq!((start, end), (at.1 * 1000, at.1 * 1000 + 800));
+        assert_eq!(preview["segments"][i]["quote"], line(at));
+        assert_eq!(preview["segments"][i]["episode"], json!([1, ep]));
+        assert!(selected.insert(at));
+    }
+    Ok((selected, preview))
+}
+
+#[derive(Default, serde::Serialize)]
+struct Score {
+    targets: usize,
+    hits: usize,
+    complete: usize,
+    positive_cases: usize,
+    candidates: usize,
+    non_targets: usize,
+    distractors: usize,
+    negative_cases: usize,
+    negatives_with_distractors: usize,
+}
+
+impl Score {
+    fn add(&mut self, case: &Case, points: &Points) -> usize {
+        let hits = case.required.iter().filter(|p| points.contains(p)).count();
+        let wrong = case
+            .distractors
+            .iter()
+            .filter(|p| points.contains(p))
+            .count();
+        self.targets += case.required.len();
+        self.hits += hits;
+        self.candidates += points.len();
+        self.non_targets += points.len() - hits;
+        self.distractors += wrong;
+        if case.required.is_empty() {
+            self.negative_cases += 1;
+            self.negatives_with_distractors += usize::from(wrong > 0);
+        } else {
+            self.positive_cases += 1;
+            self.complete += usize::from(hits == case.required.len());
+        }
+        hits
+    }
+}
+
+#[test]
+fn watched_evaluation_offline() {
+    let mut first = Score::default();
+    let mut supplemented = Score::default();
+    let mut f = Fixture::new();
+    let mut previous = None;
+    let mut audited = 0;
+    let mut verified = 0;
+    let mut blocked = 0;
+    for case in CASES {
+        if case.id == "corrected" {
+            f.correct();
+        }
+        let sample = Sample::prepare(&f, case);
+        audited += sample.refs.len();
+        let (expanded, calls, lookup_us) = sample.supplement(case);
+        let before = first.add(case, &sample.initial);
+        let after = supplemented.add(case, &expanded);
+        let targets = case.required.len();
+        println!(
+            "watched-eval {}",
+            json!({"case":case.id,"targets":targets,"initial":before,
+            "expanded":after,"new":expanded.len()-sample.initial.len(),"calls":calls,
+            "prepare_us":sample.prepare_us,"lookup_us":lookup_us})
+        );
+        assert_eq!(after, targets, "{}", case.id);
+        assert!(case
+            .distractors
+            .iter()
+            .all(|p| !case.required.contains(p) && visible(case.mode(), *p)));
+        if targets == 0 {
+            // A visible blue cabinet is a wrong answer for the red one.
+            assert!(expanded
+                .difference(&sample.initial)
+                .all(|p| case.distractors.contains(p)));
+        }
+        if case.id == "witness" {
+            assert_eq!(before, 1);
+        }
+        if case.id == "corrected" {
+            assert_eq!(before, 0);
+        }
+        if let Some(stale) = previous {
+            assert!(sample
+                .catalog
+                .lookup(TOOL_WATCHED_CONTEXT, json!({"ref":stale}))
+                .is_err());
+            let (other, _) = f.prepare(case);
+            assert!(matches!(
+                other.select(&json!({"refs":[stale]}).to_string()),
+                Err(dawnsight_mcp::replay::Reason::Unauthorized)
+            ));
+            blocked += 1;
+        }
+        previous = Some(sample.refs[&(1, 8)].clone());
+        // An oracle selection exercises binding only, never answer quality.
+        let refs: Vec<_> = case.required.iter().map(|p| &sample.refs[p]).collect();
+        let response = json!({"refs":refs}).to_string();
+        let (selected, _) = bind(sample.offer, &response, case.mode()).unwrap();
+        assert_eq!(selected, case.required.iter().copied().collect());
+        verified += selected.len();
+    }
+    println!(
+        "watched-summary {}",
+        json!({"initial":first,"expanded":supplemented,"verified_ranges":verified,
+            "audited_catalog_rows":audited,"excluded":CASES.len()*2*fixture::LENGTH as usize-audited,
+            "blocked_stale_turns":blocked})
+    );
+    assert_eq!(blocked, CASES.len() - 1);
+    assert_eq!(verified, supplemented.targets);
+    assert!(first.hits >= 10 && first.complete >= 6);
+    assert_eq!(supplemented.complete, supplemented.positive_cases);
+    assert_eq!(supplemented.negative_cases, 3);
+    assert!(supplemented.hits > first.hits);
+}
+
+#[test]
+fn corrected_witness_invalidates_old_answer_even_with_live_subtitles() {
+    let mut f = Fixture::new();
+    let case = CASES.iter().find(|c| c.id == "witness").unwrap();
+    let (_, recall) = f.prepare(case);
+    let proof = recall.unwrap();
+    proof.verify(&f.db).unwrap();
+    f.correct();
+    assert!(proof.verify(&f.db).is_err());
+    assert!(f.prepare(case).1.is_none());
+}
+
+pub(super) fn desktop_binary() -> std::io::Result<std::path::PathBuf> {
+    let path = std::env::var_os("DAWNSIGHT_MCP_COMMAND")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file())
+        .ok_or_else(|| {
+            std::io::Error::other("set DAWNSIGHT_MCP_COMMAND to the built desktop binary")
+        })?;
+    path.canonicalize()
+}

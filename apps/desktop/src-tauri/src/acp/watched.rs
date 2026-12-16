@@ -32,7 +32,11 @@ fn private_server(catalog: WatchedCatalog) -> std::io::Result<(tempfile::TempDir
     }
     let dir = builder.tempdir()?;
     let path = catalog.write(dir.path())?;
+    #[cfg(not(test))]
     let executable = std::env::current_exe()?;
+    // A libtest binary cannot dispatch --dawnsight-mcp.
+    #[cfg(test)]
+    let executable = evaluation::desktop_binary()?;
     let server = json!({"name":SERVER,
         "command":executable.to_str().ok_or_else(||std::io::Error::other("invalid executable path"))?,
         "args":[MCP_SUBCOMMAND],
@@ -92,6 +96,8 @@ struct Turn {
     id: String,
     cancelled: AtomicBool,
     engine: SidecarEngine,
+    #[cfg(test)]
+    reads: Mutex<Vec<String>>,
 }
 
 pub(crate) struct Lease(Arc<Turns>, Arc<Turn>);
@@ -109,6 +115,8 @@ impl Turns {
             id,
             cancelled: AtomicBool::new(false),
             engine: SidecarEngine::new(),
+            #[cfg(test)]
+            reads: Mutex::default(),
         });
         *current = Some(turn.clone());
         Ok(Lease(self.clone(), turn))
@@ -365,6 +373,14 @@ impl Lease {
                 Some("tool_call" | "tool_call_update")
             ) {
                 calls.observe(update)?;
+                #[cfg(test)]
+                if update["sessionUpdate"] == "tool_call" {
+                    self.1
+                        .reads
+                        .lock()
+                        .unwrap()
+                        .push(update["rawInput"]["tool"].as_str().unwrap().to_owned());
+                }
                 continue;
             }
             for event in project_session_update(params) {
@@ -382,6 +398,9 @@ impl Lease {
         Ok(text)
     }
 }
+
+#[cfg(test)]
+mod evaluation;
 
 #[cfg(test)]
 mod tests {
