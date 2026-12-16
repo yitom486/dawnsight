@@ -40,11 +40,29 @@ pub(crate) struct Line {
 }
 
 fn load_track(file: &FileRevision, choice: &str) -> Result<Vec<Cue>, LibraryError> {
-    if !choice.starts_with("embedded:") && !choice.starts_with("sidecar:") {
+    // The picker uses the opened path, while discovery below uses the canonical
+    // video path (including the Windows verbatim prefix). Keep the exact filename.
+    let normalized;
+    let choice = if let Some(raw) = choice.strip_prefix("sidecar:") {
+        let path = Path::new(raw);
+        let parent = path
+            .parent()
+            .ok_or_else(changed)?
+            .canonicalize()
+            .map_err(|_| changed())?;
+        if file.canonical.parent() != Some(parent.as_path()) {
+            return Err(changed());
+        }
+        let sidecar = parent.join(path.file_name().ok_or_else(changed)?);
+        normalized = format!("sidecar:{}", sidecar.display());
+        normalized.as_str()
+    } else if choice.starts_with("embedded:") {
+        choice
+    } else {
         return Err(LibraryError::invalid_input(
             "请选择本集内嵌或同名外挂文本字幕",
         ));
-    }
+    };
     // load_choice only accepts a track discovered beside/in this file.
     let track = SubtitleService::load_choice(&file.canonical, choice)
         .map_err(|_| LibraryError::invalid_input("无法核对本集台词，请检查字幕"))?;
@@ -341,6 +359,18 @@ mod tests {
         let lines="1\n00:00:01,000 --> 00:00:02,000\n我知道了\n\n2\n00:00:03,000 --> 00:00:04,000\n跳过的台词\n";
         std::fs::write(&sub, lines).unwrap();
         let file = FileRevision::read(&movie).unwrap();
+        let alias = dir.path().join(".").join("film.srt");
+        assert_eq!(
+            load_track(&file, &format!("sidecar:{}", alias.display()))
+                .unwrap()
+                .len(),
+            2
+        );
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let foreign = other.join("film.srt");
+        std::fs::write(&foreign, lines).unwrap();
+        assert!(load_track(&file, &format!("sidecar:{}", foreign.display())).is_err());
         let key = media_key(&file);
         let mut db = Database::open_in_memory().unwrap();
         db.record_playback([(&*key, false, 0, 2000), (&*key, true, 2000, 4000)])

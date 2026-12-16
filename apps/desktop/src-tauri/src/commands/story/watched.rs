@@ -55,7 +55,8 @@ fn bindings(
     let Ok(root) = root.canonicalize() else {
         return Ok(result);
     };
-    if Path::new(&index.root).canonicalize().ok().as_ref() != Some(&root)
+    let indexed_root = Path::new(&index.root);
+    if indexed_root.canonicalize().ok().as_ref() != Some(&root)
         || !file.canonical.starts_with(&root)
     {
         return Ok(result);
@@ -111,8 +112,10 @@ fn bindings(
         {
             continue;
         }
+        // Identity lookup compares index keys lexically. Use the verified index
+        // spelling here, keeping canonical paths for containment and revisions.
         let identity = db
-            .episode_identity_for_media(index, &path)
+            .episode_identity_for_media(index, &indexed_root.join(rel))
             .map_err(|err| map_db_error("watch episode identity", err))?;
         if !identity.is_some_and(|(id, key)| id == series && key == format!("s{s:02}e{e:02}")) {
             continue;

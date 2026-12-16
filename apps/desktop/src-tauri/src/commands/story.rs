@@ -956,6 +956,10 @@ mod tests {
         assert_eq!(coverage.episodes_in_scope, 2);
         let mut ambiguous = resolved;
         let idx = &mut ambiguous.index.as_mut().unwrap().1;
+        idx.root = dir.join(".").to_string_lossy().into_owned();
+        assert_eq!(read(&ambiguous).episodes_in_scope, 2);
+        assert_eq!(witnesses(&ambiguous), 1);
+        let idx = &mut ambiguous.index.as_mut().unwrap().1;
         idx.files.push(idx.files[0].clone());
         assert_eq!(read(&ambiguous).episodes_in_scope, 1);
         assert_eq!(witnesses(&ambiguous), 0);
