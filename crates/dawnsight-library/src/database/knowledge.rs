@@ -22,7 +22,7 @@ pub struct NewCharacterKnowledge<'a> {
     pub quote: &'a str,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct CharacterKnowledge {
     pub id: i64,
     pub claim_id: i64,

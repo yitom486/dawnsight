@@ -441,6 +441,19 @@ pub async fn player_start_replay(
                 )
             };
             let db = crate::state::watch::open_library_database().map_err(|_| denied())?;
+            let answer = state
+                .replays
+                .watched
+                .lock()
+                .map_err(|_| denied())?
+                .clone()
+                .filter(|a| a.id == id)
+                .ok_or_else(denied)?;
+            if let Some(story) = &answer.story {
+                story
+                    .verify_single(state, &db, media.playback_target(), file)
+                    .map_err(|_| denied())?;
+            }
             let coverage = db
                 .watched(&crate::state::watch::media_key(file))
                 .map_err(|_| denied())?;

@@ -556,6 +556,7 @@ fn watched_offer(f: &Fixture, mode: WatchMode) -> WatchedOffer {
         mode,
         db.watched("a").unwrap(),
         &WatchedQuery::ask("问题"),
+        &Default::default(),
     )
     .unwrap()
 }

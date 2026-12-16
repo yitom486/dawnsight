@@ -9,6 +9,10 @@ pub use query::WatchedQuery;
 use serde_json::json;
 pub use series::{SeriesOffer, SeriesPlan};
 
+/// Per-selected-track priorities. The caller verifies the archive and track.
+/// The replay boundary independently checks each complete live cue.
+pub type DialogueHints<'a> = HashMap<(u64, u64, &'a str), i64>;
+
 const MAX_SELECTION: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -22,6 +26,7 @@ pub struct WatchedOffer {
     turn: ReplayTurn,
     query: WatchedQuery,
     has_visible: bool,
+    hint_ids: Vec<i64>,
     // Priority order for cross-episode quotas. Serialize chronologically.
     refs: Vec<String>,
 }
@@ -40,6 +45,7 @@ impl WatchedOffer {
         mode: WatchMode,
         coverage: WatchCoverage,
         query: &WatchedQuery,
+        hints: &DialogueHints<'_>,
     ) -> Result<Self, Reason> {
         let mut turn = ReplayTurn::freeze(snapshot, active, ToolPolicy::new(McpToolProfile::Chat))?;
         if &turn.revision != file {
@@ -57,8 +63,8 @@ impl WatchedOffer {
         // unseen dialogue cannot displace visible cues or affect their IDs.
         let (_, coverage) = turn.watched.as_ref().ok_or(Reason::Unauthorized)?;
         let has_visible = !cues.is_empty();
-        let refs = query
-            .candidates(cues, turn.anchor_ms, coverage)
+        let (candidates, hint_ids) = query.candidates(cues, turn.anchor_ms, coverage, hints);
+        let refs = candidates
             .into_iter()
             .map(|c| {
                 turn.register(
@@ -76,7 +82,12 @@ impl WatchedOffer {
             refs,
             query: query.clone(),
             has_visible,
+            hint_ids,
         })
+    }
+
+    pub fn hint_ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.hint_ids.iter().copied()
     }
 
     pub fn has_visible_dialogue(&self) -> bool {

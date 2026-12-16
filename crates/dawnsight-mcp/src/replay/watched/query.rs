@@ -43,9 +43,10 @@ impl WatchedQuery {
         mut cues: Vec<Cue>,
         anchor: u64,
         coverage: &WatchCoverage,
-    ) -> Vec<Cue> {
+        hints: &DialogueHints<'_>,
+    ) -> (Vec<Cue>, Vec<i64>) {
         if !self.is_local() {
-            return rank::ranked(cues, &self.question, anchor, coverage);
+            return rank::ranked(cues, &self.question, anchor, coverage, hints);
         }
         // No tokenization, inferred synonyms, context padding or query language.
         // Preserve the original dialogue for the subsequent proof check.
@@ -57,6 +58,6 @@ impl WatchedQuery {
         });
         cues.sort_by_key(|c| c.end_ms.abs_diff(anchor));
         cues.truncate(MAX_SELECTION);
-        cues
+        (cues, vec![])
     }
 }

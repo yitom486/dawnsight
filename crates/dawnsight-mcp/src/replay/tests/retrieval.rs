@@ -27,6 +27,7 @@ fn offer(f: &Fixture, question: &str, mode: WatchMode, spans: &[(u64, u64)]) -> 
         mode,
         db.watched("local").unwrap(),
         &WatchedQuery::ask(question),
+        &Default::default(),
     )
     .unwrap()
 }
@@ -222,6 +223,7 @@ fn local(f: &Fixture, text: &str, mode: WatchMode, spans: &[(u64, u64)]) -> Watc
         mode,
         db.watched("local").unwrap(),
         &WatchedQuery::local(text).unwrap(),
+        &Default::default(),
     )
     .unwrap()
 }
@@ -301,4 +303,43 @@ fn local_series_distributes_six_results_and_allows_episodes_without_a_match() {
     assert_eq!(both.segments.len(), 6);
     assert_eq!(both.segments[2].episode, Some((1, 1)));
     assert_eq!(both.segments[3].episode, Some((1, 2)));
+}
+
+#[test]
+fn archive_priority_requires_exact_authorized_live_dialogue_and_never_expands_local_search() {
+    let mut f = episode("witness", 1, 200, |i| format!("背景台词{i}"));
+    f.snapshot.anchor.as_mut().unwrap().position_ms = 190_000;
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([("local", false, 0, 2800), ("local", false, 4000, 200_000)])
+        .unwrap();
+    let hints = HashMap::from([
+        ((0, 800, "背景台词0"), 901),
+        ((1000, 1800, "改过的台词"), 902),
+        ((2000, 2799, "背景台词2"), 903),
+        ((3000, 3800, "背景台词3"), 904),
+        ((195000, 195800, "背景台词195"), 905),
+    ]);
+    let prepare = |query: WatchedQuery, mode| {
+        WatchedOffer::prepare(
+            &f.snapshot,
+            &f.active,
+            &f.turn().revision,
+            mode,
+            db.watched("local").unwrap(),
+            &query,
+            &hints,
+        )
+        .unwrap()
+    };
+    let strict = prepare(WatchedQuery::ask("小林"), WatchMode::Strict);
+    assert_eq!(strict.hint_ids().collect::<Vec<_>>(), [901]);
+    let input = cues(&strict.prompt());
+    assert_eq!(input.len(), 96);
+    assert_eq!(input[0]["quote"], "背景台词0");
+    assert!(!strict.prompt().contains("改过的台词"));
+    let again = prepare(WatchedQuery::ask("小林"), WatchMode::Rewatch);
+    assert_eq!(again.hint_ids().collect::<Vec<_>>(), [905, 901]);
+    let local = prepare(WatchedQuery::local("小林").unwrap(), WatchMode::Rewatch);
+    assert_eq!(local.hint_ids().count(), 0);
+    assert!(local.local_results(&f.active).unwrap().is_none());
 }

@@ -29,6 +29,7 @@ pub(crate) struct WatchedAnswer {
     pub id: String,
     pub epoch: u64,
     pub plan: WatchedPlan,
+    pub story: Option<crate::commands::story::watched::StoryRecall>,
 }
 
 #[derive(Default)]

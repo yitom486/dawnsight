@@ -219,9 +219,15 @@
         await delay(100);
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
       };
-      await ask("严格提问");
+      await ask("小林得知此事了吗");
       await wait("strict quote", () => byText("门铃响了"));
       check(!byText("有人开门") && !byText("签收单"), "strict evidence leaked");
+      await report("correct story");
+      byText("门铃响了").click();
+      await wait("reject corrected single fact", () => document.body.innerText.includes("无法核实已看范围"));
+      check(!(await state()).replay, "stale single witness played");
+      await report("restore story");
+      await report("check single-episode witness revocation");
       await ask("中断测试");
       const marked = async name => (await fetch("/" + name, {
         headers: { "X-Replay-Test": window.fixture.token },
@@ -383,6 +389,21 @@
       await wait("removed watched answer", () => !byText("看原片 · 3 段"));
       await report("check cross-episode watched dialogue, interleaved queue, anchors, progress and stale subtitle");
       await mustReject("strict", [selected]);
+      await report("story earlier");
+      await addEarlier();
+      await ask("小林得知此事了吗");
+      const witness = await wait("SQLite witness beyond nearest 96", () => byText("门铃响了"));
+      check(witness.textContent.includes("第1季 第1集"), "missing witness episode");
+      await report("correct story");
+      witness.click();
+      await wait("reject corrected fact", () => document.body.innerText.includes("跨集引用或已看范围已失效"));
+      check(!(await state()).replay, "corrected fact authorized a stale plan");
+      await ask("小林得知此事了吗？");
+      await wait("corrected witness excluded", () => document.body.innerText.includes("已查的台词中没有找到相关原句"));
+      await report("restore story");
+      button("移除第1季 第1集").click();
+      await wait("cleared story answer", () => !document.body.innerText.includes("已查的台词中没有找到相关原句"));
+      await report("check SQLite witness beyond nearest 96, private archive and correction revocation");
       await report("long earlier");
       await addEarlier();
       await ask("小林把车票放在哪里");

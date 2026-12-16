@@ -123,12 +123,27 @@ fn expanded_hits(cues: &[Cue], question: &str, near: &[usize]) -> Vec<usize> {
         .collect()
 }
 
+// Keep the strongest direct hit and interleave supplemental results.
+// A hit that already ranks higher never needs an additional proof.
+fn promote(hits: &mut Vec<usize>, i: usize, n: usize) -> bool {
+    let slot = (1 + n * 5).min(hits.len());
+    if let Some(old) = hits.iter().position(|&j| j == i) {
+        if old <= slot {
+            return false;
+        }
+        hits.remove(old);
+    }
+    hits.insert(slot, i);
+    true
+}
+
 pub(super) fn ranked(
     mut cues: Vec<Cue>,
     question: &str,
     anchor: u64,
     coverage: &WatchCoverage,
-) -> Vec<Cue> {
+    hints: &DialogueHints<'_>,
+) -> (Vec<Cue>, Vec<i64>) {
     cues.sort_by_key(|c| c.start_ms);
     let mut near = (0..cues.len()).collect::<Vec<_>>();
     near.sort_by_key(|&i| cues[i].end_ms.abs_diff(anchor));
@@ -137,14 +152,25 @@ pub(super) fn ranked(
     // Keep the top literal hit first. At most one related expression per
     // four direct hits, with room for an expansion even on a busy track.
     for (n, i) in expanded.into_iter().enumerate() {
-        let slot = (1 + n * 5).min(hits.len());
-        if let Some(old) = hits.iter().position(|&j| j == i) {
-            if old <= slot {
+        promote(&mut hits, i, n);
+    }
+    // A mark can prioritize an existing line, never supply a new quote.
+    // Keep the strongest literal hit first, then interleave up to four
+    // witnesses, nearest first. Only these dependencies need revalidation.
+    let mut hint_ids = Vec::new();
+    if !hints.is_empty() {
+        for &i in &near {
+            let cue = &cues[i];
+            let Some(&id) = hints.get(&(cue.start_ms, cue.end_ms, cue.text.as_str())) else {
                 continue;
+            };
+            if promote(&mut hits, i, hint_ids.len()) {
+                hint_ids.push(id);
+                if hint_ids.len() == 4 {
+                    break;
+                }
             }
-            hits.remove(old);
         }
-        hits.insert(slot, i);
     }
     let mut context = Vec::new();
     for &i in &hits {
@@ -180,7 +206,7 @@ pub(super) fn ranked(
             if let Some(i) = streams[stream].find(|&i| !picked[i]) {
                 let size = cues[i].text.chars().count();
                 if size > remaining {
-                    return out;
+                    return (out, hint_ids);
                 }
                 remaining -= size;
                 picked[i] = true;
@@ -191,5 +217,5 @@ pub(super) fn ranked(
             break;
         }
     }
-    out
+    (out, hint_ids)
 }

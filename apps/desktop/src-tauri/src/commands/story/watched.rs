@@ -1,4 +1,7 @@
 //! Local archive visibility. Never infer coverage from series order or progress.
+mod recall;
+pub(crate) use recall::StoryRecall;
+
 use super::{map_db_error, ResolvedMediaSeries, StoryArchiveDto};
 use crate::{
     library::LibraryError,
@@ -132,6 +135,17 @@ struct Visibility {
 }
 
 impl Visibility {
+    fn archive(&self, db: &Database, series: &str) -> Result<StoryArchiveSnapshot, LibraryError> {
+        // Load ALL evidence before filtering. A hidden second source must
+        // disqualify the whole claim, even if the first source is visible.
+        let mut snapshot = db
+            .repository()
+            .load_story_archive(series, StorySpoilerScope::FullSeries)
+            .map_err(|e| map_db_error("load watched archive", e))?;
+        self.filter(&mut snapshot);
+        Ok(snapshot)
+    }
+
     fn point(&self, s: u32, e: u32, at: u64) -> bool {
         self.scope.allows_moment(s, e, at)
             && self.episodes.get(&(s, e)).is_some_and(|v| v.contains(at))
@@ -244,14 +258,8 @@ pub(super) fn archive(
         .map(|c| c.intervals())
         .unwrap_or_default();
     let watched_ms = current_ranges.iter().map(|&(a, b)| b - a).sum();
-    // Read ALL evidence for each claim internally; pre-filtering it would
-    // incorrectly approve a claim with one watched and one hidden source.
-    let mut snapshot = db
-        .repository()
-        .load_story_archive(&resolved.series_stable_id, StorySpoilerScope::FullSeries)
-        .map_err(|e| map_db_error("load watched archive", e))?;
     let count = episodes.len();
-    Visibility { scope, episodes }.filter(&mut snapshot);
+    let snapshot = Visibility { scope, episodes }.archive(db, &resolved.series_stable_id)?;
     let mut dto = super::build_archive_dto(resolved, anchor, scope, mode, snapshot);
     super::knowledge::attach(
         db,

@@ -83,6 +83,10 @@ impl SeriesOffer {
         Ok(Self { current, parts })
     }
 
+    pub fn hint_ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.parts.iter().flat_map(|(_, part)| part.hint_ids())
+    }
+
     pub fn prompt(&self) -> String {
         let question = &self.parts[0].1.query.question;
         let mut cues = Vec::new();

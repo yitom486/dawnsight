@@ -187,7 +187,7 @@ pub(super) fn prepare(
     epoch: u64,
     lease: &crate::acp::watched::Lease,
     query: &WatchedQuery,
-) -> Result<(SeriesScope, SeriesOffer), AcpError> {
+) -> Result<(SeriesScope, SeriesOffer, Option<StoryRecall>), AcpError> {
     let catalog = Catalog::open(app, &q.media_path, q.mode)?;
     if catalog.epoch != epoch {
         return Err(stale());
@@ -201,7 +201,8 @@ pub(super) fn prepare(
         series: catalog.series.id.clone(),
         sources: Default::default(),
     };
-    let mut offers = Vec::new();
+    let mut selected = Vec::new();
+    let mut tracks = std::collections::HashMap::new();
     for (ep, token) in std::iter::once((current, None)).chain(
         q.sources
             .iter()
@@ -237,33 +238,73 @@ pub(super) fn prepare(
         };
         a.season = Some(ep.0);
         a.episode = Some(ep.1);
+        tracks.insert(
+            ep,
+            (
+                media_key(file),
+                a.subtitle_choice_id.clone().ok_or_else(invalid)?,
+            ),
+        );
+        scope.sources.insert(ep, (file.clone(), subtitle));
+        selected.push((ep, snapshot));
+    }
+    // Resolve all opaque tokens before considering any archive dependencies.
+    let recall = if query.is_local() {
+        None
+    } else {
+        StoryRecall::load(
+            &catalog.db,
+            &scope.series,
+            current,
+            tracks,
+            (q.mode, anchor),
+            &q.text,
+        )
+        .map_err(|_| invalid())?
+    };
+    let mut offers = Vec::new();
+    for (ep, snapshot) in selected {
+        lease.check()?;
+        let (file, _) = scope.sources.get(&ep).ok_or_else(invalid)?;
         let media = MediaSource::Local {
-            path: a.media_path.clone(),
+            path: snapshot
+                .anchor
+                .as_ref()
+                .ok_or_else(invalid)?
+                .media_path
+                .clone(),
         };
         let coverage = catalog
             .db
             .watched(&media_key(file))
             .map_err(|_| invalid())?;
-        let offer = WatchedOffer::prepare(&snapshot, &media, file, q.mode, coverage, query)
-            .map_err(|_| invalid())?;
+        let offer = WatchedOffer::prepare(
+            &snapshot,
+            &media,
+            file,
+            q.mode,
+            coverage,
+            query,
+            &StoryRecall::hints(recall.as_ref(), Some(ep)),
+        )
+        .map_err(|_| invalid())?;
         if ep != current && !offer.has_visible_dialogue() {
             return Err(AcpError::bad_request(
                 "所选剧集中没有完整看过的台词，请调整范围",
             ));
         }
         offers.push((ep, offer));
-        scope.sources.insert(ep, (file.clone(), subtitle));
     }
-    Ok((
-        scope,
-        SeriesOffer::new(current, offers).map_err(|_| invalid())?,
-    ))
+    let offer = SeriesOffer::new(current, offers).map_err(|_| invalid())?;
+    let story = recall.and_then(|r| r.used(offer.hint_ids()));
+    Ok((scope, offer, story))
 }
 
 pub(super) fn verify(
     state: &AppState,
     scope: &SeriesScope,
     path: &str,
+    story: Option<&StoryRecall>,
 ) -> Result<Database, AcpError> {
     let db = open_library_database().map_err(|_| invalid())?;
     let (file, _) = scope.sources.get(&scope.current).ok_or_else(invalid)?;
@@ -280,6 +321,9 @@ pub(super) fn verify(
                 return Err(invalid());
             }
         }
+    }
+    if let Some(recall) = story {
+        recall.verify(&db).map_err(|_| invalid())?;
     }
     Ok(db)
 }
@@ -305,7 +349,8 @@ pub(crate) fn start(state: &AppState, id: &str, index: Option<usize>) -> Result<
     };
     let (ticket, media) = state.with_player(|p| p.replay_ticket(answer.epoch))?;
     let ranges = plan.recheck(index).map_err(|_| denied())?;
-    let db = verify(state, scope, media.playback_target()).map_err(|_| denied())?;
+    let db = verify(state, scope, media.playback_target(), answer.story.as_ref())
+        .map_err(|_| denied())?;
     let mut clips = Vec::new();
     for (ep, start_ms, end_ms) in ranges {
         let (file, subtitle) = scope.sources.get(&ep).ok_or_else(denied)?;

@@ -1,6 +1,7 @@
 //! Local, one-shot, watched-only chat. The ordinary chat snapshot, remote
 //! history, media descriptions, notes and attachments never enter this path.
 pub(crate) mod series;
+use crate::commands::story::watched::StoryRecall;
 use crate::state::replay::{WatchedAnswer, WatchedPlan};
 use crate::{
     acp::{AcpClientSettings, AcpError, AgentProfilesHint},
@@ -173,21 +174,50 @@ async fn run(
                 "回答未通过台词核验，请重新提问"
             })
         };
+        let story;
         let answer = if q.sources.is_empty() {
-            let coverage = open_library_database()
-                .ok()
-                .and_then(|db| db.watched(&media_key(&file)).ok())
-                .ok_or_else(|| AcpError::bad_request("无法读取观看记录，请稍后重试"))?;
-            let offer =
-                WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage, &query)
-                    .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
+            let unreadable = || AcpError::bad_request("无法读取观看记录，请稍后重试");
+            let db = open_library_database().map_err(|_| unreadable())?;
+            let coverage = db.watched(&media_key(&file)).map_err(|_| unreadable())?;
+            let recall = if query.is_local() {
+                None
+            } else {
+                StoryRecall::single(
+                    &state,
+                    &db,
+                    &q.media_path,
+                    &file,
+                    &q.subtitle_choice_id,
+                    (q.mode, position_ms),
+                    &q.text,
+                )
+                .map_err(|_| rejected())?
+            };
+            let offer = WatchedOffer::prepare(
+                &snapshot,
+                &media,
+                &file,
+                q.mode,
+                coverage,
+                &query,
+                &StoryRecall::hints(recall.as_ref(), None),
+            )
+            .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
             if !offer.has_visible_dialogue() {
                 return Err(AcpError::bad_request("当前范围内还没有完整看过的台词"));
             }
-            check()?;
+            story = recall.and_then(|r| r.used(offer.hint_ids()));
+            let verify = || {
+                if let Some(r) = &story {
+                    r.verify_single(&state, &db, &q.media_path, &file)
+                        .map_err(|_| rejected())?;
+                }
+                check()
+            };
+            verify()?;
             let selected = if let Some((profiles, settings)) = &agent {
                 let output = lease.ask(profiles, settings, offer.prompt())?;
-                check()?;
+                verify()?;
                 offer.select(&media, &output)
             } else {
                 offer.local_results(&media)
@@ -196,8 +226,10 @@ async fn run(
                 .map_err(|_| rejected())?
                 .map(|(preview, plan)| (preview, WatchedPlan::Single(Arc::new(plan))))
         } else {
-            let (scope, offer) = series::prepare(&app, &q, &snapshot, epoch, &lease, &query)?;
-            series::verify(&state, &scope, &q.media_path)?;
+            let (scope, offer, recall) =
+                series::prepare(&app, &q, &snapshot, epoch, &lease, &query)?;
+            story = recall;
+            series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             check()?;
             let selected = if let Some((profiles, settings)) = &agent {
                 let output = lease.ask(profiles, settings, offer.prompt())?;
@@ -207,7 +239,7 @@ async fn run(
                 offer.local_results()
             }
             .map_err(|_| rejected())?;
-            series::verify(&state, &scope, &q.media_path)?;
+            series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             selected.map(|(preview, plan)| (preview, WatchedPlan::Series(scope, plan)))
         };
         check()?;
@@ -221,6 +253,7 @@ async fn run(
             id: preview.id.clone(),
             epoch,
             plan,
+            story,
         }));
         Ok(Some(preview))
     })

@@ -162,6 +162,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
         if message == "change witness":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("有人开门", "字幕被更改"))
+        if message == "story earlier":
+            self.server.video.with_suffix(".srt").write_text(long_track().replace("小林藏起了车票。", "门铃响了。"))
+        if message in ("correct story", "restore story"):
+            fixture = self.server.video.parent / "data/dawnsight/dawnsight.sqlite3"
+            connection = sqlite3.connect(fixture.as_uri() + "?mode=rw", uri=True)
+            try:
+                with connection:
+                    summary = "corrected" if message == "correct story" else "fixture"
+                    connection.execute(
+                        "UPDATE story_claims SET summary=? WHERE series_stable_id='tmdb:tv:777' AND title='early'",
+                        (summary,))
+            finally:
+                connection.close()
         if message == "long earlier":
             self.server.video.with_suffix(".srt").write_text(long_track())
         if message == "change earlier":

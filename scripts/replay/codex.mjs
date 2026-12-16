@@ -54,8 +54,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         && cues.slice(0, 3).map(c => c.episode + c.quote).join("") === "1你在找什么？1小林藏起了车票。1就在抽屉里。"
         && cues.slice(3, -1).every(c => c.episode === 1 && c.quote.startsWith("背景台词"))
         && cues.at(-1).episode === 2 && cues.at(-1).quote === "我也知道了。";
-      delta = valid && (ordinary || long)
-        ? JSON.stringify({ refs: long ? [cues[1].ref] : [cues[1].ref, cues[2].ref, cues[0].ref] })
+      const clean = cues.length === 96 && !/小何|early|fixture|corrected|claimId|entityId|knownBy/.test(input)
+        && cues.every(c => Object.keys(c).sort().join() === "afterAnchor,episode,quote,ref,season")
+        && cues.at(-1).episode === 2 && cues.at(-1).quote === "我也知道了。";
+      const witness = clean && question === "小林得知此事了吗"
+        && cues[1].quote === "门铃响了。" && cues[1].episode === 1;
+      const corrected = clean && question === "小林得知此事了吗？"
+        && cues.slice(0, -1).every(c => c.episode === 1 && c.quote.startsWith("背景台词"));
+      delta = valid && (ordinary || long || witness || corrected)
+        ? JSON.stringify({ refs: corrected ? [] : ordinary ? [cues[1].ref, cues[2].ref, cues[0].ref] : [cues[1].ref] })
         : "非法上下文";
     }
     if (input.includes("Dawnsight watched-dialogue.v1")) {
