@@ -1,5 +1,6 @@
 // Codex App Server test peer behind the real ACP engine. Only synthetic cues.
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 const threadId = "f53b888e-5359-4273-94b5-a79dd290629a";
@@ -7,6 +8,55 @@ const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", 
 let sequence = 0;
 let isolated = false;
 let waiting;
+let evidence;
+
+// Only agent decisions are synthetic. Run the desktop's actual MCP process.
+async function supplement(turnId, initial) {
+  const child = spawn(evidence.command, evidence.args, {
+    env: { ...process.env, ...evidence.env }, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let serial = 0;
+  async function rpc(method, params) {
+    const id = ++serial;
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    const reply = JSON.parse((await lines.next()).value);
+    if (reply.id !== id || reply.error) throw Error("MCP protocol failure");
+    return reply.result;
+  }
+  async function call(tool, args) {
+    const item = { id: "read-" + serial, type: "mcpToolCall", server: "dawnsight-watched", tool, arguments: args };
+    send({ method: "item/started", params: { threadId, turnId, item } });
+    const result = await rpc("tools/call", { name: tool, arguments: args });
+    send({ method: "item/completed", params: { threadId, turnId, item: { ...item, status: "completed", result } } });
+    const text = result.content[0].text;
+    if (result.isError || /跳过的秘密|startMs|sidecar:|\.mp4|\.srt|PrivateIntro|PrivateEnding/.test(text)) throw Error("Unsafe MCP result");
+    return JSON.parse(text).cues;
+  }
+  try {
+    await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "offline", version: "1" } });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    const search = "dawnsight_search_watched", context = "dawnsight_watched_context";
+    const { tools } = await rpc("tools/list", {});
+    if (tools.map(t => t.name).join() !== [search, context].join()) throw Error("Unexpected tools");
+    if (initial) {
+      const same = await call(context, { ref: initial.ref, radius: 6 });
+      const all = await call(search, {});
+      if (JSON.stringify(same) !== JSON.stringify([initial]) || JSON.stringify(all) !== JSON.stringify(same)) {
+        throw Error("Unexpected chapter lookup");
+      }
+      return JSON.stringify({ refs: [same[0].ref] });
+    }
+    if ((await call(search, { query: "暗号" })).length) throw Error("Unexpected literal hit");
+    const found = await call(search, { query: "小林", episode: 1 });
+    if (found.length !== 1 || found[0].quote !== "小林藏起了车票。") throw Error("Search escaped scope");
+    const nearby = await call(context, { ref: found[0].ref });
+    if (nearby.map(c => c.quote).join("") !== "你在找什么？小林藏起了车票。就在抽屉里。") throw Error("Wrong context");
+    return JSON.stringify({ refs: [nearby[2].ref] });
+  } finally {
+    child.stdin.end();
+  }
+}
 const marker = name => writeFileSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + name, "ok");
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
@@ -20,10 +70,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "account/read") result = { requiresOpenaiAuth: false };
   if (method === "thread/start" || method === "thread/resume") result = { thread: { id: threadId } };
   if (method === "thread/start") {
-    isolated = params.cwd?.includes("dawnsight-question-") && !params.config?.mcp_servers
+    evidence = params.config?.mcp_servers?.["dawnsight-watched"];
+    isolated = params.cwd?.includes("dawnsight-question-") && evidence
+      && Object.keys(params.config.mcp_servers).length === 1
+      && evidence.args.join() === "--dawnsight-mcp" && evidence.env.DAWNSIGHT_MCP_TOOL_PROFILE === "watched"
+      && Object.keys(evidence.env).length === 2 && !evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE.startsWith(params.cwd)
+      && existsSync(evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE)
       && params.ephemeral === true && params.sandbox === "read-only";
   }
   if (method === "turn/interrupt" && waiting && params.turnId === waiting) {
+    if (existsSync(evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE)) throw Error("Evidence still available on cancel");
     marker("interrupted");
     send({ id, result });
     send({ method: "turn/completed", params: { threadId, turn: { id: waiting, status: "interrupted" } } });
@@ -36,6 +92,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const frames = [[8000, "签收单在这里。"], [3000, "我没到场。"]].map(([startMs, quote]) => ({
       startMs, quote, caption: quote, sourceRef: references.get(startMs),
     }));
+    let lookup;
     let delta = [
       "两句台词互相矛盾。",
       "```gen-ui",
@@ -71,12 +128,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       delta = valid && (ordinary || long || witness || corrected || chapter || phrase)
         ? JSON.stringify({ refs })
         : "非法上下文";
+      if (valid && clean && question === "请查暗号" && !/车票|抽屉/.test(input)) {
+        lookup = () => supplement(turnId);
+      }
     }
     if (input.includes("Dawnsight watched-dialogue.v1")) {
       const { cues, question } = JSON.parse(input.trim().split("\n").at(-1));
       const valid = isolated && sequence === 1 && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|PrivateIntro|PrivateEnding|第1章|first.mp4/.test(input)
         && cues.map(c => c.quote).join("") === (question === "二刷提问" ? "门铃响了。有人开门。" : "门铃响了。");
       delta = valid ? JSON.stringify({ refs: cues.map(c => c.ref).reverse() }) : "非法上下文";
+      if (question === "本章台词" && valid) lookup = () => supplement(turnId, cues[0]);
       if (question === "中断测试" && valid) {
         waiting = turnId;
         send({ id, result: { turn: { id: turnId } } });
@@ -86,10 +147,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (question === "伪造卡片" && valid) delta = '{"refs":[],"caption":"不能显示的文本"}';
     }
     result = { turn: { id: turnId } };
+    if (lookup) {
+      send({ id, result });
+      delta = await lookup();
+    }
     setTimeout(() => {
       send({ method: "item/agentMessage/delta", params: { threadId, turnId, delta } });
       send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
     }, 50);
+    if (lookup) continue;
   }
   send({ id, result });
 }

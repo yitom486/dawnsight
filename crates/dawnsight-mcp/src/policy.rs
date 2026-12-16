@@ -21,8 +21,9 @@ pub use dawnsight_core::tool_contract::{
     TOOL_CAPTURE_VIDEO_CLIP, TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_CREATE_CHAPTER_OUTLINE,
     TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX, TOOL_EPISODE_TRANSCRIPT, TOOL_FINALIZE_CHAPTER_TASK,
     TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION, TOOL_QUERY_STORY,
-    TOOL_RECORD_STORY_MEMORY, TOOL_SEARCH_TRANSCRIPT, TOOL_SEEK_PLAYBACK, TOOL_SUBTITLE_CUES,
-    TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT, TOOL_WRITE_SUBTITLE_TRACK,
+    TOOL_RECORD_STORY_MEMORY, TOOL_SEARCH_TRANSCRIPT, TOOL_SEARCH_WATCHED, TOOL_SEEK_PLAYBACK,
+    TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT, TOOL_WATCHED_CONTEXT,
+    TOOL_WRITE_SUBTITLE_TRACK,
 };
 
 /// Env var carrying the profile into the MCP server process.
@@ -34,6 +35,8 @@ pub enum McpToolProfile {
     /// Long-lived chat session: existing capabilities (default).
     #[default]
     Chat,
+    /// Private, filtered dialogue for a single question.
+    Watched,
     /// Subtitle workshop entry: subtitle read/write tools only.
     SubtitleWorkshop,
     /// Constrained metadata task: no Dawnsight MCP tools by default.
@@ -46,6 +49,7 @@ impl McpToolProfile {
     pub fn env_value(&self) -> &'static str {
         match self {
             Self::Chat => "chat",
+            Self::Watched => "watched",
             Self::SubtitleWorkshop => "subtitle-workshop",
             Self::MetadataResolver => "metadata-resolver",
             Self::NoTools => "no-tools",
@@ -54,6 +58,7 @@ impl McpToolProfile {
 
     pub fn from_env_value(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
+            "watched" => Self::Watched,
             "subtitle-workshop" | "subtitle_workshop" | "workshop" => Self::SubtitleWorkshop,
             "metadata-resolver" | "metadata_resolver" | "resolver" => Self::MetadataResolver,
             "no-tools" | "no_tools" | "notools" | "none" => Self::NoTools,
@@ -117,6 +122,7 @@ pub fn allowed_tool_names_for_scope(
 ) -> Vec<&'static str> {
     match profile {
         McpToolProfile::MetadataResolver | McpToolProfile::NoTools => Vec::new(),
+        McpToolProfile::Watched => vec![TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT],
         McpToolProfile::SubtitleWorkshop => {
             vec![TOOL_SUBTITLE_CUES, TOOL_WRITE_SUBTITLE_TRACK]
         }

@@ -611,3 +611,42 @@ fn single_page_navigation_is_stable_filters_first_and_reissues_the_plan() {
         .local_page(&f.active, 0)
         .is_err());
 }
+
+#[test]
+fn catalog_binds_only_this_turns_whole_seen_dialogue_and_revalidates_the_original() {
+    let mut f = episode("supplement", 1, 150, |i| format!("line-{i}！"));
+    f.snapshot.anchor.as_mut().unwrap().position_ms = 149000;
+    let prepare = || offer(&f, "无关", WatchMode::Strict, &[(0, 1700), (3000, 150000)]);
+    let mut first = prepare();
+    let initial = cues(&first.prompt());
+    assert_eq!(initial.len(), 96);
+    let path = first.catalog().unwrap().write(&f.dir).unwrap();
+    assert!(first.catalog().is_err());
+    let data = fs::read_to_string(&path).unwrap();
+    for forbidden in [
+        "line-1！",
+        "line-2！",
+        "line-149！",
+        "episode.srt",
+        "startMs",
+        "mediaPath",
+        "无关",
+    ] {
+        assert!(!data.contains(forbidden));
+    }
+    let catalog: Value = serde_json::from_str(&data).unwrap();
+    let lines = catalog["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 147);
+    assert_eq!(lines.last().unwrap()["cue"], initial[95]);
+    let extra = &lines[0]["cue"]["ref"];
+    assert!(extra.as_str().unwrap().starts_with("w-"));
+    let answer = json!({"refs":[extra]}).to_string();
+    let mut second = prepare();
+    second.catalog().unwrap();
+    assert!(second.select(&f.active, &answer).is_err());
+    let (preview, plan) = first.select(&f.active, &answer).unwrap().unwrap();
+    assert_eq!(preview.segments.len(), 1);
+    assert_eq!(plan.recheck(&f.active, None).unwrap(), [(0, 800)]);
+    fs::write(f.dir.join("episode.srt"), "").unwrap();
+    assert!(plan.recheck(&f.active, None).is_err());
+}

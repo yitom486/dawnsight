@@ -4,14 +4,82 @@ use super::{
     config, isolated::IsolatedSession, updates::project_session_update, AcpClientSettings,
     AcpError, AcpEvent, AcpService, AgentProfilesHint, SidecarEngine,
 };
+use dawnsight_core::tool_contract::{TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT};
+use dawnsight_mcp::{
+    replay::WatchedCatalog, McpToolProfile, CONTEXT_FILE_ENV, MCP_SUBCOMMAND, TOOL_PROFILE_ENV,
+};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
+
+const SERVER: &str = "dawnsight-watched";
+
+fn private_server(catalog: WatchedCatalog) -> std::io::Result<(tempfile::TempDir, Value)> {
+    // The ACP working directory must not contain a browsable transcript.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("dawnsight-evidence-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    let path = catalog.write(dir.path())?;
+    let executable = std::env::current_exe()?;
+    let server = json!({"name":SERVER,
+        "command":executable.to_str().ok_or_else(||std::io::Error::other("invalid executable path"))?,
+        "args":[MCP_SUBCOMMAND],
+        "env":[
+            {"name":CONTEXT_FILE_ENV,"value":path.to_str().ok_or_else(||std::io::Error::other("invalid catalog path"))?},
+            {"name":TOOL_PROFILE_ENV,"value":McpToolProfile::Watched.env_value()}
+        ]
+    });
+    Ok((dir, server))
+}
+
+// Notifications are not permission requests. Accept only calls that can be
+// attributed to this turn's server, including interleaved progress updates.
+#[derive(Default)]
+struct Calls(HashMap<String, String>);
+impl Calls {
+    fn observe(&mut self, u: &Value) -> Result<(), AcpError> {
+        let denied = || AcpError::bad_request("无法核验本次已看台词查询");
+        let id = u["toolCallId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(denied)?;
+        let raw = &u["rawInput"];
+        if u["sessionUpdate"] == "tool_call" {
+            let tool = raw["tool"]
+                .as_str()
+                .filter(|s| matches!(*s, TOOL_SEARCH_WATCHED | TOOL_WATCHED_CONTEXT))
+                .ok_or_else(denied)?;
+            if raw["type"] != "mcpToolCall" || raw["server"] != SERVER || self.0.contains_key(id) {
+                return Err(denied());
+            }
+            self.0.insert(id.into(), tool.into());
+        } else {
+            let name = self.0.get(id).ok_or_else(denied)?;
+            if !raw.is_null()
+                && (raw["type"] != "mcpToolCall"
+                    || raw["server"] != SERVER
+                    || raw["tool"] != name.as_str())
+            {
+                return Err(denied());
+            }
+        }
+        if matches!(u["status"].as_str(), Some("completed" | "failed")) {
+            self.0.remove(id);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Turns {
@@ -87,6 +155,7 @@ impl Lease {
         profiles: &AgentProfilesHint,
         settings: &AcpClientSettings,
         prompt: String,
+        catalog: WatchedCatalog,
     ) -> Result<String, AcpError> {
         self.check()?;
         let profile = AcpService::resolve_profile(profiles, Some(&profiles.active_profile_id))?;
@@ -94,19 +163,32 @@ impl Lease {
             .prefix("dawnsight-question-")
             .tempdir()
             .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
+        let (evidence, server) = private_server(catalog)
+            .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
+        self.check()?;
         let engine = &self.1.engine;
         let (tx, rx) = mpsc::channel();
         engine.set_update_sink(tx);
         let session = Mutex::new(None::<String>);
         let result = std::thread::scope(|scope| {
-            let worker = scope
-                .spawn(|| self.run_prompt(workspace.path(), profile, settings, prompt, &session));
+            let worker = scope.spawn(|| {
+                self.run_prompt(
+                    workspace.path(),
+                    profile,
+                    settings,
+                    prompt,
+                    server,
+                    &session,
+                )
+            });
             let output = self.collect(
                 &rx,
                 &session,
                 || worker.is_finished(),
                 Duration::from_secs(90),
             );
+            // Revoke new lookups before waiting for cancellation or teardown.
+            let cleanup = evidence.close();
             if output.is_err() {
                 self.1.cancelled.store(true, Ordering::SeqCst);
                 if let Some(id) = session.lock().ok().and_then(|slot| slot.clone()) {
@@ -128,6 +210,12 @@ impl Lease {
                 }
             }
             let done = worker.join().map_err(|_| AcpError::internal(None))?;
+            if let Err(error) = cleanup {
+                tracing::warn!(kind=?error.kind(),"watched evidence cleanup failed");
+                if output.is_ok() {
+                    return Err(AcpError::internal(None));
+                }
+            }
             let text = output?;
             done?;
             self.check()?;
@@ -167,6 +255,7 @@ impl Lease {
         profile: &super::AgentProfileInput,
         settings: &AcpClientSettings,
         prompt: String,
+        server: Value,
         session: &Mutex<Option<String>>,
     ) -> Result<(), AcpError> {
         self.check()?;
@@ -181,7 +270,7 @@ impl Lease {
         };
         request("client/connect", params)?;
         let mut options = json!({
-            "resumeSessionId":null, "mcpServers":[], "trustedMcpTools":[],
+            "resumeSessionId":null, "mcpServers":[server], "trustedMcpTools":[],
             "codeMode":"off", "suppressReplayUpdates":true
         });
         if profile.kind == super::AgentKind::Codex {
@@ -194,6 +283,15 @@ impl Lease {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| AcpError::protocol(None))?;
         *session.lock().map_err(|_| AcpError::internal(None))? = Some(id.to_owned());
+        if opened
+            .pointer("/openReport/mcpStatus")
+            .and_then(Value::as_str)
+            != Some("accepted")
+        {
+            return Err(AcpError::bad_request(
+                "当前助手未接入已看台词查询，请检查助手配置",
+            ));
+        }
         let mut advertised = config::response_options(&opened)?;
         if let Some(selection) = settings.model_selection() {
             if !selection.model_id.is_empty() {
@@ -232,6 +330,7 @@ impl Lease {
     ) -> Result<String, AcpError> {
         let deadline = Instant::now() + timeout;
         let mut text = String::new();
+        let mut calls = Calls::default();
         loop {
             self.check()?;
             if Instant::now() >= deadline {
@@ -248,17 +347,8 @@ impl Lease {
                 Err(_) => break,
             };
             let params = &note["params"];
-            if note["notification"] != "session/update"
-                || matches!(
-                    params
-                        .pointer("/update/sessionUpdate")
-                        .and_then(Value::as_str),
-                    Some("tool_call" | "tool_call_update")
-                )
-            {
-                return Err(AcpError::bad_request(
-                    "已看问答不允许调用工具或请求额外权限",
-                ));
+            if note["notification"] != "session/update" {
+                return Err(AcpError::bad_request("已看问答不允许请求额外权限"));
             }
             let id = session.lock().map_err(|_| AcpError::internal(None))?;
             if id.is_none()
@@ -266,6 +356,14 @@ impl Lease {
                 || params["isReplay"] == true
                 || params.pointer("/_meta/isReplay") == Some(&Value::Bool(true))
             {
+                continue;
+            }
+            let update = &params["update"];
+            if matches!(
+                update["sessionUpdate"].as_str(),
+                Some("tool_call" | "tool_call_update")
+            ) {
+                calls.observe(update)?;
                 continue;
             }
             for event in project_session_update(params) {
@@ -277,6 +375,9 @@ impl Lease {
                 }
             }
         }
+        if !calls.0.is_empty() {
+            return Err(AcpError::no_output(None));
+        }
         Ok(text)
     }
 }
@@ -284,6 +385,37 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_interleaved_reads_from_our_server_are_accepted() {
+        let mut calls = Calls::default();
+        let start = |id: &str, server: &str, tool: &str| {
+            json!({
+                "sessionUpdate":"tool_call","toolCallId":id,
+                "rawInput":{"type":"mcpToolCall","server":server,"tool":tool}
+            })
+        };
+        let end = |id: &str| json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"});
+        assert!(calls.observe(&end("unknown")).is_err());
+        assert!(calls
+            .observe(&start("id", "other", TOOL_SEARCH_WATCHED))
+            .is_err());
+        assert!(calls
+            .observe(&start("id", SERVER, "dawnsight_seek_playback"))
+            .is_err());
+        calls
+            .observe(&start("first", SERVER, TOOL_WATCHED_CONTEXT))
+            .unwrap();
+        calls
+            .observe(&start("second", SERVER, TOOL_SEARCH_WATCHED))
+            .unwrap();
+        let mut switched = end("first");
+        switched["rawInput"] = start("first", SERVER, TOOL_SEARCH_WATCHED)["rawInput"].clone();
+        assert!(calls.observe(&switched).is_err());
+        calls.observe(&end("second")).unwrap();
+        calls.observe(&end("first")).unwrap();
+        assert!(calls.0.is_empty());
+    }
+
     #[test]
     fn cancellation_is_owned_and_shutdown_is_terminal() {
         let turns = Arc::new(Turns::default());

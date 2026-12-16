@@ -274,7 +274,7 @@ async fn run(
                 )
                 .map_err(|_| rejected())?
             };
-            let offer = WatchedOffer::prepare(
+            let mut offer = WatchedOffer::prepare(
                 &snapshot,
                 &media,
                 &file,
@@ -297,7 +297,12 @@ async fn run(
             };
             verify()?;
             let selected = if let Some((profiles, settings)) = &agent {
-                let output = lease.ask(profiles, settings, offer.prompt())?;
+                let output = lease.ask(
+                    profiles,
+                    settings,
+                    offer.prompt(),
+                    offer.catalog().map_err(|_| rejected())?,
+                )?;
                 verify()?;
                 offer.select(&media, &output)
             } else {
@@ -308,13 +313,18 @@ async fn run(
                 .map_err(|_| rejected())?
                 .map(|(preview, plan)| (preview, WatchedPlan::Single(Arc::new(plan))))
         } else {
-            let (scope, offer, recall) =
+            let (scope, mut offer, recall) =
                 series::prepare(&app, &q, &snapshot, epoch, &lease, &mut retrieval)?;
             story = recall;
             series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             check()?;
             let selected = if let Some((profiles, settings)) = &agent {
-                let output = lease.ask(profiles, settings, offer.prompt())?;
+                let output = lease.ask(
+                    profiles,
+                    settings,
+                    offer.prompt(),
+                    offer.catalog().map_err(|_| rejected())?,
+                )?;
                 check()?;
                 offer.select(&output)
             } else {

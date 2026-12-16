@@ -2728,3 +2728,78 @@ fn chapter_agent_distills_story_memory_shared_with_spoiler_safe_chat() {
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
+
+#[test]
+fn watched_tools_are_turn_scoped_read_only_and_revocable() {
+    use dawnsight_core::tool_contract::{
+        TOOL_EPISODE_TRANSCRIPT, TOOL_SEARCH_WATCHED as SEARCH, TOOL_WATCHED_CONTEXT as CONTEXT,
+    };
+    let f = fixture("watched");
+    let mut log = JsonlLog::new(&f.root, "watched", f.context.task_id, f.context.attempt_id);
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let normal = chat.initialize(&mut log);
+    for name in [SEARCH, CONTEXT] {
+        assert!(!normal.to_string().contains(name));
+        assert!(is_tool_error(&chat.call(
+            name,
+            json!({}),
+            "outside",
+            &mut log
+        )));
+    }
+    drop(chat);
+    let mut driver = McpDriver::spawn_with_profile(&f, &mut log, "watched");
+    let list = driver.initialize(&mut log);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], SEARCH);
+    assert_eq!(tools[1]["name"], CONTEXT);
+    assert!(tools
+        .iter()
+        .all(|t| t["annotations"]["readOnlyHint"] == true));
+    assert!(is_tool_error(&driver.call(
+        SEARCH,
+        json!({}),
+        "wrong_snapshot",
+        &mut log
+    )));
+    let line = |episode, span, key: &str, quote: &str| json!({"span":span,"cue":{"season":1,"episode":episode,"ref":key,"quote":quote,"afterAnchor":false}});
+    let data=json!({"lines":[line(1,1,"a","Ticket"),line(1,2,"b","Ticket B"),line(1,2,"c","Drawer"),line(2,2,"d","Ticket D")]}).to_string();
+    fs::write(&f.snapshot_path, &data).unwrap();
+    let mut call = |tool: &str, args| driver.call(tool, args, "lookup", &mut log);
+    let page = text_payload(&call(SEARCH, json!({"query":"ticket","limit":1})));
+    assert_eq!(page["cues"][0]["ref"], "a");
+    assert_eq!(page["nextOffset"], 1);
+    let next = text_payload(&call(
+        SEARCH,
+        json!({"query":"ticket","season":1,"episode":1,"offset":page["nextOffset"]}),
+    ));
+    assert_eq!(next["cues"].as_array().unwrap().len(), 1);
+    assert!(next["nextOffset"].is_null());
+    let around = text_payload(&call(
+        CONTEXT,
+        json!({"ref":next["cues"][0]["ref"],"radius":6}),
+    ));
+    assert_eq!(around["cues"].as_array().unwrap().len(), 2);
+    assert_eq!(around["cues"][1]["quote"], "Drawer");
+    assert!(!around.to_string().contains("span"));
+    for (tool, args) in [
+        (TOOL_EPISODE_TRANSCRIPT, json!({})),
+        (CONTEXT, json!({"ref":"foreign"})),
+        (CONTEXT, json!({"ref":"a","radius":7})),
+        (SEARCH, json!({"limit":25})),
+        (SEARCH, json!({"mediaPath":"/private"})),
+        (SEARCH, json!({"query":"x".repeat(121)})),
+    ] {
+        let error = call(tool, args);
+        assert!(is_tool_error(&error));
+        assert!(!error.to_string().contains("/private"));
+    }
+    assert_eq!(fs::read_to_string(&f.snapshot_path).unwrap(), data);
+    fs::remove_file(&f.snapshot_path).unwrap();
+    for name in [SEARCH, CONTEXT] {
+        assert!(is_tool_error(&call(name, json!({"ref":"a"}))));
+    }
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}

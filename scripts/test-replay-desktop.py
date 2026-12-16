@@ -234,7 +234,7 @@ def run(home):
     env = {key: os.environ[key] for key in (
         "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "LANG", "LD_LIBRARY_PATH", "DBUS_SESSION_BUS_ADDRESS"
     ) if key in os.environ}
-    env.update(DAWNSIGHT_TEST_MARKERS=str(home), HOME=str(home), XAUTHORITY=os.environ.get("XAUTHORITY", str(Path.home() / ".Xauthority")),
+    env.update(DAWNSIGHT_TEST_MARKERS=str(home), TMPDIR=str(home), HOME=str(home), XAUTHORITY=os.environ.get("XAUTHORITY", str(Path.home() / ".Xauthority")),
                XDG_CONFIG_HOME=str(home/"config"), XDG_CACHE_HOME=str(home/"cache"),
                XDG_DATA_HOME=str(home/"data"), XDG_STATE_HOME=str(home/"state"),
                PATH=f"{home}/bin:{DESKTOP}/src-tauri/native/ffmpeg:/usr/bin:/bin",
@@ -254,6 +254,8 @@ def run(home):
                                check=True, timeout=55)
                 if marker.stat().st_mtime_ns == prior or json.loads(marker.read_text()).get("clean") is not True:
                     raise RuntimeError(f"Desktop {phase} did not complete shutdown")
+                if any(home.glob("dawnsight-evidence-*")) or any(home.glob("dawnsight-question-*")):
+                    raise RuntimeError("Private question files survived shutdown")
                 print("check clean shutdown", phase, flush=True)
                 if not server.passed:
                     raise RuntimeError(f"Desktop {phase} assertions did not complete")

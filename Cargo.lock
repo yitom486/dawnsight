@@ -884,6 +884,7 @@ dependencies = [
  "dawnsight-notes",
  "dawnsight-subtitle",
  "dawnsight-ytdl",
+ "getrandom 0.4.3",
  "serde",
  "serde_json",
  "tracing",

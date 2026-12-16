@@ -433,6 +433,17 @@
       await report("check SQLite witness beyond nearest 96, private archive and correction revocation");
       await report("long earlier");
       await addEarlier();
+      await ask("请查暗号");
+      const extra = await wait("supplemental context beyond 96", () => byText("就在抽屉里"));
+      check(extra.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "supplemental source");
+      await atRest(positionMs);
+      extra.click();
+      await wait("supplemental replay", async () => {
+        const s = await state();
+        return s.currentFile === mediaPath && s.replay?.episodeLabel === "第1季 第1集";
+      });
+      await atRest(positionMs);
+      await report("check optional MCP search and context beyond initial 96 with cross-episode replay");
       await ask("小林把车票放在哪里");
       const hit = await wait("early quote beyond nearest 96", () => byText("小林藏起了车票"));
       check(hit.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "wrong long-track source");
