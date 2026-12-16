@@ -428,8 +428,37 @@ pub async fn player_start_replay(
                 None,
             )
         })?;
+        let mut rewatch = None;
+        if let Some((mode, file)) = plan.watch_scope() {
+            let denied = || {
+                PlayerError::new(
+                    crate::player::PlayerErrorCode::InvalidState,
+                    "无法核实已看范围，请重新提问",
+                    None,
+                )
+            };
+            let db = crate::state::watch::open_library_database().map_err(|_| denied())?;
+            let coverage = db
+                .watched(&crate::state::watch::media_key(file))
+                .map_err(|_| denied())?;
+            if !ranges.iter().all(|&(a, b)| coverage.covers(a, b)) {
+                return Err(denied());
+            }
+            if mode == crate::mcp::replay::WatchMode::Rewatch {
+                rewatch = Some(coverage);
+            }
+        }
         state.with_player(|player| {
-            state.emit(player.start_replay(ticket, plan.anchor_ms(), ranges)?);
+            state.emit(if let Some(coverage) = rewatch {
+                player.start_verified_rewatch(
+                    ticket,
+                    plan.anchor_ms(),
+                    ranges,
+                    coverage.intervals(),
+                )?
+            } else {
+                player.start_replay(ticket, plan.anchor_ms(), ranges)?
+            });
             Ok(())
         })
     })

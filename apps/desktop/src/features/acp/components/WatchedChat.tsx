@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ShieldCheck } from "lucide-react";
+import { ChatShell } from "@dawnsight/chat-ui/components/ChatShell";
+import { AssistantComposer } from "@dawnsight/chat-ui/components/chat/Composer";
+import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
+import { profilesHintFromStore } from "@dawnsight/chat-ui/defaultAgentProfiles";
+import { clientSettingsFromStore, useAcpSettingsStore } from "@dawnsight/chat-ui/acpSettingsStore";
+import { Button } from "@dawnsight/ui/button";
+import { usePlayerStore } from "@/features/player";
+import { errorMessage, formatTime } from "@/lib/format";
+import { askWatchedDialogue, cancelWatchedDialogue } from "../api";
+import { useTypingPlaybackAnchor } from "../typingPlaybackAnchor";
+import type { ReplayPreview } from "../types";
+import { ReplayAnswer } from "./ReplayAnswer";
+
+type Props = {
+  mediaPath: string | null;
+  subtitleChoiceId?: string | null;
+  onExit: () => void;
+};
+
+type Mode = "strict" | "rewatch";
+
+// Each mode has its own transient composer. Normal chat history, markdown,
+// attachments and shortcut actions never mount in this view.
+export function WatchedChat(props: Props) {
+  const [mode, setMode] = useState<Mode>("strict");
+  return (
+    <ChatShell>
+      <div className="flex items-center gap-1 py-2">
+        <Button size="icon" variant="ghost" aria-label="返回普通对话" title="返回普通对话" onClick={props.onExit}>
+          <ArrowLeft className="size-4" />
+        </Button>
+        <h2 className="mr-auto text-sm font-medium">已看问答</h2>
+        {(["strict", "rewatch"] as const).map((value) => (
+          <Button key={value} size="sm" variant={mode === value ? "secondary" : "ghost"}
+            aria-pressed={mode === value} onClick={() => setMode(value)}>
+            {value === "strict" ? "严格" : "二刷"}
+          </Button>
+        ))}
+      </div>
+      <WatchedQuestion key={mode} {...props} mode={mode} />
+    </ChatShell>
+  );
+}
+
+function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: Mode }) {
+  const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [error, setError] = useState("");
+  const [answer, setAnswer] = useState<{ text: string; anchor: number; replay: ReplayPreview | null }>();
+  const request = useRef<{ id: string; cancelled: boolean } | null>(null);
+  const { handleDraftChange, consumeAnchorPositionMs } = useTypingPlaybackAnchor();
+  const blocked = usePlayerStore((s) => s.isSeeking || !!s.replay || !["Playing", "Paused"].includes(s.status));
+  const hidden = usePlayerStore((s) =>
+    mode === "strict" && !!answer && (s.seekOriginMs ?? s.replay?.returnMs ?? s.currentTimeMs) < answer.anchor,
+  );
+  const missing = !mediaPath || !subtitleChoiceId || !/^(sidecar|embedded):/.test(subtitleChoiceId);
+
+  useEffect(() => () => {
+    const turn = request.current;
+    request.current = null;
+    if (turn && !turn.cancelled) void cancelWatchedDialogue(turn.id).catch(() => {});
+  }, []);
+
+  const cancel = async () => {
+    const turn = request.current;
+    if (!turn || turn.cancelled) return;
+    turn.cancelled = true;
+    setCancelling(true);
+    try {
+      await cancelWatchedDialogue(turn.id);
+    } catch (cause) {
+      if (request.current === turn) {
+        turn.cancelled = false;
+        setError(errorMessage(cause));
+        setCancelling(false);
+      }
+    }
+  };
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || request.current || missing || blocked) return;
+    const id = crypto.randomUUID();
+    const turn = { id, cancelled: false };
+    request.current = turn;
+    setPending(true);
+    setError("");
+    setAnswer(undefined);
+    const player = usePlayerStore.getState();
+    const anchor = Math.min(consumeAnchorPositionMs(), player.currentTimeMs);
+    try {
+      const { activeProfileId, profiles } = useAcpProfilesStore.getState();
+      const replay = await askWatchedDialogue(
+        { requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor },
+        profilesHintFromStore(activeProfileId, profiles),
+        clientSettingsFromStore(useAcpSettingsStore.getState()),
+      );
+      if (request.current !== turn) return;
+      if (turn.cancelled) {
+        setError("取消前回答已完成，已丢弃结果");
+        return;
+      }
+      setAnswer({ text, anchor, replay });
+      setDraft("");
+    } catch (cause) {
+      if (request.current === turn) setError(errorMessage(cause));
+    } finally {
+      if (request.current === turn) {
+        request.current = null;
+        setCancelling(false);
+        setPending(false);
+      }
+    }
+  };
+
+  return (
+    <>
+      <div className="flex items-start gap-2 border-y py-3 text-xs leading-relaxed text-muted-foreground">
+        <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" />
+        <p>
+          {mode === "strict" ? "只查提问位置之前完整看过的台词。" : "也查本集后面已经看过的台词。"}
+          每次独立提问，最多查询离提问位置最近的 96 句。只显示原句，不读取聊天历史或画面。
+        </p>
+      </div>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-sm">
+        {missing ? <p>请打开本地视频并选择本集的文本字幕。</p> : null}
+        {pending && <p role="status">{cancelling ? "正在取消…" : "正在核对已看台词…"}</p>}
+        {answer && (hidden ? <p>当前进度早于提问位置，已隐藏上次回答。</p> : (
+          <>
+            <div className="ml-auto w-fit max-w-full rounded-lg bg-muted px-3 py-2 break-words">
+              <span className="mr-2 text-xs tabular-nums text-muted-foreground">{formatTime(answer.anchor)}</span>
+              {answer.text}
+            </div>
+            {answer.replay ? <ReplayAnswer replay={answer.replay} /> : <p>已查的台词中没有找到相关原句。</p>}
+          </>
+        ))}
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+      </div>
+      <div className="pb-3">
+        <AssistantComposer value={draft} disabled={missing || blocked || pending}
+          placeholder={blocked ? "请先结束回看或定位" : "用本集台词回答问题…"}
+          onChange={(value) => { setDraft(value); handleDraftChange(value); }}
+          onSend={() => void send()}
+          controls={pending && <Button size="sm" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>取消提问</Button>}
+        />
+      </div>
+    </>
+  );
+}

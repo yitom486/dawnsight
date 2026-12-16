@@ -27,7 +27,7 @@ pub(super) struct StoryKey {
 }
 
 impl ReplayTurn {
-    fn authorize(&self, tool: &str) -> Result<(), Reason> {
+    pub(super) fn authorize(&self, tool: &str) -> Result<(), Reason> {
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unauthorized)?;
         if !self.allowed.contains(&tool)
             || ToolPolicy::new(McpToolProfile::Chat)

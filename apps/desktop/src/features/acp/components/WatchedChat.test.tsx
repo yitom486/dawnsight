@@ -1,0 +1,89 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { usePlayerStore } from "@/features/player";
+import { WatchedChat } from "./WatchedChat";
+
+const { ask, cancel } = vi.hoisted(() => ({ ask: vi.fn(), cancel: vi.fn() }));
+vi.mock("../api", () => ({ askWatchedDialogue: ask, cancelWatchedDialogue: cancel }));
+
+const replay = {
+  id: "first", totalMs: 1000, omissions: [],
+  segments: [{ startMs: 5000, endMs: 6000, quote: "门铃响了。" }],
+};
+
+function mount() {
+  return render(<WatchedChat mediaPath="/clip.mp4" subtitleChoiceId="sidecar:/clip.srt" onExit={vi.fn()} />);
+}
+
+function submit() {
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "发生了什么？" } });
+  fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+}
+
+beforeEach(() => {
+  usePlayerStore.setState({ currentFile: "/clip.mp4", currentTimeMs: 9000, status: "Paused", revision: 3, isSeeking: false, replay: null });
+  cancel.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+it("sends only a local question, hides quotes on rewind and clears them on mode changes", async () => {
+  ask.mockResolvedValue(replay);
+  mount();
+  submit();
+  await screen.findByText("门铃响了。");
+  expect(ask.mock.calls[0][0]).toEqual({
+    requestId: expect.any(String), text: "发生了什么？", mode: "strict",
+    mediaPath: "/clip.mp4", positionMs: 9000, revision: 3, subtitleChoiceId: "sidecar:/clip.srt",
+  });
+  act(() => usePlayerStore.setState({ currentTimeMs: 4000 }));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+  fireEvent.click(screen.getByText("二刷"));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+  submit();
+  await screen.findByText("门铃响了。");
+  expect(ask.mock.calls[1][0].mode).toEqual("rewatch");
+  fireEvent.click(screen.getByText("严格"));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+});
+
+it("cancels the original request on mode change and drops a late completion", async () => {
+  let finish!: (preview: typeof replay) => void;
+  ask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  fireEvent.click(screen.getByText("二刷"));
+  submit();
+  await waitFor(() => expect(ask).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByText("严格"));
+  expect(cancel).toHaveBeenCalledWith(ask.mock.calls[0][0].requestId);
+  await act(async () => finish(replay));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+  expect(screen.queryByText("发生了什么？")).toBeNull();
+});
+
+it("does not send unknown tracks and never exposes diagnostic text", async () => {
+  const view = render(<WatchedChat mediaPath="/clip.mp4" onExit={vi.fn()} />);
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(true);
+  expect(ask).not.toHaveBeenCalled();
+  view.unmount();
+  ask.mockRejectedValue({ code: "BadRequest", message: "缺少观看记录", details: "private" });
+  mount();
+  submit();
+  expect((await screen.findByRole("alert")).textContent).toBe("缺少观看记录");
+});
+
+it("discards a completion racing the cancel request without claiming remote cancellation", async () => {
+  let finish!: (preview: typeof replay) => void;
+  ask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  submit();
+  fireEvent.click(await screen.findByText("取消提问"));
+  await act(async () => finish(replay));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("已丢弃结果");
+  expect(cancel).toHaveBeenCalledWith(ask.mock.calls[0][0].requestId);
+});

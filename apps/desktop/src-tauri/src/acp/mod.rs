@@ -22,6 +22,7 @@ mod session_registry;
 pub mod settings;
 mod steering;
 pub mod updates;
+pub(crate) mod watched;
 pub mod workspace;
 
 pub use context::VideoPromptContext;

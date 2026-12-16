@@ -22,6 +22,18 @@ TRACK = """1
 2
 00:00:08,000 --> 00:00:10,000
 签收单在这里。
+
+3
+00:00:14,000 --> 00:00:14,650
+门铃响了。
+
+4
+00:00:20,000 --> 00:00:20,500
+跳过的秘密。
+
+5
+00:00:31,000 --> 00:00:31,650
+有人开门。
 """
 
 
@@ -83,6 +95,14 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") not in ("localhost:1421", "127.0.0.1:1421"):
             return self.send_error(403)
+        if self.path in ("/waiting", "/interrupted"):
+            if self.headers.get("X-Replay-Test") != self.server.token:
+                return self.send_error(403)
+            marker = self.server.video.parent / self.path[1:]
+            self.send_response(204 if marker.is_file() else 202)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if self.path != "/":
             return super().do_GET()
         config = {"token": self.server.token, "path": str(self.server.video), "phase": self.server.phase}
@@ -142,7 +162,7 @@ def run(home):
     env = {key: os.environ[key] for key in (
         "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "LANG", "LD_LIBRARY_PATH", "DBUS_SESSION_BUS_ADDRESS"
     ) if key in os.environ}
-    env.update(HOME=str(home), XAUTHORITY=os.environ.get("XAUTHORITY", str(Path.home() / ".Xauthority")),
+    env.update(DAWNSIGHT_TEST_MARKERS=str(home), HOME=str(home), XAUTHORITY=os.environ.get("XAUTHORITY", str(Path.home() / ".Xauthority")),
                XDG_CONFIG_HOME=str(home/"config"), XDG_CACHE_HOME=str(home/"cache"),
                XDG_DATA_HOME=str(home/"data"), XDG_STATE_HOME=str(home/"state"),
                PATH=f"{home}/bin:{DESKTOP}/src-tauri/native/ffmpeg:/usr/bin:/bin",

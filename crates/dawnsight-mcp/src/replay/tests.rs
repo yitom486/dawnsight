@@ -537,3 +537,74 @@ fn no_replay_from_plain_time_unclosed_or_unreachable_card() {
         assert!(ReplayOffer::prepare(&f.snapshot,&f.active).unwrap().bind(&f.active,text).is_none());
     }
 }
+
+fn watched_offer(f: &Fixture, mode: WatchMode) -> WatchedOffer {
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([
+        ("a", false, 1_000, 2_000),
+        ("a", false, 2_001, 3_000),
+        ("a", true, 0, 9_000),
+        ("other", false, 0, 9_000),
+        ("a", false, 5_000, 6_500),
+        ("a", false, 6_900, 7_200),
+    ])
+    .unwrap();
+    WatchedOffer::prepare(
+        &f.snapshot,
+        &f.active,
+        &f.turn().revision,
+        mode,
+        db.watched("a").unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn watched_prompt_filters_before_numbering_and_preserves_anchor_on_rewatch() {
+    let f = Fixture::new("watched");
+    let strict = watched_offer(&f, WatchMode::Strict);
+    let prompt = strict.prompt("问题");
+    assert!(prompt.contains("签收单"));
+    for denied in [
+        "我没到场",
+        "未来台词",
+        "episode.mkv",
+        "sidecar:",
+        "show",
+        "6500",
+    ] {
+        assert!(!prompt.contains(denied));
+    }
+    let rewatch = watched_offer(&f, WatchMode::Rewatch);
+    let prompt = rewatch.prompt("问题");
+    assert!(!prompt.contains("我没到场"));
+    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    assert_eq!(input["cues"][1]["quote"], "未来台词");
+    let answer = json!({"refs":[input["cues"][1]["ref"]]}).to_string();
+    assert!(strict.select(&f.active, &answer).is_err());
+    let (_, plan) = rewatch.select(&f.active, &answer).unwrap().unwrap();
+    assert_eq!(plan.anchor_ms(), 6500);
+    assert_eq!(plan.recheck(&f.active, None).unwrap(), [(6900, 7200)]);
+    fs::write(f.dir.join("episode.srt"), "").unwrap();
+    assert!(plan.recheck(&f.active, None).is_err());
+}
+
+#[test]
+fn watched_rejects_generated_prose_card_data_and_stale_sources() {
+    let f = Fixture::new("watched-invalid");
+    for bad in [
+        r#"{"refs":[],"caption":"未来"}"#,
+        r#"{"refs":["other"]}"#,
+        "解释",
+        "\x60\x60\x60gen-ui",
+    ] {
+        assert!(watched_offer(&f, WatchMode::Strict)
+            .select(&f.active, bad)
+            .is_err());
+    }
+    let offer = watched_offer(&f, WatchMode::Strict);
+    assert!(offer.select(&f.active, r#"{"refs":[]}"#).unwrap().is_none());
+    let offer = watched_offer(&f, WatchMode::Strict);
+    fs::write(f.dir.join("episode.mkv"), "replaced").unwrap();
+    assert!(offer.select(&f.active, r#"{"refs":[]}"#).is_err());
+}

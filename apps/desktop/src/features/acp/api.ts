@@ -11,6 +11,7 @@ import type {
   AgentSessionListResult,
   AgentProfilesHint,
   SavedSessionHint,
+  ReplayPreview,
   VideoPromptContext,
 } from "./types";
 
@@ -336,4 +337,24 @@ export function discoverAcpModels(
   modelId?: string | null,
 ): Promise<AcpModelDiscoveryResult> {
   return invoke<AcpModelDiscoveryResult>("acp_models_discover", { profileId, profiles, modelId: modelId?.trim() || null });
+}
+
+export function askWatchedDialogue(
+  question: {
+    requestId: string;
+    mediaPath: string;
+    subtitleChoiceId: string;
+    revision: number;
+    positionMs: number;
+    text: string;
+    mode: "strict" | "rewatch";
+  },
+  profiles: AgentProfilesHint,
+  clientSettings: AcpClientSettings,
+) {
+  return invoke<ReplayPreview | null>("acp_watched_prompt", { question, profiles, clientSettings });
+}
+
+export function cancelWatchedDialogue(requestId: string) {
+  return invoke<void>("acp_watched_cancel", { requestId });
 }

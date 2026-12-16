@@ -241,6 +241,8 @@ pub fn run() {
             acp_set_session_model,
             acp_set_session_config,
             acp_prompt,
+            commands::acp::watched::acp_watched_prompt,
+            commands::acp::watched::acp_watched_cancel,
             acp_cancel,
             acp_close,
             notes_list,

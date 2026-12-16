@@ -4,7 +4,9 @@
 //! the evidence registry can be deserialized from a chat message.
 
 mod chat;
+mod watched;
 pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
+pub use watched::{WatchMode, WatchedOffer};
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -132,6 +134,7 @@ pub struct ReplayTurn {
     duration_ms: u64,
     anchor_ms: u64,
     entries: HashMap<String, Entry>,
+    watched: Option<(WatchMode, dawnsight_library::WatchCoverage)>,
 }
 
 fn chat_only(policy: ToolPolicy) -> Result<(), Reason> {
@@ -183,6 +186,7 @@ impl ReplayTurn {
             duration_ms,
             anchor_ms: anchor.position_ms,
             entries: HashMap::new(),
+            watched: None,
         })
     }
 
@@ -205,7 +209,13 @@ impl ReplayTurn {
     fn range(&self, start: u64, end: u64) -> Result<(), Reason> {
         if start >= end || end > self.duration_ms {
             Err(Reason::InvalidRange)
-        } else if end > self.anchor_ms {
+        } else if self
+            .watched
+            .as_ref()
+            .is_some_and(|(_, coverage)| !coverage.covers(start, end))
+        {
+            Err(Reason::Unauthorized)
+        } else if end > self.anchor_ms && !matches!(self.watched, Some((WatchMode::Rewatch, _))) {
             Err(Reason::BeyondAnchor)
         } else {
             Ok(())

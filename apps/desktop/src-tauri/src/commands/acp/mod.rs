@@ -1,4 +1,5 @@
 //! On-demand ACP commands. Never runs unless the frontend invokes them.
+pub(crate) mod watched;
 
 #[cfg(test)]
 mod tests;

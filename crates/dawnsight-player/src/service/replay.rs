@@ -117,6 +117,36 @@ impl PlayerService {
         anchor: u64,
         ranges: Vec<(u64, u64)>,
     ) -> Result<PlayerEvent, PlayerError> {
+        if ranges.iter().any(|&(_, end)| end > anchor) {
+            return Err(unavailable());
+        }
+        self.begin_replay(ticket, anchor, ranges)
+    }
+
+    /// Rewatch may reach later dialogue only within a single recorded span.
+    /// Never replace the question point with a later evidence boundary.
+    pub fn start_verified_rewatch(
+        &mut self,
+        ticket: Ticket,
+        anchor: u64,
+        ranges: Vec<(u64, u64)>,
+        watched: &[(u64, u64)],
+    ) -> Result<PlayerEvent, PlayerError> {
+        if !ranges
+            .iter()
+            .all(|&(start, end)| watched.iter().any(|&(a, b)| a <= start && end <= b))
+        {
+            return Err(unavailable());
+        }
+        self.begin_replay(ticket, anchor, ranges)
+    }
+
+    fn begin_replay(
+        &mut self,
+        ticket: Ticket,
+        anchor: u64,
+        ranges: Vec<(u64, u64)>,
+    ) -> Result<PlayerEvent, PlayerError> {
         if ticket.revision != self.snapshot.revision
             || self.local_media().is_none()
             || self.queue.is_some()
@@ -124,7 +154,7 @@ impl PlayerService {
             || anchor > self.snapshot.duration_ms
             || ranges
                 .iter()
-                .any(|&(start, end)| start >= end || end > anchor)
+                .any(|&(start, end)| start >= end || end > self.snapshot.duration_ms)
         {
             return Err(unavailable());
         }
@@ -470,6 +500,24 @@ mod tests {
         p.control_replay(id, ReplayAction::Question).unwrap();
         until(&mut p, |p| !p.replaying());
         assert!(p.get_position().abs_diff(2600) < 100);
+        assert!(p
+            .start_verified_rewatch(
+                ticket(&p),
+                1300,
+                vec![(1750, 2200)],
+                &[(1700, 1900), (1901, 2300)]
+            )
+            .is_err());
+        p.start_verified_rewatch(ticket(&p), 1300, vec![(1750, 2200)], &[(1700, 2300)])
+            .unwrap();
+        let id = p.snapshot.replay.as_ref().unwrap().id;
+        p.control_replay(id, ReplayAction::Question).unwrap();
+        until(&mut p, |p| !p.replaying());
+        assert!(p.get_position().abs_diff(1300) < 100);
+        p.backend.as_ref().unwrap().seek_exact_ms(2600).unwrap();
+        until(&mut p, |p| {
+            p.get_position().abs_diff(2600) < 90 && p.replay_ticket(p.media_epoch).is_ok()
+        });
         // A seek timeout falls back to the click point. If that seek also
         // times out the retry is explicit and the original ticket stays live.
         p.start_replay(ticket(&p), 2600, vec![(400, 1700)]).unwrap();

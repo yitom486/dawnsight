@@ -89,12 +89,22 @@ impl ReplayOffer {
                 });
             candidates.push(candidate.unwrap_or(Value::Null));
         }
+        self.turn.finish(active, candidates)
+    }
+}
+
+impl ReplayTurn {
+    pub(super) fn finish(
+        self,
+        active: &MediaSource,
+        mut candidates: Vec<Value>,
+    ) -> Option<(ReplayPreview, Option<ReplayPlan>)> {
         if candidates.is_empty() {
             return None;
         }
-        let answer = self.turn.resolve(active, policy(), None, "", &candidates);
+        let answer = self.resolve(active, policy(), None, "", &candidates);
         let preview = ReplayPreview {
-            id: self.turn.media_id.clone(),
+            id: self.media_id.clone(),
             total_ms: answer.total_ms,
             segments: answer
                 .segments
@@ -123,7 +133,7 @@ impl ReplayOffer {
             keep
         });
         let plan = (!candidates.is_empty()).then_some(ReplayPlan {
-            turn: self.turn,
+            turn: self,
             candidates,
         });
         Some((preview, plan))
@@ -131,6 +141,13 @@ impl ReplayOffer {
 }
 
 impl ReplayPlan {
+    pub fn watch_scope(&self) -> Option<(WatchMode, &FileRevision)> {
+        self.turn
+            .watched
+            .as_ref()
+            .map(|(mode, _)| (*mode, &self.turn.revision))
+    }
+
     pub fn id(&self) -> &str {
         &self.turn.media_id
     }

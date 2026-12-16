@@ -164,6 +164,38 @@ impl IsolatedSession {
         self.engine.shutdown();
     }
 
+    pub(super) fn connection_params(
+        workspace: &Path,
+        profile: &AgentProfileInput,
+        target: &super::service::EngineRuntime,
+        fallback_id: Option<&str>,
+    ) -> Value {
+        let (runtime_param, custom_command, custom_args): (Value, Option<String>, Vec<String>) =
+            match target {
+                super::service::EngineRuntime::Builtin(id) => (json!(id), None, Vec::new()),
+                super::service::EngineRuntime::Custom(program, args) => {
+                    (json!("custom"), Some(program.clone()), args.clone())
+                }
+            };
+        let mut params = json!({
+            "runtime": runtime_param,
+            "workspaceRoot": workspace.to_string_lossy(),
+            "clientInfo": { "name": CLIENT_NAME, "version": CLIENT_VERSION },
+            "hostCapabilities": { "elicitation": { "form": false, "url": false } },
+        });
+        if let Some(fallback_runtime) = fallback_id {
+            params["fallbackRuntime"] = json!(fallback_runtime);
+        }
+        if let Some(cmd) = custom_command {
+            params["customCommand"] = json!(cmd);
+            params["customArgs"] = json!(custom_args);
+        }
+        if !profile.env.is_empty() {
+            params["env"] = json!(profile.env);
+        }
+        params
+    }
+
     pub(crate) fn connect_runtime(
         engine: &SidecarEngine,
         workspace: &Path,
@@ -172,32 +204,8 @@ impl IsolatedSession {
     ) -> Result<(), AcpError> {
         let runtime = AcpService::runtime_for(profile)?;
         let fallback = AcpService::acp_fallback_runtime_for(&runtime);
-        let build_params = |target: &super::service::EngineRuntime, fallback_id: Option<&str>| {
-            let (runtime_param, custom_command, custom_args): (Value, Option<String>, Vec<String>) =
-                match target {
-                    super::service::EngineRuntime::Builtin(id) => (json!(id), None, Vec::new()),
-                    super::service::EngineRuntime::Custom(program, args) => {
-                        (json!("custom"), Some(program.clone()), args.clone())
-                    }
-                };
-            let mut params = json!({
-                "runtime": runtime_param,
-                "workspaceRoot": workspace.to_string_lossy(),
-                "clientInfo": { "name": CLIENT_NAME, "version": CLIENT_VERSION },
-                "hostCapabilities": { "elicitation": { "form": false, "url": false } },
-            });
-            if let Some(fallback_runtime) = fallback_id {
-                params["fallbackRuntime"] = json!(fallback_runtime);
-            }
-            if let Some(cmd) = custom_command {
-                params["customCommand"] = json!(cmd);
-                params["customArgs"] = json!(custom_args);
-            }
-            if !profile.env.is_empty() {
-                params["env"] = json!(profile.env);
-            }
-            params
-        };
+        let build_params =
+            |target, fallback_id| Self::connection_params(workspace, profile, target, fallback_id);
         on_event(AcpEvent::Started);
         match engine.call("client/connect", build_params(&runtime, fallback)) {
             Ok(_) => Ok(()),

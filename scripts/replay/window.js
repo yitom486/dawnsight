@@ -158,6 +158,54 @@
       check(rewatch.claims.find(c => c.title === "later").occurred.positionMs === 14000, "missing watched occurrence");
       check(titles(await archive("full_series")) === "early,later,replay,skipped", "fixture incomplete");
       await report("check strict and rewatch evidence");
+      key("Space");
+      await wait("pause after drag", async () => (await state()).status === "Paused");
+      const beforeSeek = (await state()).currentTimeMs;
+      key("ArrowLeft");
+      await atRest(beforeSeek - 5000);
+      const questionAt = (await state()).currentTimeMs;
+      button("已看问答").click();
+      await wait("strict chat", () => byText("严格"));
+      check(!document.body.innerText.includes("两句台词互相矛盾"), "old chat visible");
+      const ask = async (text) => {
+        const input = await wait("watched composer", () => document.querySelector("textarea:not(:disabled)"));
+        setter.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await delay(100);
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+      };
+      await ask("严格提问");
+      await wait("strict quote", () => byText("门铃响了"));
+      check(!byText("有人开门") && !byText("签收单"), "strict evidence leaked");
+      await ask("中断测试");
+      const marked = async name => (await fetch("/" + name, {
+        headers: { "X-Replay-Test": window.fixture.token },
+      })).status === 204;
+      await wait("pending ACP turn", () => marked("waiting"));
+      byText("取消提问").click();
+      await wait("peer received interrupt", () => marked("interrupted"));
+      await wait("watched question stopped", () => document.body.innerText.includes("已取消 AI 会话"));
+      await report("check watched turn interrupt delivered to peer");
+      await ask("伪造卡片");
+      await wait("forged card refused", () => document.body.innerText.includes("回答未通过台词核验"));
+      check(!document.body.innerText.includes("不能显示的文本"), "raw output leaked");
+      byText("二刷").click();
+      await wait("rewatch mode", () => byText("二刷")?.getAttribute("aria-pressed") === "true");
+      await ask("二刷提问");
+      await wait("rewatch quote", () => byText("有人开门"));
+      await atRest(questionAt);
+      byText("有人开门").click();
+      await wait("rewatch beyond question", async () => {
+        const s = await state();
+        return s.replay && near(s.replay.returnMs, questionAt) && s.currentTimeMs >= 31000;
+      });
+      await atRest(questionAt);
+      byText("严格").click();
+      await wait("clear rewatch result", () => !byText("有人开门"));
+      button("返回普通对话").click();
+      await wait("restore chat", () => document.body.innerText.includes("两句台词互相矛盾"));
+      check(!document.body.innerText.includes("二刷提问"), "watched chat stored in normal thread");
+      await report("check isolated strict, forged card refusal and later watched replay");
       await start();
       button("下一个").click();
       await wait("second file", async () => (await state()).currentFile?.endsWith("second.mp4"));

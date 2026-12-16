@@ -117,6 +117,7 @@ import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat
 import { ContextView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 import { ChatEmptyState } from "@yitom/chat-ui";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
+import { WatchedChat } from "./WatchedChat";
 import { ReplayAnswer } from "./ReplayAnswer";
 import { SaveAnswerNote } from "./SaveAnswerNote";
 import { localEvidenceSource, parseChapterEvidence } from "../chapterEvidence";
@@ -284,6 +285,7 @@ export function AcpPanel() {
   const [draft, setDraft] = useState(initialRestore?.draft ?? "");
   // 粘贴图片附件：随下一条发送（或排队），发送/建新/切换即清空，不落盘。
   const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
+  const [watched, setWatched] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [steeringToken, setSteeringToken] = useState<string | null>(null);
@@ -1446,6 +1448,17 @@ export function AcpPanel() {
     </div>
   );
 
+  if (watched) {
+    return (
+      <WatchedChat
+        key={JSON.stringify([currentFile, activeProfileId, videoContext?.subtitleChoiceId])}
+        mediaPath={currentFile}
+        subtitleChoiceId={videoContext?.subtitleChoiceId}
+        onExit={() => setWatched(false)}
+      />
+    );
+  }
+
   return (
     <ChatShell data-chat-shell={listKey}>
       <div className="sticky top-0 z-20 shrink-0 bg-card">
@@ -1475,6 +1488,8 @@ export function AcpPanel() {
             }
             historyCount={history.historyRows.length}
             onNewChat={startNewChat}
+            onWatchedChat={currentFile && !/^https?:\/\//i.test(currentFile)
+              ? () => setWatched(true) : undefined}
             onOpenHistory={() => {
               setQuickNoteOpen(false);
               history.handleHistoryOpenChange(!history.historyOpen);

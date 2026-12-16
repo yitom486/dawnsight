@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   Plus,
   StickyNote,
+  ShieldCheck,
 } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 
@@ -45,6 +46,7 @@ type Props = {
   onSwitchProfile?: (id: string) => void;
   onQuickNoteOpenChange?: (open: boolean) => void;
   onQuickNoteSaved?: () => void;
+  onWatchedChat?: () => void;
   onNewChat: () => void;
   onOpenHistory?: () => void;
   onReconnect?: () => void;
@@ -93,6 +95,7 @@ export function ChatToolbar({
   onQuickNoteOpenChange,
   onQuickNoteSaved,
   onNewChat,
+  onWatchedChat,
   onOpenHistory,
   onReconnect,
 }: Props) {
@@ -192,6 +195,19 @@ export function ChatToolbar({
           onClick={onReconnect}
         >
           重连
+        </Button>
+      ) : null}
+      {onWatchedChat ? (
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7"
+          disabled={busy}
+          aria-label="已看问答"
+          title="已看问答 · 只查已看过的本集台词"
+          onClick={onWatchedChat}
+        >
+          <ShieldCheck className="size-4" />
         </Button>
       ) : null}
       {onOpenHistory ? (
