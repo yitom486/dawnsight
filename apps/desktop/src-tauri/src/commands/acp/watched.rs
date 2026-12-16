@@ -1,5 +1,7 @@
 //! Local, one-shot, watched-only chat. The ordinary chat snapshot, remote
 //! history, media descriptions, notes and attachments never enter this path.
+pub(crate) mod series;
+use crate::state::replay::{WatchedAnswer, WatchedPlan};
 use crate::{
     acp::{AcpClientSettings, AcpError, AgentProfilesHint},
     mcp::{
@@ -12,6 +14,7 @@ use crate::{
     },
 };
 use serde::Deserialize;
+use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 #[derive(Deserialize)]
@@ -24,6 +27,8 @@ pub(crate) struct Question {
     subtitle_choice_id: String,
     mode: WatchMode,
     text: String,
+    #[serde(default)]
+    sources: Vec<series::Source>,
 }
 
 fn stale() -> AcpError {
@@ -33,6 +38,14 @@ fn stale() -> AcpError {
 #[tauri::command]
 pub(crate) fn acp_watched_cancel(state: State<'_, AppState>, request_id: String) {
     state.watched_chat.cancel(&request_id);
+    if let Ok(mut slot) = state.replays.watched.lock() {
+        if slot
+            .as_ref()
+            .is_some_and(|answer| answer.request == request_id)
+        {
+            slot.take();
+        }
+    }
 }
 
 #[tauri::command]
@@ -57,7 +70,19 @@ pub(crate) async fn acp_watched_prompt(
     }
     // Register before dispatching blocking work so an immediate cancel
     // can find the request even when the worker queue is saturated.
-    let lease = app.state::<AppState>().watched_chat.begin(q.request_id)?;
+    if q.sources.len() > 3 {
+        return Err(AcpError::bad_request("最多同时添加三集"));
+    }
+    let lease = app
+        .state::<AppState>()
+        .watched_chat
+        .begin(q.request_id.clone())?;
+    app.state::<AppState>()
+        .replays
+        .watched
+        .lock()
+        .map_err(|_| stale())?
+        .take();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         lease.check()?;
@@ -80,10 +105,6 @@ pub(crate) async fn acp_watched_prompt(
         state
             .flush_watched()
             .map_err(|_| AcpError::bad_request("无法保存观看记录，请稍后重试"))?;
-        let coverage = open_library_database()
-            .ok()
-            .and_then(|db| db.watched(&media_key(&file)).ok())
-            .ok_or_else(|| AcpError::bad_request("无法读取观看记录，请稍后重试"))?;
         let mut snapshot = DawnsightMcpSnapshot::empty();
         snapshot.anchor = Some(PromptAnchor {
             media_path: q.media_path.clone(),
@@ -95,7 +116,7 @@ pub(crate) async fn acp_watched_prompt(
             position_ms,
             duration_ms: Some(s.duration_ms),
             sent_at_ms: snapshot.updated_at_ms,
-            subtitle_choice_id: Some(q.subtitle_choice_id),
+            subtitle_choice_id: Some(q.subtitle_choice_id.clone()),
             transcript_window_radius_sec: None,
             max_spoiler_scope: None,
         });
@@ -105,8 +126,6 @@ pub(crate) async fn acp_watched_prompt(
             library_warmed_turn: 0,
             library_warm_every: 0,
         });
-        let offer = WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage)
-            .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
         let check = || {
             lease.check()?;
             let (current, _, revision, now) = active()?;
@@ -119,19 +138,46 @@ pub(crate) async fn acp_watched_prompt(
             Ok(())
         };
         check()?;
-        if offer.is_empty() {
-            return Err(AcpError::bad_request("当前范围内还没有完整看过的台词"));
-        }
-        let output = lease.ask(&profiles, &client_settings, offer.prompt(q.text.trim()))?;
-        check()?;
-        let answer = offer
-            .select(&media, &output)
-            .map_err(|_| AcpError::bad_request("回答未通过台词核验，请重新提问"))?;
+        let rejected = || AcpError::bad_request("回答未通过台词核验，请重新提问");
+        let answer = if q.sources.is_empty() {
+            let coverage = open_library_database()
+                .ok()
+                .and_then(|db| db.watched(&media_key(&file)).ok())
+                .ok_or_else(|| AcpError::bad_request("无法读取观看记录，请稍后重试"))?;
+            let offer = WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage)
+                .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
+            if offer.is_empty() {
+                return Err(AcpError::bad_request("当前范围内还没有完整看过的台词"));
+            }
+            check()?;
+            let output = lease.ask(&profiles, &client_settings, offer.prompt(q.text.trim()))?;
+            check()?;
+            offer
+                .select(&media, &output)
+                .map_err(|_| rejected())?
+                .map(|(preview, plan)| (preview, WatchedPlan::Single(Arc::new(plan))))
+        } else {
+            let (scope, offer) = series::prepare(&app, &q, &snapshot, epoch, &lease)?;
+            series::verify(&state, &scope, &q.media_path)?;
+            check()?;
+            let output = lease.ask(&profiles, &client_settings, offer.prompt(q.text.trim()))?;
+            check()?;
+            let selected = offer.select(&output).map_err(|_| rejected())?;
+            series::verify(&state, &scope, &q.media_path)?;
+            selected.map(|(preview, plan)| (preview, WatchedPlan::Series(scope, plan)))
+        };
         check()?;
         let Some((preview, plan)) = answer else {
             return Ok(None);
         };
-        state.replays.insert(epoch, plan).ok_or_else(stale)?;
+        let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
+        lease.check()?;
+        *slot = Some(Arc::new(WatchedAnswer {
+            request: q.request_id,
+            id: preview.id.clone(),
+            epoch,
+            plan,
+        }));
         Ok(Some(preview))
     })
     .await

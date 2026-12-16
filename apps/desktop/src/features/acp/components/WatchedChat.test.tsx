@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "@/features/player";
 import { WatchedChat } from "./WatchedChat";
 
-const { ask, cancel } = vi.hoisted(() => ({ ask: vi.fn(), cancel: vi.fn() }));
-vi.mock("../api", () => ({ askWatchedDialogue: ask, cancelWatchedDialogue: cancel }));
+const { ask, cancel, episodes, tracks } = vi.hoisted(() => ({ ask: vi.fn(), cancel: vi.fn(), episodes: vi.fn(), tracks: vi.fn() }));
+vi.mock("../api", () => ({ askWatchedDialogue: ask, cancelWatchedDialogue: cancel, watchedEpisodes: episodes, watchedTracks: tracks }));
 
 const replay = {
   id: "first", totalMs: 1000, omissions: [],
@@ -101,4 +101,46 @@ it("discards a completion racing the cancel request without claiming remote canc
   expect(screen.queryByText("门铃响了。")).toBeNull();
   expect(screen.getByRole("alert").textContent).toContain("已丢弃结果");
   expect(cancel).toHaveBeenCalledWith(ask.mock.calls[0][0].requestId);
+});
+
+it("opts into one track per episode, keeps the draft and revokes the preview on removal", async () => {
+  episodes.mockResolvedValue([[1, 1]]);
+  tracks.mockResolvedValue([{ token: "opaque", label: "字幕 1 · 外挂" }]);
+  ask.mockResolvedValue({ ...replay, segments: [{ ...replay.segments[0], episode: [1, 1] }] });
+  mount();
+  expect(episodes).not.toHaveBeenCalled();
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "谁？" } });
+  fireEvent.click(screen.getByText("添加剧集"));
+  fireEvent.click(await screen.findByText("第1季 第1集"));
+  expect(tracks).toHaveBeenCalledWith("/clip.mp4", "strict", 1, 1);
+  fireEvent.click(await screen.findByText("字幕 1 · 外挂"));
+  expect(ask).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+  await screen.findByText("门铃响了。");
+  expect(screen.getByText(/第1季 第1集 0:05–0:06/)).toBeTruthy();
+  expect(ask.mock.calls[0][0]).toMatchObject({
+    text: "谁？", sources: [{ season: 1, episode: 1, token: "opaque" }],
+  });
+  expect(ask.mock.calls[0][0].sources[0]).not.toHaveProperty("label");
+  fireEvent.click(screen.getByLabelText("移除第1季 第1集"));
+  expect(cancel).toHaveBeenCalledWith(ask.mock.calls[0][0].requestId);
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+});
+
+it("drops late track results on mode change and keeps diagnostics private", async () => {
+  let finish!: (value: unknown) => void;
+  episodes.mockResolvedValue([[2, 4]]);
+  tracks.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  fireEvent.click(screen.getByText("二刷"));
+  fireEvent.click(screen.getByText("添加剧集"));
+  fireEvent.click(await screen.findByText("第2季 第4集"));
+  fireEvent.click(screen.getByText("严格"));
+  await act(async () => finish([{ token: "private", label: "后集字幕" }]));
+  expect(screen.queryByText("后集字幕")).toBeNull();
+  episodes.mockRejectedValue({ code: "BadRequest", message: "请重新选择", details: "private" });
+  fireEvent.click(screen.getByText("添加剧集"));
+  expect((await screen.findByRole("alert")).textContent).toBe("请重新选择");
+  expect(ask).not.toHaveBeenCalled();
 });

@@ -6,7 +6,7 @@
 mod chat;
 mod watched;
 pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
-pub use watched::{WatchMode, WatchedOffer};
+pub use watched::{SeriesOffer, SeriesPlan, WatchMode, WatchedOffer};
 mod sources;
 #[cfg(test)]
 mod tests;

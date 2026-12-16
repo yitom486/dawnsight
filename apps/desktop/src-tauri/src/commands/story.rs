@@ -6,7 +6,7 @@
 //! automated agent overwrites.
 
 pub(crate) mod knowledge;
-mod watched;
+pub(crate) mod watched;
 use std::collections::HashSet;
 use std::path::Path;
 use tauri::Manager;

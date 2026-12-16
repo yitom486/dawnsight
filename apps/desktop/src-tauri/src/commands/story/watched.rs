@@ -265,6 +265,34 @@ pub(super) fn archive(
     Ok(dto)
 }
 
+pub(crate) struct VerifiedSeries {
+    pub id: String,
+    pub current: Episode,
+    pub files: HashMap<Episode, FileRevision>,
+}
+
+pub(crate) fn verified_series(
+    state: &AppState,
+    db: &Database,
+    path: &str,
+    file: &FileRevision,
+) -> Result<VerifiedSeries, LibraryError> {
+    let resolved = super::resolve_media_series(&state.library, path)?;
+    let current = (resolved.current_season, resolved.current_episode);
+    let files = verified_files(db, &resolved, file)?;
+    if !resolved.is_series
+        || !resolved.series_stable_id.starts_with("tmdb:tv:")
+        || files.get(&current) != Some(file)
+    {
+        return Err(LibraryError::invalid_input("请先在媒体库中匹配当前剧集"));
+    }
+    Ok(VerifiedSeries {
+        id: resolved.series_stable_id,
+        current,
+        files,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

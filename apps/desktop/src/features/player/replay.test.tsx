@@ -11,7 +11,7 @@ const { controlReplay } = vi.hoisted(() => ({ controlReplay: vi.fn().mockResolve
 vi.mock("./api", () => ({ controlReplay }));
 vi.mock("./surfaceBridge", () => ({ ensureSurfaceBounds: vi.fn() }));
 
-const replay = { id: 7, index: 1, count: 2, returnMs: 97000, restoreFailed: false, returning: false };
+const replay = { id: 7, index: 1, count: 2, returnMs: 97000, archiveAnchor: false, restoreFailed: false, returning: false };
 const snapshot = { ...IDLE_SNAPSHOT, replay, revision: 10, currentTimeMs: 2000, currentFile: "/a.mp4", status: "Playing", durationMs: 120000 };
 
 afterEach(() => {

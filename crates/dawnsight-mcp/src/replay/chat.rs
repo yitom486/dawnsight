@@ -19,6 +19,8 @@ pub struct ReplayPreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DialoguePreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) episode: Option<(u32, u32)>,
     start_ms: u64,
     end_ms: u64,
     quote: String,
@@ -110,6 +112,7 @@ impl ReplayTurn {
                 .segments
                 .into_iter()
                 .map(|segment| DialoguePreview {
+                    episode: None,
                     start_ms: segment.source.start_ms,
                     end_ms: segment.source.end_ms,
                     quote: segment.explanation,

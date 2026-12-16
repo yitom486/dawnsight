@@ -46,8 +46,12 @@ pub(super) fn exercise(p: &mut PlayerService) {
     let start = ticket(p);
     let at = start.at;
     p.take_played_spans();
-    p.start_episode_replay(start, at, vec![clip(&away, 1), clip(&home, 2)])
-        .unwrap();
+    p.start_episode_replay(
+        start,
+        EpisodeAnchor::Archive(at),
+        vec![clip(&away, 1), clip(&home, 2)],
+    )
+    .unwrap();
     for idx in 0..2 {
         until(p, |p| {
             p.snapshot
@@ -75,7 +79,7 @@ pub(super) fn exercise(p: &mut PlayerService) {
     for file in [&away, &*home] {
         assert!(spans.iter().any(|s| *s.media == *file));
     }
-    p.start_episode_replay(ticket(p), at, vec![clip(&away, 1)])
+    p.start_episode_replay(ticket(p), EpisodeAnchor::Archive(at), vec![clip(&away, 1)])
         .unwrap();
     let id = p.snapshot.replay.as_ref().unwrap().id;
     p.control_replay(id, ReplayAction::Return).unwrap();
@@ -84,7 +88,7 @@ pub(super) fn exercise(p: &mut PlayerService) {
     assert!(p.get_position().abs_diff(at) < 100);
     // Loss of the original between selection and return must not
     // silently bind the target to the origin. Retry after recovery.
-    p.start_episode_replay(ticket(p), at, vec![clip(&away, 1)])
+    p.start_episode_replay(ticket(p), EpisodeAnchor::Archive(at), vec![clip(&away, 1)])
         .unwrap();
     until(p, |p| !p.holding_seek() && p.get_position() > 530);
     let id = p.snapshot.replay.as_ref().unwrap().id;
@@ -106,7 +110,7 @@ pub(super) fn exercise(p: &mut PlayerService) {
     until(p, |p| !p.replaying());
     assert!(p.get_position().abs_diff(at) < 100);
     p.play().unwrap();
-    p.start_episode_replay(ticket(p), at, vec![clip(&away, 1)])
+    p.start_episode_replay(ticket(p), EpisodeAnchor::Archive(at), vec![clip(&away, 1)])
         .unwrap();
     until(p, |p| !p.holding_seek() && p.get_position() > 530);
     let id = p.snapshot.replay.as_ref().unwrap().id;
@@ -114,7 +118,7 @@ pub(super) fn exercise(p: &mut PlayerService) {
     until(p, |p| !p.replaying());
     assert_eq!(p.get_state(), PlayerState::Playing);
     p.pause().unwrap();
-    p.start_episode_replay(ticket(p), at, vec![clip(&away, 1)])
+    p.start_episode_replay(ticket(p), EpisodeAnchor::Archive(at), vec![clip(&away, 1)])
         .unwrap();
     until(p, |p| !p.holding_seek() && p.get_position() > 530);
     let id = p.snapshot.replay.as_ref().unwrap().id;

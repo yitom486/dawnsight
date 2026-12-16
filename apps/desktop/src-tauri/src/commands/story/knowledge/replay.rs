@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     media::MediaInspector,
-    player::service::replay::{EpisodeClip, Subtitle},
+    player::service::replay::{EpisodeAnchor, EpisodeClip, Subtitle},
 };
 use std::collections::HashSet;
 
@@ -23,7 +23,7 @@ fn invalid() -> LibraryError {
     LibraryError::invalid_input("回看来源或观看范围已变化，请刷新剧情档案")
 }
 
-pub(super) fn track(choice: &str) -> Option<Subtitle> {
+pub(crate) fn track(choice: &str) -> Option<Subtitle> {
     if let Some(index) = choice.strip_prefix("embedded:") {
         return Some(Subtitle::Embedded(index.parse::<u32>().ok()?.into()));
     }
@@ -117,7 +117,11 @@ pub(crate) async fn story_knowledge_replay(
                 {
                     return Ok(false);
                 }
-                let event = p.start_episode_replay(ticket, input.position_ms, clips)?;
+                let event = p.start_episode_replay(
+                    ticket,
+                    EpisodeAnchor::Archive(input.position_ms),
+                    clips,
+                )?;
                 state.emit(event);
                 Ok(true)
             })

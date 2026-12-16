@@ -318,7 +318,7 @@ export type ChatShortcutTaskId =
 
 export type ReplayPreview = {
   id: string;
-  segments: { startMs: number; endMs: number; quote: string }[];
+  segments: { episode?: [number, number]; startMs: number; endMs: number; quote: string }[];
   totalMs: number;
   omissions: string[];
 };

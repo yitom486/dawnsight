@@ -111,6 +111,9 @@
       });
       await delay(2200);
       check((await state()).currentTimeMs < 20000, "late return after manual seek");
+      // A WebView timer can elapse while native playback is stalled. Wait for
+      // the actual playhead to cross the whole fixture cue before the next seek.
+      await wait("played past E01 first cue", async () => (await state()).currentTimeMs >= 15000);
       await report("check manual takeover");
       await start();
       key("KeyF");
@@ -143,6 +146,7 @@
       });
       await delay(2400);
       check((await state()).currentTimeMs >= 29000, "late return after drag");
+      await wait("played past E01 later cue", async () => (await state()).currentTimeMs >= 32000);
       key("Escape");
       await wait("leave fullscreen", async () => !(await fullscreen()));
       await report("check fullscreen drag");
@@ -153,7 +157,8 @@
       check(initial.coverage.watchedMs >= 2000, "missing current coverage");
       await report("seed " + initial.seriesStableId);
       const titles = (data) => data.claims.map(c => c.title).sort().join(",");
-      check(titles(await archive("strict")) === "early", "strict archive exposed unseen evidence");
+      const visible = titles(await archive("strict"));
+      check(visible === "early", "unexpected strict archive selection " + JSON.stringify(visible));
       const rewatch = await archive("rewatch");
       check(titles(rewatch) === "early,later", "rewatch did not preserve gaps");
       check(!rewatch.claims.find(c => c.title === "early").occurred, "revealed skipped occurrence");
@@ -308,6 +313,82 @@
       try { await replay((await state()).revision); } catch (e) { refused = e.code === "InvalidInput"; }
       check(refused && !(await state()).replay, "removed mark still playable");
       await report("check cross-episode preview, stale source rejection, queue and progress");
+      button("文稿").click();
+      await wait("second subtitle selected", () => byText("second.srt"));
+      button("打开 AI 对话").click();
+      (await wait("watched entry", () => button("已看问答"))).click();
+      (await wait("episode picker", () => byText("添加剧集"))).click();
+      (await wait("earlier watched episode", () => byText("第1季 第1集"))).click();
+      (await wait("sidecar option", () => byText("字幕 1 · 外挂"))).click();
+      await wait("episode selected", () => button("移除第1季 第1集"));
+      const episode = { season: 1, episode: 1 };
+      const [choice] = await invoke("acp_watched_tracks", { mediaPath, mode: "strict", ...episode });
+      check(choice.token && !/first|sidecar:|\//.test(JSON.stringify(choice)), "track leaked a path");
+      const selected = { ...episode, token: choice.token };
+      const mustReject = async (mode, sources) => {
+        try {
+          await invoke("acp_watched_prompt", {
+            question: { mediaPath, mode, sources, requestId: crypto.randomUUID(), revision: (await state()).revision,
+              positionMs, text: "无效来源", subtitleChoiceId: current.choiceId },
+            profiles: { activeProfileId: "fixture", profiles: [] }, clientSettings: {},
+          });
+        } catch (error) {
+          if (error.message?.includes("无法核验所选剧集")) return;
+          throw Error("unexpected validation failure " + JSON.stringify(error));
+        }
+        throw Error("accepted invalid scope");
+      };
+      await mustReject("rewatch", [selected]);
+      await mustReject("strict", [{ ...selected, token: "invented" }]);
+      await mustReject("strict", [selected, selected]);
+      await mustReject("strict", [{ ...selected, episode: 2 }]);
+      await report("check forged, duplicate, wrong-mode and wrong-episode tokens rejected");
+      await ask("两集里谁开了门");
+      const answer = await wait("three watched quotes", () => byText("看原片 · 3 段"));
+      for (const [line, episode] of [["有人开门", 1], ["我也知道了", 2], ["门铃响了", 1]]) {
+        check(byText(line)?.textContent.includes("第1季 第" + episode + "集"), "quote missing episode " + line);
+      }
+      await atRest(positionMs);
+      key("ArrowRight");
+      await atRest(positionMs + 5000);
+      const clicked = (await state()).currentTimeMs;
+      answer.click();
+      for (const [index, ep, at] of [[0, 1, 31000], [1, 2, 800], [2, 1, 14000]]) {
+        await wait("answer clip " + index, async () => {
+          const s = await state();
+          return s.currentFile === mediaPath && s.replay?.index === index && !s.replay.returning &&
+            s.replay.episodeLabel === "第1季 第" + ep + "集" && near(s.currentTimeMs, clicked) &&
+            s.replay.episodePositionMs != null && near(s.replay.episodePositionMs, at);
+        });
+      }
+      await atRest(clicked);
+      check(progress()[path].positionMs === firstProgress && near(progress()[mediaPath].positionMs, clicked),
+        "watched question polluted progress");
+      (await wait("enabled single clip", () => !byText("门铃响了")?.disabled && byText("门铃响了"))).click();
+      await wait("single selected clip", async () => {
+        const r = (await state()).replay;
+        return r?.count === 1 && r.episodePositionMs != null && near(r.episodePositionMs, 14000);
+      });
+      (await wait("question anchor", () => byText("回到提问点"))).click();
+      await atRest(positionMs);
+      await report("change earlier");
+      (await wait("old result", () => !answer.disabled && answer)).click();
+      await wait("reject edited subtitle", () => document.body.innerText.includes("跨集引用或已看范围已失效"));
+      check(!(await state()).replay, "stale watched plan played");
+      await report("restore");
+      button("移除第1季 第1集").click();
+      await wait("removed watched answer", () => !byText("看原片 · 3 段"));
+      await report("check cross-episode watched dialogue, interleaved queue, anchors, progress and stale subtitle");
+      await mustReject("strict", [selected]);
+      button("上一个").click();
+      await wait("back to E01", async () => {
+        const s = await state();
+        return s.currentFile === path && ["Playing", "Paused"].includes(s.status) && s.durationMs > 30000;
+      });
+      const list = mode => invoke("acp_watched_episodes", { mediaPath: path, mode });
+      check((await list("strict")).length === 0, "later episode disclosed in strict mode");
+      check(JSON.stringify(await list("rewatch")) === "[[1,2]]", "watched later episode missing");
+      await report("check strict hides watched later episode, rewatch lists it");
     }
   }
   window.addEventListener("load", async () => {

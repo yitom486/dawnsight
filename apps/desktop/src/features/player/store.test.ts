@@ -114,7 +114,7 @@ describe("paused cold restore", () => {
 
 it.each(["event", "command"])("preserves progress through episode takeover with %s arriving first", (first) => {
   const origin = { ...IDLE_SNAPSHOT, currentFile: "/b.mp4", status: "Playing", revision: 51, currentTimeMs: 29000,
-    replay: { id: 50, index: 0, count: 2, returnMs: 29000, episodeLabel: "第1季 第1集", episodePositionMs: 14000, returning: false, restoreFailed: false } };
+    replay: { id: 50, index: 0, count: 2, returnMs: 29000, episodeLabel: "第1季 第1集", episodePositionMs: 14000, returning: false, archiveAnchor: false, restoreFailed: false } };
   usePlayerStore.setState({ ...origin, isSeeking: false, playlist: ["/a.mp4", "/b.mp4"], playlistIndex: 1 });
   expect(persistedPosition(usePlayerStore.getState())).toBe(29000);
   const snapshot = { ...origin, replay: null, currentTimeMs: 14000, currentFile: "/a.mp4", revision: 53 };

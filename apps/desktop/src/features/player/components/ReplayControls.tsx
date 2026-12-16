@@ -20,7 +20,7 @@ export function ReplayControls() {
       <Button variant="secondary" size="sm" disabled={replay.returning} onClick={() => handle("return")}>
         {replay.restoreFailed ? "重试返回" : "结束并返回"} {formatTime(replay.returnMs)}
       </Button>
-      <Button variant="ghost" size="sm" disabled={replay.returning} onClick={() => handle("question")}>{replay.episodeLabel ? "回到档案位置" : "回到提问点"}</Button>
+      <Button variant="ghost" size="sm" disabled={replay.returning} onClick={() => handle("question")}>{replay.archiveAnchor ? "回到档案位置" : "回到提问点"}</Button>
       <Button variant="ghost" size="sm" disabled={!!replay.episodeLabel && replay.episodePositionMs == null && !replay.restoreFailed} onClick={() => handle("continue")}>从这里继续</Button>
     </div>
   );

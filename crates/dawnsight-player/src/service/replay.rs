@@ -5,7 +5,7 @@ mod episode;
 mod native_episode;
 use super::*;
 use crate::{model::ReplayStatus, MediaSource, PlayerErrorCode};
-pub use episode::{EpisodeClip, Subtitle};
+pub use episode::{EpisodeAnchor, EpisodeClip, Subtitle};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -173,6 +173,7 @@ impl PlayerService {
             return_ms: ticket.at,
             restore_failed: false,
             returning: false,
+            archive_anchor: journey.as_ref().is_some_and(|j| j.archive_anchor),
             episode_label: None,
             episode_position_ms: None,
             episode_duration_ms: None,

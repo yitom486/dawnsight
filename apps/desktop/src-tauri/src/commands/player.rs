@@ -412,6 +412,9 @@ pub async fn player_start_replay(
     index: Option<usize>,
 ) -> Result<(), PlayerError> {
     on_worker(app, move |state| {
+        if id.starts_with("series-") {
+            return super::acp::watched::series::start(state, &id, index);
+        }
         let (epoch, plan) = state.replays.get(&id).ok_or_else(|| {
             PlayerError::new(
                 crate::player::PlayerErrorCode::InvalidState,
@@ -449,6 +452,13 @@ pub async fn player_start_replay(
             }
         }
         state.with_player(|player| {
+            if plan.watch_scope().is_some() && state.replays.get(&id).is_none() {
+                return Err(PlayerError::new(
+                    crate::player::PlayerErrorCode::InvalidState,
+                    "原片引用已失效，请重新提问",
+                    None,
+                ));
+            }
             state.emit(if let Some(coverage) = rewatch {
                 player.start_verified_rewatch(
                     ticket,

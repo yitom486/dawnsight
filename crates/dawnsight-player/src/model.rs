@@ -26,6 +26,8 @@ pub struct ReplayStatus {
     pub return_ms: u64,
     pub restore_failed: bool,
     pub returning: bool,
+    #[serde(default)]
+    pub archive_anchor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

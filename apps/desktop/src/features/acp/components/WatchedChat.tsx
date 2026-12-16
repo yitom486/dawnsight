@@ -11,6 +11,7 @@ import { errorMessage, formatTime } from "@/lib/format";
 import { askWatchedDialogue, cancelWatchedDialogue } from "../api";
 import { useTypingPlaybackAnchor } from "../typingPlaybackAnchor";
 import type { ReplayPreview } from "../types";
+import { WatchedSources, type Selection } from "./WatchedSources";
 import { ReplayAnswer } from "./ReplayAnswer";
 
 type Props = {
@@ -45,6 +46,8 @@ export function WatchedChat(props: Props) {
 }
 
 function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: Mode }) {
+  const [sources, setSources] = useState<Selection[]>([]);
+  const granted = useRef<string | null>(null);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -61,7 +64,14 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
   const hidden = position !== null && !!answer && position < answer.anchor;
   const missing = !mediaPath || !subtitleChoiceId || !/^(sidecar|embedded):/.test(subtitleChoiceId);
 
+  const revoke = () => {
+    const id = granted.current;
+    granted.current = null;
+    if (id) void cancelWatchedDialogue(id).catch(() => {});
+  };
+
   useEffect(() => () => {
+    revoke();
     const turn = request.current;
     request.current = null;
     if (turn && !turn.cancelled) void cancelWatchedDialogue(turn.id).catch(() => {});
@@ -89,6 +99,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
     const id = crypto.randomUUID();
     const turn = { id, cancelled: false };
     request.current = turn;
+    revoke();
     setPending(true);
     setError("");
     setAnswer(undefined);
@@ -97,7 +108,9 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
     try {
       const { activeProfileId, profiles } = useAcpProfilesStore.getState();
       const replay = await askWatchedDialogue(
-        { requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor },
+        { requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
+          ...(sources.length ? { sources: sources.map(({ season, episode, token }) => ({ season, episode, token })) } : {}),
+        },
         profilesHintFromStore(activeProfileId, profiles),
         clientSettingsFromStore(useAcpSettingsStore.getState()),
       );
@@ -106,6 +119,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
         setError("取消前回答已完成，已丢弃结果");
         return;
       }
+      if (replay) granted.current = id;
       setAnswer({ text, anchor, replay });
       setDraft("");
     } catch (cause) {
@@ -124,11 +138,21 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
       <div className="flex items-start gap-2 border-y py-3 text-xs leading-relaxed text-muted-foreground">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" />
         <p>
-          {mode === "strict" ? "只查提问位置之前完整看过的台词。" : "也查本集后面已经看过的台词。"}
-          每次独立提问，最多查询离提问位置最近的 96 句。只显示原句，不读取聊天历史或画面。
+          {mode === "strict" ? "只查提问点前完整看过的台词，可添加前集。" : "也查提问点后看过的台词，可添加后续剧集。"}
+          每次独立提问，所选各集共查最多 96 句。只显示原句，不读取聊天历史或画面。
         </p>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-sm">
+        {!missing && (
+          <WatchedSources mediaPath={mediaPath} mode={mode} sources={sources} disabled={pending || blocked}
+            onChange={(next) => {
+              revoke();
+              setAnswer(undefined);
+              setError("");
+              setSources(next);
+            }}
+          />
+        )}
         {missing ? <p>请打开本地视频并选择本集的文本字幕。</p> : null}
         {pending && <p role="status">{cancelling ? "正在取消…" : "正在核对已看台词…"}</p>}
         {answer && (hidden ? <p>当前进度早于提问位置，已隐藏上次回答。</p> : (
@@ -144,7 +168,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
       </div>
       <div className="pb-3">
         <AssistantComposer value={draft} disabled={missing || blocked || pending}
-          placeholder={blocked ? "请先结束回看或定位" : "用本集台词回答问题…"}
+          placeholder={blocked ? "请先结束回看或定位" : sources.length ? "用所选各集的台词回答问题…" : "用本集台词回答问题…"}
           onChange={(value) => { setDraft(value); handleDraftChange(value); }}
           onSend={() => void send()}
           controls={pending && <Button size="sm" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>取消提问</Button>}

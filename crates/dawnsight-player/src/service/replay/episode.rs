@@ -5,6 +5,11 @@ pub use crate::mpv::player::episode::Subtitle;
 use crate::mpv::player::episode::Tracks;
 use dawnsight_core::media_source::FileRevision;
 
+pub enum EpisodeAnchor {
+    Question(u64),
+    Archive(u64),
+}
+
 pub struct EpisodeClip {
     pub file: FileRevision,
     pub season: u32,
@@ -15,6 +20,7 @@ pub struct EpisodeClip {
 }
 
 pub(super) struct Journey {
+    pub(super) archive_anchor: bool,
     pub(super) origin: FileRevision,
     pub(super) origin_duration: u64,
     tracks: Tracks,
@@ -105,7 +111,7 @@ impl PlayerService {
     pub fn start_episode_replay(
         &mut self,
         ticket: Ticket,
-        anchor: u64,
+        anchor: EpisodeAnchor,
         clips: Vec<EpisodeClip>,
     ) -> Result<PlayerEvent, PlayerError> {
         if clips.is_empty() || clips.len() > 6 {
@@ -129,11 +135,16 @@ impl PlayerService {
             .as_ref()
             .ok_or_else(unavailable)?
             .replay_tracks()?;
+        let (anchor, archive_anchor) = match anchor {
+            EpisodeAnchor::Question(at) => (at, false),
+            EpisodeAnchor::Archive(at) => (at, true),
+        };
         self.begin_replay(
             ticket,
             anchor,
             ranges,
             Some(Journey {
+                archive_anchor,
                 origin,
                 origin_duration: self.snapshot.duration_ms,
                 tracks,

@@ -28,7 +28,7 @@ export function ReplayAnswer({ replay }: { replay: ReplayPreview }) {
       )}
       {replay.segments.map((item, index) => (
         <Button
-          key={item.startMs + "-" + item.endMs}
+          key={`${item.episode?.join("-") ?? "local"}-${item.startMs}-${item.endMs}`}
           className="h-auto max-w-full whitespace-normal text-left text-xs font-normal"
           variant="ghost"
           size="sm"
@@ -36,7 +36,7 @@ export function ReplayAnswer({ replay }: { replay: ReplayPreview }) {
           onClick={() => void play(index)}
         >
           <span className="shrink-0 tabular-nums text-muted-foreground">
-            本集字幕 {formatTime(item.startMs)}–{formatTime(item.endMs)}
+            {item.episode ? `第${item.episode[0]}季 第${item.episode[1]}集` : "本集字幕"} {formatTime(item.startMs)}–{formatTime(item.endMs)}
           </span>
           <span className="line-clamp-2">{item.quote}</span>
         </Button>

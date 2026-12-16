@@ -40,6 +40,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       JSON.stringify({ id: "lines", type: "FrameStrip", props: { frames } }),
       "```",
     ].join("\n");
+    if (input.includes("Dawnsight watched-dialogue.v2")) {
+      const { cues, current, question } = JSON.parse(input.trim().split("\n").at(-1));
+      const valid = isolated && sequence === 1 && question === "两集里谁开了门"
+        && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|\.mp4|\.srt|sidecar:|startMs/.test(input)
+        && current.join() === "1,2" && cues.every(c => c.season === 1 && !c.afterAnchor)
+        && cues.map(c => c.episode + c.quote).join("") === "1门铃响了。1有人开门。2我也知道了。";
+      delta = valid ? JSON.stringify({ refs: [cues[1].ref, cues[2].ref, cues[0].ref] }) : "非法上下文";
+    }
     if (input.includes("Dawnsight watched-dialogue.v1")) {
       const { cues, question } = JSON.parse(input.trim().split("\n").at(-1));
       const valid = isolated && sequence === 1 && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|first.mp4/.test(input)

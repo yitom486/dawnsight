@@ -608,3 +608,84 @@ fn watched_rejects_generated_prose_card_data_and_stale_sources() {
     fs::write(f.dir.join("episode.mkv"), "replaced").unwrap();
     assert!(offer.select(&f.active, r#"{"refs":[]}"#).is_err());
 }
+
+#[test]
+fn watched_series_keeps_clocks_separate_and_rechecks_interleaved_refs() {
+    let mut a = Fixture::new("series-a");
+    let mut b = Fixture::new("series-b");
+    a.snapshot.anchor.as_mut().unwrap().episode = Some(1);
+    b.snapshot.anchor.as_mut().unwrap().episode = Some(2);
+    let parts = |mode| {
+        vec![
+            ((1, 2), watched_offer(&b, mode)),
+            ((1, 1), watched_offer(&a, mode)),
+        ]
+    };
+    assert!(SeriesOffer::new((1, 1), parts(WatchMode::Strict)).is_err());
+    let strict = SeriesOffer::new((1, 2), parts(WatchMode::Strict)).unwrap();
+    let prompt = strict.prompt("谁");
+    for forbidden in ["episode.mkv", "sidecar:", "我没到场", "未来台词", "startMs"] {
+        assert!(!prompt.contains(forbidden));
+    }
+    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    let key = &input["cues"][0]["ref"];
+    assert!(strict
+        .select(&json!({"refs":[key,key]}).to_string())
+        .is_err());
+    let offer = SeriesOffer::new((1, 1), parts(WatchMode::Rewatch)).unwrap();
+    let input: Value = serde_json::from_str(offer.prompt("谁").lines().last().unwrap()).unwrap();
+    let c = &input["cues"];
+    assert_eq!(c[0]["afterAnchor"], false);
+    assert_eq!(c[2]["afterAnchor"], true);
+    let (preview, plan) = offer
+        .select(&json!({"refs":[c[2]["ref"],c[0]["ref"],c[3]["ref"]]}).to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview.segments[1].episode, Some((1, 1)));
+    assert_eq!(preview.total_ms, 3300);
+    assert_eq!(
+        plan.recheck(None).unwrap(),
+        [
+            ((1, 2), 5000, 6500),
+            ((1, 1), 5000, 6500),
+            ((1, 2), 6900, 7200)
+        ]
+    );
+    assert_eq!(plan.recheck(Some(1)).unwrap(), [((1, 1), 5000, 6500)]);
+    assert!(plan.recheck(Some(3)).is_err());
+    fs::write(a.dir.join("episode.srt"), "").unwrap();
+    assert!(plan.recheck(None).is_err());
+}
+
+#[test]
+fn watched_series_rejects_swapped_coordinates_and_guessed_refs_outside_the_budget() {
+    let mut a = Fixture::new("budget-a");
+    let b = Fixture::new("budget-b");
+    a.snapshot.anchor.as_mut().unwrap().episode = Some(5);
+    let long = (0..96)
+        .map(|i| {
+            format!(
+                "{}\n00:00:05,{:03} --> 00:00:05,{:03}\n第{}句\n\n",
+                i + 1,
+                i * 10,
+                i * 10 + 8,
+                i
+            )
+        })
+        .collect::<String>();
+    fs::write(a.dir.join("episode.srt"), long).unwrap();
+    let strict = |f: &Fixture| watched_offer(f, WatchMode::Strict);
+    assert!(SeriesOffer::new((1, 6), vec![((1, 6), strict(&a)), ((1, 5), strict(&b))]).is_err());
+    let first = strict(&a);
+    let original: Value = serde_json::from_str(first.prompt("").lines().last().unwrap()).unwrap();
+    let guessed = &original["cues"][0]["ref"];
+    let offer = SeriesOffer::new((1, 6), vec![((1, 5), first), ((1, 6), strict(&b))]).unwrap();
+    let input: Value = serde_json::from_str(offer.prompt("").lines().last().unwrap()).unwrap();
+    let cues = input["cues"].as_array().unwrap();
+    assert_eq!(cues.len(), 96);
+    assert_eq!(cues[0]["quote"], "第1句");
+    assert_eq!(cues[95]["episode"], 6);
+    assert!(offer
+        .select(&json!({"refs":[cues[95]["ref"],guessed]}).to_string())
+        .is_err());
+}

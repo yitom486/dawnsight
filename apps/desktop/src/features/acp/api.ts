@@ -348,6 +348,7 @@ export function askWatchedDialogue(
     positionMs: number;
     text: string;
     mode: "strict" | "rewatch";
+    sources?: WatchedSource[];
   },
   profiles: AgentProfilesHint,
   clientSettings: AcpClientSettings,
@@ -357,4 +358,16 @@ export function askWatchedDialogue(
 
 export function cancelWatchedDialogue(requestId: string) {
   return invoke<void>("acp_watched_cancel", { requestId });
+}
+
+export type WatchedMode = "strict" | "rewatch";
+export type WatchedSource = { season: number; episode: number; token: string };
+export type WatchedTrack = { token: string; label: string };
+
+export function watchedEpisodes(mediaPath: string, mode: WatchedMode) {
+  return invoke<[number, number][]>("acp_watched_episodes", { mediaPath, mode });
+}
+
+export function watchedTracks(mediaPath: string, mode: WatchedMode, season: number, episode: number) {
+  return invoke<WatchedTrack[]>("acp_watched_tracks", { mediaPath, mode, season, episode });
 }

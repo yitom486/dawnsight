@@ -1,8 +1,10 @@
 //! One-shot dialogue selection. The agent receives no snapshot, history, tools,
 //! file names or absolute times. Only host-owned quotes reach the UI.
+mod series;
 use super::*;
 use dawnsight_library::WatchCoverage;
 use serde_json::json;
+pub use series::{SeriesOffer, SeriesPlan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,13 +91,14 @@ impl WatchedOffer {
         active: &MediaSource,
         response: &str,
     ) -> Result<Option<(ReplayPreview, ReplayPlan)>, Reason> {
-        if response.len() > 2048 {
-            return Err(Reason::Malformed);
-        }
-        let Selection { refs } = serde_json::from_str(response).map_err(|_| Reason::Malformed)?;
-        if refs.len() > 6 {
-            return Err(Reason::Malformed);
-        }
+        self.select_refs(active, parse_refs(response)?)
+    }
+
+    fn select_refs(
+        self,
+        active: &MediaSource,
+        refs: Vec<String>,
+    ) -> Result<Option<(ReplayPreview, ReplayPlan)>, Reason> {
         self.turn.check_media(active)?;
         if refs.is_empty() {
             return Ok(None);
@@ -122,4 +125,15 @@ impl WatchedOffer {
         }
         Ok(Some((preview, plan.ok_or(Reason::Unavailable)?)))
     }
+}
+
+fn parse_refs(response: &str) -> Result<Vec<String>, Reason> {
+    if response.len() > 2048 {
+        return Err(Reason::Malformed);
+    }
+    let Selection { refs } = serde_json::from_str(response).map_err(|_| Reason::Malformed)?;
+    if refs.len() > 6 || refs.iter().collect::<HashSet<_>>().len() != refs.len() {
+        return Err(Reason::Malformed);
+    }
+    Ok(refs)
 }

@@ -76,6 +76,8 @@ def seed_story(home, series):
     # 14s and 31s, skipped 20s and seen 8s exclusively in a replay.
     connection = sqlite3.connect((home / "data/dawnsight/dawnsight.sqlite3").as_uri() + "?mode=rw", uri=True)
     try:
+        spans = connection.execute("SELECT start_ms,end_ms FROM watched_ranges WHERE replay=0").fetchall()
+        print("observed before archive check", spans, flush=True)
         with connection:
             for name in ["小林", "小何"]:
                 connection.execute(
@@ -181,7 +183,7 @@ def verify_history(home, phase):
             raise RuntimeError(f"Missing actual playback after takeover: {normal}")
         if not any(key != first and not replay and a <= 800 and b >= 1900 for key, replay, a, b in rows):
             raise RuntimeError("Second file has no independent playback history")
-        for own, start, end in [(True, 14000, 14650), (False, 800, 1900)]:
+        for own, start, end in [(True, 14000, 14650), (False, 800, 1900), (True, 31000, 31650)]:
             if not any((key == first) == own and replay and a >= start and b <= end for key, replay, a, b in rows):
                 raise RuntimeError(f"Missing replay span for {start}")
         if any(key != first and not replay and b > 8000 for key, replay, a, b in rows):

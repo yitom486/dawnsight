@@ -59,7 +59,7 @@ describe("SeekBar", () => {
 it("shows the temporary episode clock without changing the origin context", () => {
   usePlayerStore.setState({
     status: "Playing", currentTimeMs: 62000, durationMs: 180000,
-    replay: { id: 1, index: 0, count: 1, returnMs: 62000, returning: false, restoreFailed: false,
+    replay: { id: 1, index: 0, count: 1, returnMs: 62000, returning: false, archiveAnchor: false, restoreFailed: false,
       episodeLabel: "第1季 第2集", episodePositionMs: 14000, episodeDurationMs: 90000 },
   });
   render(<SeekBar />);
