@@ -38,6 +38,16 @@ describe("seekForResume", () => {
     expect(attempts).toBe(3);
   });
 
+  it("stops retrying when the caller cancels a restore", async () => {
+    let attempts = 0;
+    const result = await seekForResume(16_000, async () => {
+      attempts += 1;
+      return null;
+    }, [0, 0, 0]);
+    expect(result).toBeNull();
+    expect(attempts).toBe(1);
+  });
+
   it("returns null when every attempt fails", async () => {
     const landed = await seekForResume(
       579_000,

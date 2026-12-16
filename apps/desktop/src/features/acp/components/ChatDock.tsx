@@ -15,21 +15,21 @@ import { AcpPanel } from "./AcpPanel";
  * 收起走标题栏的 AI 对话开关和 Esc；读屏用 aside 的 label。
  * 宽度由 App 行里的 RightPanelResizeHandle 统一调节（与章节等侧栏共用）。
  */
-export function ChatDock() {
+export function ChatDock({ hidden = false }: { hidden?: boolean }) {
   const chatMounted = useChatUiStore((s) => s.chatMounted);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
   const closeChat = useChatUiStore((s) => s.closeChat);
   const dockWidth = useChatUiStore((s) => s.dockWidth);
 
   useEffect(() => {
-    if (!chatOpen) return;
+    if (!chatOpen || hidden) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") closeChat();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [chatOpen, closeChat]);
+  }, [chatOpen, closeChat, hidden]);
 
   if (!chatMounted) return null;
 

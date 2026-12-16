@@ -53,7 +53,6 @@ export type UseAcpConnectionInput = {
   available: boolean;
   sessionActive: boolean;
   statusLoading: boolean;
-  savedSession: SavedSessionHint | null;
   promptBusy: boolean;
   turnsRef: { current: ChatTurn[] };
   idSeq: { n: number };
@@ -83,7 +82,6 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     available,
     sessionActive,
     statusLoading,
-    savedSession,
     promptBusy,
     turnsRef,
     idSeq,
@@ -515,6 +513,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
 
     const settings = clientSettingsFromStore(useAcpSettingsStore.getState());
     const session = useAcpSessionStore.getState();
+    // 只在发起连接时读取 hint。sessionSaved 会写回新对象，订阅它会与历史加载并发重连。
     // 记下这次 connect 带没带 resume hint：sessionSaved 落定时做一次新旧对账。
     resumeAttemptedRef.current = session.savedSessionFor(
       profileState.activeProfileId,
@@ -567,7 +566,6 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     connectAttempt,
     connectKey,
     queryClient,
-    savedSession,
     sessionActive,
     sessionCwd,
     setSavedSessionFor,

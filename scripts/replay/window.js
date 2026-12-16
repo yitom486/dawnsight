@@ -1,0 +1,167 @@
+// Loaded only by the isolated test server, before React hydrates its stores.
+(() => {
+  const { path, phase } = window.fixture;
+  // Never seed a normal browser profile or overwrite existing desktop data.
+  if (!window.__TAURI_INTERNALS__ || (phase === "play" && localStorage.length > 0)) return;
+  const report = (body) => fetch("/", { method: "POST", headers: { "X-Replay-Test": window.fixture.token }, body });
+  const state = () => window.__TAURI_INTERNALS__.invoke("player_get_state");
+  const button = (label) => document.querySelector('button[aria-label="' + label + '"]');
+  const byText = (text) => [...document.querySelectorAll("button")].find(b => b.textContent.includes(text));
+  const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  async function wait(name, probe, timeout = 14000) {
+    const start = performance.now();
+    while (performance.now() - start < timeout) {
+      const result = await probe();
+      if (result) return result;
+      await delay(60);
+    }
+    throw Error("Timeout waiting for " + name);
+  }
+  if (phase === "play") {
+    localStorage.setItem("dawnsight-session", JSON.stringify({
+      state: { lastPath: path, lastPositionMs: 16000, updatedAt: Date.now() }, version: 0,
+    }));
+  }
+  function check(ok, name) {
+    if (!ok) throw Error(name);
+  }
+  const key = (code) => window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, bubbles: true, cancelable: true }));
+  const near = (ms, target) => Math.abs(ms - target) < 200;
+  async function atRest(target) {
+    await wait("paused at " + target, async () => {
+      const s = await state();
+      return !s.replay && s.status === "Paused" && near(s.currentTimeMs, target);
+    });
+  }
+  async function start() {
+    const action = await wait("enabled replay", () => {
+      const b = byText("看原片");
+      return b && !b.disabled && b;
+    });
+    action.click();
+    await wait("first cue", async () => {
+      const s = await state();
+      return s.replay?.index === 0 && s.currentTimeMs >= 8000 && s.currentTimeMs < 10000;
+    });
+  }
+  async function run() {
+    await report("starting " + phase);
+    await wait("paused video", async () => {
+      const s = await state();
+      return s.currentFile === path && s.status === "Paused" && s.durationMs > 30000;
+    });
+    const anchor = phase === "play" ? 16000 : 21000;
+    await atRest(anchor);
+    await report("check paused restore " + anchor);
+    button("打开 AI 对话").click();
+    await wait("agent connection", () => document.body.innerText.includes("已连接"));
+    if (phase === "reopen") {
+      await wait("chat history", () => document.body.innerText.includes("两句台词互相矛盾"));
+      check(!byText("看原片"), "restored replay permission");
+      await report("check history without stale replay");
+    }
+    const composer = await wait("chat input", () => document.querySelector("textarea:not(:disabled)"));
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+    setter.call(composer, "请引用两句台词");
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+    await delay(100);
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    await wait("two verified cues", () => byText("看原片 · 2 段"));
+    const answer = await state();
+    check(answer.status === "Paused" && !answer.replay && near(answer.currentTimeMs, anchor), "autoplay");
+    await report("check answer did not play");
+    await delay(750);
+    if (phase === "play") {
+      key("ArrowRight");
+      await atRest(21000);
+      await delay(350);
+      await start();
+      check(near((await state()).replay.returnMs, 21000), "wrong click position");
+      await wait("second cue", async () => {
+        const s = await state();
+        return s.replay?.index === 1 && s.currentTimeMs >= 3000 && s.currentTimeMs < 5000;
+      });
+      await atRest(21000);
+      await report("check two cues and return");
+      await start();
+      (await wait("cancel", () => byText("结束并返回"))).click();
+      await atRest(21000);
+      await report("check cancel");
+      await report("expire");
+      (await wait("enabled offer", () => !byText("看原片")?.disabled && byText("看原片"))).click();
+      await wait("stale cue refusal", () => document.body.innerText.includes("原始证据已失效"));
+      await atRest(21000);
+      await report("check edited subtitles refused");
+      await report("restore");
+      await start();
+      await delay(350);
+      const saved = (name) => JSON.parse(localStorage.getItem(name)).state;
+      check(near(saved("dawnsight-session").lastPositionMs, 21000), "session clobbered");
+      check(near(saved("dawnsight-playback-progress").byPath[path].positionMs, 21000), "progress clobbered");
+      check(Boolean((await state()).replay), "not closing during replay");
+      await report("check close during replay");
+    } else {
+      await start();
+      key("ArrowRight");
+      await wait("manual takeover", async () => {
+        const s = await state();
+        return !s.replay && s.currentTimeMs > 12000 && s.currentTimeMs < 16000;
+      });
+      await delay(2200);
+      check((await state()).currentTimeMs < 20000, "late return after manual seek");
+      await report("check manual takeover");
+      await start();
+      key("KeyF");
+      const fullscreen = () => window.__TAURI_INTERNALS__.invoke("plugin:window|is_fullscreen", { label: "main" });
+      await wait("fullscreen", fullscreen);
+      await delay(150);
+      window.dispatchEvent(new MouseEvent("mousemove", {clientY: window.innerHeight - 5}));
+      await delay(450);
+      const track = document.querySelector('[data-slot="seek-track"] [data-slot="slider-track"]');
+      const rect = track.getBoundingClientRect();
+      check(rect.width > 50 && rect.top > 0 && rect.bottom <= window.innerHeight && (await state()).replay, "fullscreen track unavailable during replay");
+      function pointer(type, ratio) {
+        track.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 0, pointerType: "mouse",
+          buttons: type === "pointerup" ? 0 : 1, isPrimary: true,
+          clientX: rect.left + rect.width * ratio, clientY: rect.top + rect.height / 2,
+        }));
+      }
+      pointer("pointerdown", 0.4);
+      await delay(80);
+      pointer("pointermove", 0.75);
+      await delay(80);
+      pointer("pointerup", 0.75);
+      await wait("fullscreen seek", async () => {
+        const s = await state();
+        return !s.replay && Math.abs(s.currentTimeMs - 30000) < 1200;
+      });
+      await delay(2400);
+      check((await state()).currentTimeMs >= 29000, "late return after drag");
+      key("Escape");
+      await wait("leave fullscreen", async () => !(await fullscreen()));
+      await report("check fullscreen drag");
+      await start();
+      button("下一个").click();
+      await wait("second file", async () => (await state()).currentFile?.endsWith("second.mp4"));
+      await delay(2500);
+      const other = await state();
+      check(other.currentFile.endsWith("second.mp4") && !other.replay && other.currentTimeMs < 8000, "late return after switch");
+      await report("check episode switch");
+    }
+  }
+  window.addEventListener("load", async () => {
+    try {
+      await run();
+      await report("pass");
+    } catch (error) {
+      await report("FAIL " + String(error) + " " + JSON.stringify(await state()) + " " + document.body.innerText.slice(-580));
+    } finally {
+      if (!button("关闭窗口")) {
+        key("Escape");
+        await delay(550);
+      }
+      button("关闭窗口")?.click();
+    }
+  });
+})();

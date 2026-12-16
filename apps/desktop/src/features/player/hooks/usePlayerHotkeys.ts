@@ -28,6 +28,11 @@ export function usePlayerHotkeys() {
       const chat = useChatUiStore.getState();
 
       if (event.key === "Escape") {
+        if (ui.fullscreen) {
+          event.preventDefault();
+          void ui.setFullscreen(false);
+          return;
+        }
         if (chat.chatOpen) {
           event.preventDefault();
           chat.closeChat();
@@ -35,11 +40,6 @@ export function usePlayerHotkeys() {
         }
         if (chat.acpResponding) {
           event.preventDefault();
-          return;
-        }
-        if (ui.fullscreen) {
-          event.preventDefault();
-          void ui.setFullscreen(false);
           return;
         }
       }

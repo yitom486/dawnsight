@@ -1480,6 +1480,18 @@ fn chat_snapshot_upsert_replaces_and_isolates_by_composite_key() {
 }
 
 #[test]
+fn chat_snapshot_keeps_sent_turns_after_composer_is_cleared() {
+    let database = value_or_panic(Database::open_in_memory());
+    let turns = r#"[{"role":"user","text":"继续"}]"#;
+    value_or_panic(database.snapshot_upsert("codex", "sent", None, "", turns));
+    let saved = value_or_panic(database.snapshot_get("codex", "sent"));
+    assert_eq!(
+        saved.map(|snapshot| snapshot.turns_json).as_deref(),
+        Some(turns)
+    );
+}
+
+#[test]
 fn chat_snapshot_rejects_empty_draft_and_malformed_turns() {
     let database = value_or_panic(Database::open_in_memory());
 

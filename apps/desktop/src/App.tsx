@@ -163,6 +163,7 @@ export default function App() {
   const [settingsCategory, setSettingsCategory] =
     useState<SettingsCategoryId>("playback");
   const settingsWorkspace = isSettingsWorkspace(fullscreen, sidebarTab);
+  const hideChat = fullscreen || settingsWorkspace;
   const playerWorkspace = shouldRenderPlayerWorkspace(fullscreen, sidebarTab);
   const activeTab = WORKSPACE_RAIL_ITEMS.find((tab) => tab.id === sidebarTab);
 
@@ -257,10 +258,10 @@ export default function App() {
             ) : null}
 
             <div
-              className={cn("contents", settingsWorkspace && "hidden")}
-              aria-hidden={settingsWorkspace || undefined}
+              className={hideChat ? "hidden" : "contents"}
+              aria-hidden={hideChat || undefined}
             >
-              <ChatDock />
+              <ChatDock hidden={hideChat} />
             </div>
           </div>
         </div>

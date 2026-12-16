@@ -2,13 +2,14 @@
 
 import { useEffect } from "react";
 
-import { usePlayerStore } from "../store";
+import { persistedPosition, usePlayerStore } from "../store";
 import { useProgressStore } from "@dawnsight/player-ui";
 import { parentDirectory, useSessionStore } from "@dawnsight/player-ui";
 
 export function flushPlaybackPersistence(): void {
-  const { currentFile: path, currentTimeMs, replay, status } = usePlayerStore.getState();
-  const pos = replay?.returnMs ?? currentTimeMs;
+  const state = usePlayerStore.getState();
+  const { currentFile: path, status } = state;
+  const pos = persistedPosition(state);
   if (!path) return;
 
   if (status === "Ended") {
@@ -34,7 +35,7 @@ export function flushPlaybackPersistence(): void {
 export function useSessionPersistence(): void {
   const status = usePlayerStore((s) => s.status);
   const currentFile = usePlayerStore((s) => s.currentFile);
-  const currentTimeMs = usePlayerStore((s) => s.replay?.returnMs ?? s.currentTimeMs);
+  const currentTimeMs = usePlayerStore(persistedPosition);
 
   useEffect(() => {
     if (!currentFile) return;

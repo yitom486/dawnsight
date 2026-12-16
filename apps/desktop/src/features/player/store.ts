@@ -30,7 +30,10 @@ export type ResumeToast = {
   positionMs: number;
 };
 
+type ColdRestore = { path: string; positionMs: number; awaitingDuration: boolean };
+
 type PlayerStore = PlayerSnapshot & {
+  coldRestore: ColdRestore | null;
   /** Rust is authoritative; false means the WebView must not hide/show HWND yet. */
   runtimeSynced: boolean;
   busy: boolean;
@@ -110,11 +113,7 @@ function maybeResume(
   /** Must be mpv demux duration — never yt-dlp hint alone. */
   durationMs: number,
   get: () => PlayerStore,
-  set: (
-    partial:
-      | Partial<PlayerStore>
-      | ((state: PlayerStore) => Partial<PlayerStore>),
-  ) => void,
+  set: (partial: Partial<PlayerStore>) => void,
 ) {
   if (get().resumeHandledForPath === path) return;
 
@@ -172,57 +171,57 @@ function maybeResume(
   })();
 }
 
+/** Keep the pre-open position while mpv is loading, including on window close. */
+export function persistedPosition(state: PlayerStore) {
+  if (state.coldRestore?.path === state.currentFile) return state.coldRestore.positionMs;
+  return state.replay?.returnMs ?? state.currentTimeMs;
+}
+
 async function restorePausedPosition(
-  path: string,
-  durationMs: number,
+  request: ColdRestore,
   get: () => PlayerStore,
-  set: (
-    partial:
-      | Partial<PlayerStore>
-      | ((state: PlayerStore) => Partial<PlayerStore>),
-  ) => void,
+  set: (partial: Partial<PlayerStore>) => void,
 ) {
-  if (get().resumeHandledForPath === path) {
-    try {
-      await get().pause();
-    } catch (error) {
-      set({ statusMessage: errorMessage(error) });
-    }
+  const { path, positionMs } = request;
+  const ownsRestore = () => get().coldRestore === request && get().currentFile === path;
+  if (!ownsRestore()) return;
+  const duration = get().durationMs;
+  if (!duration && positionMs > 0) {
+    set({ coldRestore: { ...request, awaitingDuration: true } });
     return;
   }
-
-  const session = useSessionStore.getState();
-  const saved = useProgressStore.getState().getProgress(path);
-  const positionMs = resolveRestorePositionMs(
-    path,
-    session,
-    saved?.positionMs,
-  );
-
-  set({ resumeHandledForPath: path, resumeToast: null });
-
-  // Cold demux (duration still 0): do not spam seek — stay at start, paused.
-  if (durationMs > 0 && shouldRestoreSessionPosition(positionMs, durationMs)) {
-    try {
-      await seekForResume(positionMs, async (targetMs) => {
-        const snapshot = await api.seekPlayer(targetMs);
-        get().applySnapshot(snapshot);
-        return snapshot;
-      });
-    } catch (error) {
-      set({ statusMessage: errorMessage(error) });
+  if (shouldRestoreSessionPosition(positionMs, duration)) {
+    const landed = await seekForResume(positionMs, async (targetMs) => {
+      if (!ownsRestore()) return null;
+      const snapshot = await api.seekPlayer(targetMs);
+      if (ownsRestore()) get().applySnapshot(snapshot);
+      return snapshot;
+    });
+    if (!ownsRestore()) return;
+    if (landed === null) {
+      set({ statusMessage: "未能恢复上次播放位置，请手动定位" });
+      return;
     }
   }
+  set({ coldRestore: null });
+}
 
-  try {
-    await get().pause();
-  } catch (error) {
-    set({ statusMessage: errorMessage(error) });
+// Either FileLoaded or DurationChanged may be the first event with a duration.
+function resumeWhenReady(get: () => PlayerStore, set: (partial: Partial<PlayerStore>) => void) {
+  const { coldRestore, currentFile, durationMs, pendingResumePath } = get();
+  if (!currentFile || durationMs <= 0) return;
+  if (coldRestore?.awaitingDuration && coldRestore.path === currentFile) {
+    const request = { ...coldRestore, awaitingDuration: false };
+    set({ coldRestore: request });
+    void restorePausedPosition(request, get, set);
+  } else if (pendingResumePath === currentFile) {
+    maybeResume(currentFile, durationMs, get, set);
   }
 }
 
 export const usePlayerStore = create<PlayerStore>((set, get) => ({
   ...IDLE_SNAPSHOT,
+  coldRestore: null,
   runtimeSynced: false,
   busy: false,
   statusMessage: "打开本地视频开始观看",
@@ -296,11 +295,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       case "DurationChanged": {
         const durationMs = event.payload.durationMs;
         set({ durationMs });
-        const pending = get().pendingResumePath;
-        const path = get().currentFile;
-        if (pending && path && pending === path && durationMs > 0) {
-          maybeResume(path, durationMs, get, set);
-        }
+        resumeWhenReady(get, set);
         break;
       }
       case "FileLoaded": {
@@ -312,7 +307,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
           replay: null,
           currentTimeMs: state.currentFile === path && !state.replay ? state.currentTimeMs : 0,
           durationMs:
-            durationMs > 0 ? durationMs : state.durationMs,
+            durationMs > 0 || state.currentFile !== path ? durationMs : state.durationMs,
           error: null,
           statusMessage: fileName(path) ?? path,
           playlistIndex: idx >= 0 ? idx : state.playlistIndex,
@@ -320,12 +315,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         if (get().playlist.length === 0 || idx < 0) {
           void get().syncPlaylistForPath(path);
         }
-        if (durationMs > 0) {
-          const pending = get().pendingResumePath;
-          if (pending && pending === path) {
-            maybeResume(path, durationMs, get, set);
-          }
-        }
+        resumeWhenReady(get, set);
         break;
       }
       case "Ended":
@@ -336,6 +326,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         break;
       case "Error":
         set({
+          coldRestore: null,
           replay: null,
           status: "Error",
           error: event.payload.error,
@@ -354,7 +345,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         if (get().replay?.id === replay.id) set({ statusMessage: errorMessage(error) });
       });
     }
-    set({ isSeeking: seeking });
+    set({ isSeeking: seeking, ...(seeking ? { coldRestore: null } : {}) });
   },
   setPreviewTime: (currentTimeMs) => set({ currentTimeMs }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
@@ -438,7 +429,16 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   openPath: async (path, options) => {
     const rebuild = options?.rebuildPlaylist ?? false;
     const restorePaused = options?.restorePaused ?? false;
+    // FileLoaded and persistence effects may run before openPlayer resolves.
+    const restore = restorePaused && !isRemotePath(path) ? {
+      path,
+      positionMs: resolveRestorePositionMs(
+        path, useSessionStore.getState(), useProgressStore.getState().getProgress(path)?.positionMs,
+      ),
+      awaitingDuration: false,
+    } : null;
     set({
+      coldRestore: restore,
       resumeHandledForPath: null,
       pendingResumePath: null,
       resumeToast: null,
@@ -467,7 +467,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (snapshot.currentFile) {
         useSessionStore.getState().saveSession({
           path: snapshot.currentFile,
-          positionMs: get().currentTimeMs,
+          positionMs: persistedPosition(get()),
         });
         const remote =
           snapshot.sourceKind === "remote" ||
@@ -488,13 +488,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
               set({ statusMessage: errorMessage(error) });
             }
           }
-        } else if (restorePaused) {
-          await restorePausedPosition(
-            snapshot.currentFile,
-            get().durationMs || snapshot.durationMs,
-            get,
-            set,
-          );
+        } else if (restore) {
+          if (get().coldRestore === restore) {
+            set({ resumeHandledForPath: snapshot.currentFile });
+            await get().pause();
+            await restorePausedPosition(restore, get, set);
+          }
         } else {
           maybeResume(
             snapshot.currentFile,
@@ -511,6 +510,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       set({
         status: "Error",
         error: toErrorDto(error),
+        coldRestore: null,
         statusMessage: message,
       });
       return false;
@@ -551,6 +551,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   play: async () => {
+    set({ coldRestore: null });
     try {
       get().applySnapshot(await api.playPlayer());
     } catch (error) {
@@ -576,6 +577,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   stop: async () => {
+    set({ coldRestore: null });
     try {
       get().applySnapshot(await api.stopPlayer());
       set({ statusMessage: "已停止" });
@@ -585,6 +587,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   seek: async (positionMs) => {
+    set({ coldRestore: null });
     try {
       get().applySnapshot(await api.seekPlayer(positionMs));
     } catch (error) {

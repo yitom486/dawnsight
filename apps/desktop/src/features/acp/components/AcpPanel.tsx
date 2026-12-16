@@ -408,7 +408,6 @@ export function AcpPanel() {
     available,
     sessionActive,
     statusLoading: statusQuery.isLoading,
-    savedSession,
     promptBusy: busy,
     turnsRef,
     idSeq,

@@ -1,6 +1,6 @@
 # Dawnsight 的 AI 原生播放器计划
 
-2026-12-16 · Phase 6–7 产品计划 · 第一批 B 本地台词回看已接入，待整机联调
+2026-12-16 · Phase 6–7 产品计划 · 第一批 B 已通过 Linux 桌面联调，待 Windows 验收
 
 用户问「她为什么突然不信任他了？」时，Dawnsight 应该能给出简短解释，找出用户看过的关键镜头，让用户点一次就能回看原片，结束后继续看剧。第一批先把这个体验做完整。
 
@@ -8,18 +8,35 @@
 
 ## 换设备后从这里继续
 
-[第一批 A](#第一批-a-验收记录) 的提交是 `e1260ad`。第一批 B 已接入本地同集台词，播放器原生窗口与聊天分别验过，仍需完整桌面链路验收。本地 `.plan/` 不随 Git 同步。
+[第一批 A](#第一批-a-验收记录) 的提交是 `e1260ad`。第一批 B 的本地回看入口与队列始于 `361ef61`。Linux X11 原生窗口与 Tauri 聊天整机链路已通过。本地 `.plan/` 不随 Git 同步。
 
-> 先读 [AGENTS.md](../AGENTS.md)、[工程规则](../.cursor/rules/architecture.mdc)、本文第一批 B 的记录和完成条件。在本机 `.plan/` 记录步骤与验收标准。先用确定性 ACP 适配器从本轮媒体头取出引用，返回带逐字 quote 和 sourceRef 的 FrameStrip，跑通完整 Tauri 聊天、点选、回看和返回。在真实窗口验证生成不播放、改字幕后拒播、回看时关窗再启动仍从正片续播、全屏拖动和切集不跳回。复核默认渲染路径和 Windows 原生控件。按[验证指南](../.agents/skills/verify-dawnsight/SKILL.md)执行门禁并更新本文。通过后再推进 C 的实际观看区间。继续关闭跨集和在线回看。
+> 先读 [AGENTS.md](../AGENTS.md)、[工程规则](../.cursor/rules/architecture.mdc)、本文第一批 B 的记录和完成条件。在本机 `.plan/` 记录步骤与验收标准。下一步在 Windows 按[原生验证手册](testing/windows-runtime.md)执行 `node scripts/test-playback-fixture.mjs`，再用合成视频和隔离的测试会话复验实际聊天点选、暂停及播放中返回、全屏拖动、切集与关窗续播。基础加载与播放测试不能代替这组回看操作。复用下方 Linux 夹具的会话和断言，不要把测试权限接入生产包。按[验证指南](../.agents/skills/verify-dawnsight/SKILL.md)执行门禁并更新本文。通过后再推进 C 的实际观看区间，跨集和在线回看继续关闭。
 
 ### 第一批 B 验收记录
 
 - [宿主回合](../crates/dawnsight-mcp/src/replay/chat.rs)仅在本地自由问答开始时从当前字幕窗口选择不晚于提问点的最近 32 条完整台词。媒体头给出起始毫秒与本轮引用的对应关系。仅处理完成回答中独立、闭合且只有一个根节点的 `VideoMoment` 或 `FrameStrip`，逐字核对台词、引用与时间。普通时间戳继续按原方式跳转。画面、档案和窗口外的台词尚未接入回看。
 - [聊天入口](../apps/desktop/src/features/acp/components/ReplayAnswer.tsx)展示总时长、各段字幕和省略原因。有效计划只在宿主内存保留，最多 16 份，历史恢复不会激活旧按钮。点击只提交计划编号与可选序号。宿主记录点击时刻，重新检查当前媒体与所选证据。有一段失效就拒绝本次选区，仍可单点其他有效段落。
 - [播放服务](../crates/dawnsight-player/src/service/replay.rs)在原文件内精确定位，以实际播放位置或片尾切段。等待定位时暂停，超过 5 秒尝试恢复。播放完毕或取消会恢复点击位置、暂停状态与倍速，另可回到提问点或从当前片段继续。用户跳转、切集或停止使旧队列失效。会话、退出保存和剧集跳转均取正片返回点。
-- **Linux 原生窗口**使用 [X11 夹具](../scripts/test-replay-x11.py) 和两段无声合成视频。安装 libmpv、X11、FFmpeg 后，在图形会话执行 `python3 scripts/test-replay-x11.py`。本机默认视频输出在 X11 初始化时触发 libmpv 断言，指定 Mesa 软件渲染仍可复现。实测用 `DAWNSIGHT_TEST_X11=1 python3 scripts/test-replay-x11.py` 显式选择测试专用 X11 输出。倒序连续播放、播放和暂停返回、倍速、取消、提问点、主动接管、切集、片尾、旧队列与注入的定位超时和重试均通过。生产渲染配置未调整。
-- **工程门禁**通过。Rust 工作区库测试 624 通过、11 忽略，其中原生回看已单独运行。MCP 启用 test-support 后 86 通过，stdio 黑盒 11 通过，更新器回环、格式与 Clippy 通过。ACP 侧车构建与冒烟通过，Node 脚本 8 通过。前端契约、类型、lint 和生产构建通过，仍有大分块提醒。Vitest 954 通过、1 todo，含[聊天面板回归](../apps/desktop/src/features/acp/components/progressStale.blackbox.test.tsx)与[续播保护](../apps/desktop/src/features/player/replay.test.tsx)。
-- **验收边界**为前端与原生各自的确定性测试。未运行完整 Tauri 窗口内从 ACP 回答到用户点选的联调，未实测 Windows、macOS、真实模型或安装包。现有证据上限只能排除提问点之后的台词，不保证用户实际看过此前的全部剧情。
+- **Linux 原生窗口**在 X11 子窗口上使用 `x11egl`，避免 Vulkan 探测失败后重复初始化 X11。启动前保留本地语言并固定数字格式，跨连接嵌入前同步父窗口，关闭时等 libmpv 释放输出后再销毁窗口。[原生夹具](../scripts/test-replay-x11.py)已使用默认输出，覆盖倒序连续播放、播放和暂停返回、倍速、取消、提问点、主动接管、切集、片尾、旧队列以及注入的定位超时和重试。
+- **Linux 整机**在真实 Tauri WebView 和 libmpv 中验证。16 秒暂停提问，回答不播放。用户移到 21 秒后点选，按 8–10 秒、3–5 秒的顺序回看，正常结束和取消均回到 21 秒。修改字幕后拒播。回看时关窗再启动仍暂停在 21 秒，能恢复历史文字，旧回答没有回看权限。新回答可再次点选，方向键接管、全屏拖到 30 秒、退出全屏和切集均未被旧队列拉回。修复关窗崩溃后共通过三轮，六次进程退出都核对了退出码和清理标记。
+- **联调修复**包括等待真实时长再恢复冷启动位置、恢复期间保护进度和响应手动接管、保存已发送且没有草稿的历史、避免会话写回触发重复连接，以及全屏保留聊天挂载并让出播放器宽度。
+- **工程门禁**通过。Rust 工作区库测试 625 通过、11 忽略，其中原生回看已单独运行。MCP 启用 test-support 后 86 通过，stdio 黑盒 11 通过，更新器回环、格式与 Clippy 通过。ACP 侧车构建与冒烟通过，Node 脚本 8 通过。前端契约、类型、lint 和生产构建通过，仍有大分块提醒。Vitest 959 通过、1 todo，含[聊天恢复](../apps/desktop/src/features/acp/components/sessionLifecycle.e2e.blackbox.test.tsx)与[续播保护](../apps/desktop/src/features/player/store.test.ts)。
+- **验收边界**为 Linux 图形会话、合成字幕和本地测试对端。WebView 中的点击、按键和指针拖动由脚本触发。未实测 Windows、macOS、真实模型或安装包。现有证据上限只能排除提问点之后的台词，不保证用户实际看过此前的全部剧情。
+
+#### Linux 复验
+
+准备 X11 图形会话、libmpv、FFmpeg（含 libx264）、Tauri Linux 构建依赖、Node.js、Bun 和 Python 3。关闭占用 1421 端口的开发服务器。在仓库根目录执行以下命令。
+
+```bash
+bun install --frozen-lockfile
+node scripts/build-acp-engine.mjs
+bun run build
+cargo build --locked -p dawnsight-app --bin dawnsight-app
+python3 scripts/test-replay-x11.py
+python3 scripts/test-replay-desktop.py
+```
+
+[整机脚本](../scripts/test-replay-desktop.py)在临时 HOME 和 XDG 目录生成两段 40 秒静音视频与字幕，通过回环服务器向构建产物临时注入[测试操作](../scripts/replay/window.js)。实际 ACP 侧车连接[离线测试对端](../scripts/replay/codex.mjs)，从本轮提示中提取宿主签发的引用。测试不需要个人密钥、原片或在线模型。前端和原生代码变更后需重新构建对应产物。
 
 ### 第一批 A 验收记录
 

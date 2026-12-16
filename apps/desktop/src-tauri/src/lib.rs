@@ -300,6 +300,17 @@ pub fn run() {
         tauri::RunEvent::Ready => {
             tracing::info!(elapsed_ms = startup_ms(), "startup: ready");
         }
+        // GTK destroys the X11 parent before ExitRequested. Keep the main
+        // window alive until mpv has released its embedded video output.
+        #[cfg(target_os = "linux")]
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == "main" => {
+            api.prevent_close();
+            handle_app_exit(app);
+        }
         tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
             handle_app_exit(app);
         }
@@ -328,9 +339,23 @@ fn handle_app_exit(app: &tauri::AppHandle) {
         return;
     }
     let backend = app.clone();
-    let _ = thread::Builder::new()
+    let worker = thread::Builder::new()
         .name("dawnsight-shutdown".into())
-        .spawn(move || shutdown_backend(&backend));
+        .spawn(move || {
+            shutdown_backend(&backend);
+            #[cfg(target_os = "linux")]
+            if let Some(window) = backend.get_webview_window("main") {
+                if let Err(error) = window.destroy() {
+                    tracing::error!(%error, "failed to destroy main window after shutdown");
+                    backend.exit(1);
+                }
+            }
+        });
+    if let Err(error) = worker {
+        tracing::error!(%error, "failed to spawn shutdown worker");
+        app.exit(1);
+        return;
+    }
     schedule_force_exit();
 }
 

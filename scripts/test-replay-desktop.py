@@ -1,0 +1,120 @@
+"""Linux Tauri dev-window replay check with built web assets and a local ACP peer."""
+import json
+import os
+from pathlib import Path
+import secrets
+import shlex
+import shutil
+import subprocess
+import tempfile
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP = ROOT / "apps/desktop"
+FIXTURES = ROOT / "scripts/replay"
+DIST = DESKTOP / "dist"
+TRACK = """1
+00:00:03,000 --> 00:00:05,000
+我没到场。
+
+2
+00:00:08,000 --> 00:00:10,000
+签收单在这里。
+"""
+
+
+def prepare(home):
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    peer = bin_dir / "codex"
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Node.js is required for the offline test peer")
+    peer.write_text("#!/bin/sh\nexec " + shlex.join([node, str(FIXTURES / "codex.mjs")]) + "\n")
+    peer.chmod(0o700)
+    # Satisfy the local profile discovery probe only. The peer never authenticates.
+    (home / ".codex").mkdir()
+    (home / ".codex/auth.json").write_text(json.dumps({"OPENAI_API_KEY": "offline-fixture"}))
+    video = home / "first.mp4"
+    ffmpeg = DESKTOP / "src-tauri/native/ffmpeg/ffmpeg"
+    subprocess.run([ffmpeg if ffmpeg.is_file() else "ffmpeg", "-loglevel", "error", "-f", "lavfi",
+                    "-i", "testsrc2=size=480x270:rate=25", "-an", "-t", "40", "-g", "250",
+                    "-c:v", "libx264", "-preset", "ultrafast", video], check=True)
+    shutil.copyfile(video, home / "second.mp4")
+    video.with_suffix(".srt").write_text(TRACK)
+    return video
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(DIST), **kwargs)
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.headers.get("Host") not in ("localhost:1421", "127.0.0.1:1421"):
+            return self.send_error(403)
+        if self.path != "/":
+            return super().do_GET()
+        config = {"token": self.server.token, "path": str(self.server.video), "phase": self.server.phase}
+        script = (FIXTURES / "window.js").read_text()
+        html = (DIST / "index.html").read_text().replace(
+            "<head>", "<head><script>window.fixture=" + json.dumps(config) + ";\n" + script + "</script>")
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(html.encode())
+
+    def do_POST(self):
+        if self.headers.get("X-Replay-Test") != self.server.token:
+            return self.send_error(403)
+        message = self.rfile.read(min(4096, int(self.headers["Content-Length"]))).decode()
+        print(message, flush=True)
+        if message == "expire":
+            self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
+        if message == "restore":
+            self.server.video.with_suffix(".srt").write_text(TRACK)
+        if message == "pass":
+            self.server.passed = True
+        self.send_response(204)
+        self.end_headers()
+
+
+def run(home):
+    video = prepare(home)
+    env = {key: os.environ[key] for key in (
+        "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "LANG", "LD_LIBRARY_PATH", "DBUS_SESSION_BUS_ADDRESS"
+    ) if key in os.environ}
+    env.update(HOME=str(home), XAUTHORITY=os.environ.get("XAUTHORITY", str(Path.home() / ".Xauthority")),
+               XDG_CONFIG_HOME=str(home/"config"), XDG_CACHE_HOME=str(home/"cache"),
+               XDG_DATA_HOME=str(home/"data"), XDG_STATE_HOME=str(home/"state"),
+               PATH=f"{home}/bin:{DESKTOP}/src-tauri/native/ffmpeg:/usr/bin:/bin",
+               LC_ALL="C.UTF-8", RUST_LOG="info",
+               DAWNSIGHT_ACP_ENGINE=str(next((DESKTOP/"src-tauri/bin").glob("acp-engine-*-unknown-linux-gnu"))))
+    with ThreadingHTTPServer(("127.0.0.1", 1421), Handler) as server:
+        server.video = video
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            for phase in ["play", "reopen"]:
+                server.token = secrets.token_hex(24)
+                server.phase = phase
+                server.passed = False
+                marker = home / "data/dawnsight/logs/last-session.json"
+                marker.unlink(missing_ok=True)
+                subprocess.run([ROOT / "target/debug/dawnsight-app"], cwd=home, env=env,
+                               check=True, timeout=55)
+                if json.loads(marker.read_text()).get("clean") is not True:
+                    raise RuntimeError(f"Desktop {phase} did not complete shutdown")
+                print("check clean shutdown", phase, flush=True)
+                if not server.passed:
+                    raise RuntimeError(f"Desktop {phase} assertions did not complete")
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="dawnsight-window-") as temp:
+        run(Path(temp))

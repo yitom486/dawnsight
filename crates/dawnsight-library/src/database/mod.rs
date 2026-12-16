@@ -1059,9 +1059,6 @@ fn validate_snapshot_identity(profile_id: &str, session_id: &str) -> DatabaseRes
 }
 
 fn validate_snapshot_payload(draft: &str, turns_json: &str) -> DatabaseResult<()> {
-    if draft.trim().is_empty() {
-        return Err(DatabaseError::invalid_input("聊天草稿不能为空"));
-    }
     if draft.len() > MAX_SNAPSHOT_DRAFT_LEN {
         return Err(DatabaseError::invalid_input("聊天草稿过长，无法保存"));
     }
@@ -1073,8 +1070,11 @@ fn validate_snapshot_payload(draft: &str, turns_json: &str) -> DatabaseResult<()
     }
     let parsed: serde_json::Value = serde_json::from_str(turns_json)
         .map_err(|_| DatabaseError::invalid_input("聊天记录格式无效，无法保存"))?;
-    if !parsed.is_array() {
-        return Err(DatabaseError::invalid_input("聊天记录格式无效，无法保存"));
+    let turns = parsed
+        .as_array()
+        .ok_or_else(|| DatabaseError::invalid_input("聊天记录格式无效，无法保存"))?;
+    if turns.is_empty() && draft.trim().is_empty() {
+        return Err(DatabaseError::invalid_input("聊天草稿不能为空"));
     }
     Ok(())
 }

@@ -29,7 +29,7 @@ vi.mock("@/features/library", () => ({ useLibraryPlaybackRootSync: vi.fn() }));
 vi.mock("@/features/settings", () => ({ SettingsContent: () => null }));
 vi.mock("@/layouts/AppShell", () => ({ AppShell: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/layouts/RightPanelResizeHandle", () => ({ RightPanelResizeHandle: () => null }));
-vi.mock("@/features/acp/components/ChatDock", () => ({ ChatDock: () => null }));
+vi.mock("@/features/acp/components/ChatDock", () => ({ ChatDock: () => <div data-testid="chat-dock" /> }));
 
 afterEach(() => {
   cleanup();
@@ -74,6 +74,17 @@ describe("App workspace layout", () => {
     act(() => useUiStore.getState().setSidebarTab("playlist"));
     expect(screen.getByTestId("video-surface")).toBe(surface);
     expect(surface.closest("[aria-hidden]")).toBeNull();
+  });
+
+  it("gives fullscreen the entire width without losing the chat session", () => {
+    useUiStore.setState({ sidebarTab: "playlist" });
+    render(<App />);
+    const chat = screen.getByTestId("chat-dock");
+    act(() => useUiStore.setState({ fullscreen: true }));
+    expect(chat.parentElement).toHaveClass("hidden");
+    act(() => useUiStore.setState({ fullscreen: false }));
+    expect(screen.getByTestId("chat-dock")).toBe(chat);
+    expect(chat.parentElement).toHaveClass("contents");
   });
 
   it("makes Settings replace the player only outside fullscreen", () => {

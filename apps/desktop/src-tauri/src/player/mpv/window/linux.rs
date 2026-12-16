@@ -2,7 +2,9 @@
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use tauri::WebviewWindow;
-use x11::xlib::{XCreateSimpleWindow, XDestroyWindow, XMapWindow, XMoveResizeWindow, XUnmapWindow};
+use x11::xlib::{
+    XCreateSimpleWindow, XDestroyWindow, XMapWindow, XMoveResizeWindow, XSync, XUnmapWindow,
+};
 
 use crate::player::error::{PlayerError, PlayerErrorCode};
 
@@ -31,6 +33,9 @@ impl VideoSurface {
             }
 
             XUnmapWindow(display, window);
+            // mpv opens its own X connection. Ensure the server has created
+            // this parent before mpv tries to embed its child into it.
+            XSync(display, 0);
             tracing::info!(window, "video surface X11 window created");
             Ok(Self {
                 display: parent.display,

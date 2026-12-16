@@ -58,10 +58,11 @@ impl LibMpvPlayer {
         let script = resolve_dawnsight_osc_script(script_path);
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("wid", wid)?;
-            #[cfg(all(test, target_os = "linux"))]
-            if std::env::var_os("DAWNSIGHT_TEST_X11").is_some() {
-                init.set_option("vo", "x11")?;
-            }
+            // The Linux surface is an XID, including under XWayland. Auto
+            // probing can pick a separate Wayland window or re-enter X11
+            // after a failed Vulkan probe (libmpv 0.41 vo_x11_init abort).
+            #[cfg(target_os = "linux")]
+            init.set_option("gpu-context", "x11egl")?;
             init.set_option("idle", "yes")?;
             init.set_option("terminal", "no")?;
             init.set_option("keep-open", "yes")?;
@@ -222,6 +223,16 @@ impl LibMpvPlayer {
 
     pub fn stop(&self) -> Result<(), PlayerError> {
         self.mpv.command("stop", &[]).map_err(map_playback_error)
+    }
+
+    /// Wait for the video output thread before GTK can destroy its X11 parent.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn terminate(self) {
+        // SAFETY: shutdown consumes the only player under the service lock.
+        // No wakeup callbacks are registered. mpv_terminate_destroy frees the
+        // handle itself, so Mpv::drop must not also call mpv_destroy on it.
+        let mpv = std::mem::ManuallyDrop::new(self.mpv);
+        unsafe { libmpv2_sys::mpv_terminate_destroy(mpv.ctx.as_ptr()) };
     }
 
     pub fn quit(&self) {
@@ -531,6 +542,7 @@ fn sanitize_mpv_log(message: &str) -> String {
         .to_string()
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Drop for LibMpvPlayer {
     fn drop(&mut self) {
         tracing::info!("libmpv shutting down");

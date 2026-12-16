@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 
 import { flushPlaybackPersistence } from "./useSessionPersistence";
-import { usePlayerStore } from "../store";
+import { persistedPosition, usePlayerStore } from "../store";
 import { useProgressStore } from "@dawnsight/player-ui";
 
 const SAVE_INTERVAL_MS = 2_500;
@@ -11,7 +11,7 @@ const SAVE_INTERVAL_MS = 2_500;
 export function useProgressPersistence() {
   const status = usePlayerStore((s) => s.status);
   const currentFile = usePlayerStore((s) => s.currentFile);
-  const currentTimeMs = usePlayerStore((s) => s.replay?.returnMs ?? s.currentTimeMs);
+  const currentTimeMs = usePlayerStore(persistedPosition);
   const saveProgress = useProgressStore((s) => s.saveProgress);
   const clearProgress = useProgressStore((s) => s.clearProgress);
   const lastSavedAt = useRef(0);

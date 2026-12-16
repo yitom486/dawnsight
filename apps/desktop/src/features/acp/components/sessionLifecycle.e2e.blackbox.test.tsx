@@ -318,6 +318,8 @@ describe("session lifecycle e2e blackbox (connect resume + history reload)", () 
       (await screen.findAllByText("cursor 远端老问题")).length,
     ).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("cursor 远端老回答")).toBeInTheDocument();
+    // sessionSaved must not spawn another connect while loading the transcript.
+    expect(connectCalls()).toHaveLength(2);
     expect(
       (await screen.findAllByText(/已恢复/)).length,
     ).toBeGreaterThanOrEqual(1);

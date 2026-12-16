@@ -97,11 +97,15 @@ impl PlayerService {
     pub fn shutdown(&mut self) {
         self.change_media();
         self.shutdown = true;
-        if let Some(backend) = self.backend.as_ref() {
-            let _ = backend.stop();
-            backend.quit();
-        }
-        if self.backend.take().is_some() {
+        if let Some(backend) = self.backend.take() {
+            #[cfg(target_os = "linux")]
+            backend.terminate();
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = backend.stop();
+                backend.quit();
+                drop(backend);
+            }
             tracing::info!("player backend dropped");
         }
     }

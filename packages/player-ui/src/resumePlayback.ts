@@ -32,7 +32,7 @@ function sleep(ms: number): Promise<void> {
 /** Seek to saved progress; returns landed position or null when all attempts fail. */
 export async function seekForResume(
   targetMs: number,
-  seek: (positionMs: number) => Promise<{ currentTimeMs: number }>,
+  seek: (positionMs: number) => Promise<{ currentTimeMs: number } | null>,
   delaysMs: readonly number[] = RESUME_SEEK_DELAYS_MS,
 ): Promise<number | null> {
   for (const delayMs of delaysMs) {
@@ -41,6 +41,7 @@ export async function seekForResume(
     }
     try {
       const snapshot = await seek(targetMs);
+      if (!snapshot) return null; // A manual action superseded this restore.
       if (
         Math.abs(snapshot.currentTimeMs - targetMs) <=
         RESUME_MATCH_TOLERANCE_MS
