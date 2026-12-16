@@ -243,7 +243,7 @@ pub(super) fn prepare(
             .db
             .watched(&media_key(file))
             .map_err(|_| invalid())?;
-        let offer = WatchedOffer::prepare(&snapshot, &media, file, q.mode, coverage)
+        let offer = WatchedOffer::prepare(&snapshot, &media, file, q.mode, coverage, q.text.trim())
             .map_err(|_| invalid())?;
         if ep != current && offer.is_empty() {
             return Err(AcpError::bad_request(

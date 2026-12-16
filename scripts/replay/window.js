@@ -317,10 +317,13 @@
       await wait("second subtitle selected", () => byText("second.srt"));
       button("打开 AI 对话").click();
       (await wait("watched entry", () => button("已看问答"))).click();
-      (await wait("episode picker", () => byText("添加剧集"))).click();
-      (await wait("earlier watched episode", () => byText("第1季 第1集"))).click();
-      (await wait("sidecar option", () => byText("字幕 1 · 外挂"))).click();
-      await wait("episode selected", () => button("移除第1季 第1集"));
+      const addEarlier = async () => {
+        (await wait("episode picker", () => byText("添加剧集"))).click();
+        (await wait("earlier watched episode", () => byText("第1季 第1集"))).click();
+        (await wait("sidecar option", () => byText("字幕 1 · 外挂"))).click();
+        await wait("episode selected", () => button("移除第1季 第1集"));
+      };
+      await addEarlier();
       const episode = { season: 1, episode: 1 };
       const [choice] = await invoke("acp_watched_tracks", { mediaPath, mode: "strict", ...episode });
       check(choice.token && !/first|sidecar:|\//.test(JSON.stringify(choice)), "track leaked a path");
@@ -380,6 +383,22 @@
       await wait("removed watched answer", () => !byText("看原片 · 3 段"));
       await report("check cross-episode watched dialogue, interleaved queue, anchors, progress and stale subtitle");
       await mustReject("strict", [selected]);
+      await report("long earlier");
+      await addEarlier();
+      await ask("小林把车票放在哪里");
+      const hit = await wait("early quote beyond nearest 96", () => byText("小林藏起了车票"));
+      check(hit.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "wrong long-track source");
+      await atRest(positionMs);
+      hit.click();
+      await wait("early quote replay", async () => {
+        const s = await state();
+        return s.currentFile === mediaPath && s.replay?.episodeLabel === "第1季 第1集" &&
+          s.replay.episodePositionMs != null && near(s.replay.episodePositionMs, 14000);
+      });
+      await atRest(positionMs);
+      check(progress()[path].positionMs === firstProgress, "early quote changed resume point");
+      await report("restore");
+      await report("check full watched search, bounded context, skipped match and early quote replay");
       button("上一个").click();
       await wait("back to E01", async () => {
         const s = await state();

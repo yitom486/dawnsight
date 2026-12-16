@@ -139,7 +139,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" />
         <p>
           {mode === "strict" ? "只查提问点前完整看过的台词，可添加前集。" : "也查提问点后看过的台词，可添加后续剧集。"}
-          每次独立提问，所选各集共查最多 96 句。只显示原句，不读取聊天历史或画面。
+          在本地检索所选各集的已看台词，按问题和播放位置选出最多 96 句发给 AI。只显示原句，不读取聊天历史或画面。
         </p>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-sm">

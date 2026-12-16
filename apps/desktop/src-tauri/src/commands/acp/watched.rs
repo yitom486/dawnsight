@@ -144,13 +144,14 @@ pub(crate) async fn acp_watched_prompt(
                 .ok()
                 .and_then(|db| db.watched(&media_key(&file)).ok())
                 .ok_or_else(|| AcpError::bad_request("无法读取观看记录，请稍后重试"))?;
-            let offer = WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage)
-                .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
+            let offer =
+                WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage, q.text.trim())
+                    .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
             if offer.is_empty() {
                 return Err(AcpError::bad_request("当前范围内还没有完整看过的台词"));
             }
             check()?;
-            let output = lease.ask(&profiles, &client_settings, offer.prompt(q.text.trim()))?;
+            let output = lease.ask(&profiles, &client_settings, offer.prompt())?;
             check()?;
             offer
                 .select(&media, &output)
@@ -160,7 +161,7 @@ pub(crate) async fn acp_watched_prompt(
             let (scope, offer) = series::prepare(&app, &q, &snapshot, epoch, &lease)?;
             series::verify(&state, &scope, &q.media_path)?;
             check()?;
-            let output = lease.ask(&profiles, &client_settings, offer.prompt(q.text.trim()))?;
+            let output = lease.ask(&profiles, &client_settings, offer.prompt())?;
             check()?;
             let selected = offer.select(&output).map_err(|_| rejected())?;
             series::verify(&state, &scope, &q.media_path)?;

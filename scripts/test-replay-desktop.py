@@ -37,6 +37,20 @@ TRACK = """1
 """
 
 
+def long_track():
+    # Exercise retrieval after playback, without altering any watched range.
+    # More than 96 complete but irrelevant cues follow the early exchange.
+    lines = [(13600, 13950, "你在找什么？"), (14000, 14650, "小林藏起了车票。"),
+             (14700, 14900, "就在抽屉里。"), (20000, 20500, "跳过的秘密是小林的车票。")]
+    lines.extend((30600 + i * 10, 30608 + i * 10, f"背景台词{i}") for i in range(120))
+
+    def clock(ms):
+        return f"00:00:{ms // 1000:02},{ms % 1000:03}"
+
+    return "".join(f"{i}\n{clock(a)} --> {clock(b)}\n{text}\n\n"
+                   for i, (a, b, text) in enumerate(lines, 1))
+
+
 def prepare(home):
     bin_dir = home / "bin"
     bin_dir.mkdir()
@@ -146,6 +160,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
         if message == "change witness":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("有人开门", "字幕被更改"))
+        if message == "long earlier":
+            self.server.video.with_suffix(".srt").write_text(long_track())
         if message == "change earlier":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("门铃响了", "改过的台词"))
         if message == "restore":

@@ -108,6 +108,7 @@ it("opts into one track per episode, keeps the draft and revokes the preview on 
   tracks.mockResolvedValue([{ token: "opaque", label: "字幕 1 · 外挂" }]);
   ask.mockResolvedValue({ ...replay, segments: [{ ...replay.segments[0], episode: [1, 1] }] });
   mount();
+  expect(screen.getByText(/在本地检索所选各集的已看台词.*最多 96 句发给 AI/)).toBeTruthy();
   expect(episodes).not.toHaveBeenCalled();
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "谁？" } });

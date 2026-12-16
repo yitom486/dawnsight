@@ -42,11 +42,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     ].join("\n");
     if (input.includes("Dawnsight watched-dialogue.v2")) {
       const { cues, current, question } = JSON.parse(input.trim().split("\n").at(-1));
-      const valid = isolated && sequence === 1 && question === "两集里谁开了门"
+      const valid = isolated && sequence === 1
         && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|\.mp4|\.srt|sidecar:|startMs/.test(input)
-        && current.join() === "1,2" && cues.every(c => c.season === 1 && !c.afterAnchor)
+        && current.join() === "1,2" && cues.every(c => c.season === 1 && !c.afterAnchor);
+      const ordinary = question === "两集里谁开了门"
         && cues.map(c => c.episode + c.quote).join("") === "1门铃响了。1有人开门。2我也知道了。";
-      delta = valid ? JSON.stringify({ refs: [cues[1].ref, cues[2].ref, cues[0].ref] }) : "非法上下文";
+      const long = question === "小林把车票放在哪里" && cues.length === 96
+        && cues.slice(0, 3).map(c => c.episode + c.quote).join("") === "1你在找什么？1小林藏起了车票。1就在抽屉里。"
+        && cues.slice(3, -1).every(c => c.episode === 1 && c.quote.startsWith("背景台词"))
+        && cues.at(-1).episode === 2 && cues.at(-1).quote === "我也知道了。";
+      delta = valid && (ordinary || long)
+        ? JSON.stringify({ refs: long ? [cues[1].ref] : [cues[1].ref, cues[2].ref, cues[0].ref] })
+        : "非法上下文";
     }
     if (input.includes("Dawnsight watched-dialogue.v1")) {
       const { cues, question } = JSON.parse(input.trim().split("\n").at(-1));

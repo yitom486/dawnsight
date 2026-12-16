@@ -1,0 +1,149 @@
+//! Per-question lexical retrieval. Only cues already cleared by ReplayTurn
+//! participate in term frequencies, context expansion or time ranking.
+use super::*;
+use std::cmp::Reverse;
+
+pub(super) const MAX_CUES: usize = 96;
+pub(super) const MAX_QUOTE_CHARS: usize = 12_000;
+const CONTEXT_GAP_MS: u64 = 8_000;
+
+// Use overlapping groups for unsegmented text, so e.g. 小林藏起车票
+// matches both 小林 and 车票 without consulting a character database.
+fn unsegmented(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
+fn terms(text: &str, min_gram: usize, mut emit: impl FnMut(&str)) {
+    let normalized = text.to_lowercase();
+    for mut word in normalized.split(|c: char| !c.is_alphanumeric()) {
+        while let Some(first) = word.chars().next() {
+            let cjk = unsegmented(first);
+            let end = word.find(|c| unsegmented(c) != cjk).unwrap_or(word.len());
+            let run = &word[..end];
+            word = &word[end..];
+            if !cjk || run.len() == first.len_utf8() {
+                emit(run);
+                continue;
+            }
+            let boundaries = run
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([run.len()])
+                .collect::<Vec<_>>();
+            for n in min_gram..=3 {
+                for span in boundaries.windows(n + 1) {
+                    emit(&run[span[0]..span[n]]);
+                }
+            }
+        }
+    }
+}
+
+// Count a term only once per cue. Rare matches distinguish a name or a
+// specific object from words repeated throughout a long transcript.
+fn hits(cues: &[Cue], question: &str, anchor: u64) -> Vec<usize> {
+    let mut query = HashMap::new();
+    terms(question, 2, |term| {
+        let id = query.len();
+        query.entry(term.to_owned()).or_insert(id);
+    });
+    if query.is_empty() {
+        return vec![];
+    }
+    // Match a single character inside a longer line only if the question
+    // explicitly separated it, for example 谁提到过「雷」.
+    let min_gram = if query
+        .keys()
+        .any(|term| term.chars().count() == 1 && term.starts_with(unsegmented))
+    {
+        1
+    } else {
+        2
+    };
+    let mut counts = vec![0usize; query.len()];
+    let mut matches = Vec::new();
+    let mut ids = Vec::new();
+    for (i, cue) in cues.iter().enumerate() {
+        terms(&cue.text, min_gram, |term| {
+            if let Some(id) = query.get(term) {
+                ids.push(*id)
+            }
+        });
+        if ids.is_empty() {
+            continue;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for &id in &ids {
+            counts[id] += 1;
+        }
+        matches.push((i, std::mem::take(&mut ids)));
+    }
+    let weights = counts
+        .into_iter()
+        .map(|n| 1 + ((cues.len() + 1) / (n + 1)).ilog2())
+        .collect::<Vec<_>>();
+    matches.sort_by_cached_key(|(i, terms)| {
+        let score = terms.iter().map(|&id| weights[id]).sum::<u32>();
+        (Reverse(score), cues[*i].end_ms.abs_diff(anchor))
+    });
+    matches.into_iter().map(|(i, _)| i).collect()
+}
+
+pub(super) fn ranked(
+    mut cues: Vec<Cue>,
+    question: &str,
+    anchor: u64,
+    coverage: &WatchCoverage,
+) -> Vec<Cue> {
+    cues.sort_by_key(|c| c.start_ms);
+    let mut near = (0..cues.len()).collect::<Vec<_>>();
+    near.sort_by_key(|&i| cues[i].end_ms.abs_diff(anchor));
+    let hits = hits(&cues, question, anchor);
+    let mut context = Vec::new();
+    for &i in &hits {
+        for j in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {
+            let Some(other) = cues.get(j) else { continue };
+            let line = &cues[i];
+            let gap = line
+                .start_ms
+                .max(other.start_ms)
+                .saturating_sub(line.end_ms.min(other.end_ms));
+            if gap <= CONTEXT_GAP_MS
+                && coverage.covers(
+                    line.start_ms.min(other.start_ms),
+                    line.end_ms.max(other.end_ms),
+                )
+            {
+                context.push(j);
+            }
+        }
+    }
+    // Every prefix also works as a smaller episode quota. Give two slots
+    // to direct hits, one to context and one to the playhead per round.
+    let mut streams = [hits.into_iter(), context.into_iter(), near.into_iter()];
+    let mut picked = vec![false; cues.len()];
+    let mut out = Vec::new();
+    let mut remaining = MAX_QUOTE_CHARS;
+    while out.len() < MAX_CUES {
+        let before = out.len();
+        for stream in [0, 0, 1, 2] {
+            if out.len() == MAX_CUES {
+                break;
+            }
+            if let Some(i) = streams[stream].find(|&i| !picked[i]) {
+                let size = cues[i].text.chars().count();
+                if size > remaining {
+                    return out;
+                }
+                remaining -= size;
+                picked[i] = true;
+                out.push(cues[i].clone());
+            }
+        }
+        if before == out.len() {
+            break;
+        }
+    }
+    out
+}
