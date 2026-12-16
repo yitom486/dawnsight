@@ -54,6 +54,7 @@ export function usePlayerHotkeys() {
       const ready =
         status !== "Idle" && status !== "Loading" && status !== "Error";
 
+      const episodeReady = !store.replay?.episodeLabel || store.replay.episodePositionMs != null;
       switch (event.code) {
         case "Space": {
           event.preventDefault();
@@ -67,15 +68,15 @@ export function usePlayerHotkeys() {
         }
         case "ArrowLeft": {
           event.preventDefault();
-          if (!ready) return;
-          void store.seek(Math.max(0, store.currentTimeMs - 5_000));
+          if (!ready || !episodeReady) return;
+          void store.seek(Math.max(0, (store.replay?.episodePositionMs ?? store.currentTimeMs) - 5_000));
           break;
         }
         case "ArrowRight": {
           event.preventDefault();
-          if (!ready) return;
-          const duration = store.durationMs;
-          const next = store.currentTimeMs + 5_000;
+          if (!ready || !episodeReady) return;
+          const duration = store.replay?.episodeDurationMs ?? store.durationMs;
+          const next = (store.replay?.episodePositionMs ?? store.currentTimeMs) + 5_000;
           // Allow skip even when duration is still unknown (mpv demux lag).
           void store.seek(duration > 0 ? Math.min(duration, next) : next);
           break;

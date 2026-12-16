@@ -97,7 +97,7 @@ function entityRichnessScore(
 export function StoryArchivePanel() {
   const mediaPath = usePlayerStore((s) => s.currentFile);
   const currentTimeMs = usePlayerStore((s) => s.seekOriginMs ?? s.replay?.returnMs ?? s.currentTimeMs);
-  const revision = usePlayerStore((s) => s.revision);
+  const revision = usePlayerStore((s) => s.replay?.id ?? s.revision);
   const queryClient = useQueryClient();
 
   const [scopeMode, setScopeMode] = useState<StoryScopeMode>("up_to_anchor");
@@ -386,6 +386,8 @@ export function StoryArchivePanel() {
             currentSeason={currentSeason}
             currentEpisode={currentEpisode}
             busy={busy}
+            replayScope={archive && (scopeMode === "strict" || scopeMode === "rewatch")
+              ? { scopeMode, positionMs: archive.positionMs } : undefined}
             readOnly={watchedOnly}
             onUpdate={async (input) => {
               await claimUpdateMutation.mutateAsync(input);
@@ -482,7 +484,7 @@ export function StoryArchivePanel() {
             {scopeMode === "strict"
               ? "仅显示当前进度内有完整观看记录的证据。"
               : "可查看以前看过的后续剧情，仍排除跳过的片段。"}
-            此范围仅用于档案只读查看，不改变聊天设置。
+            可回看已标记的角色原句，档案只读，聊天设置不变。
           </p>
         ) : null}
 

@@ -10,6 +10,7 @@ import {
 import { cn } from "@dawnsight/ui/utils";
 
 import { audioTrackLabel, useTrackControls } from "../hooks/useTrackControls";
+import { usePlayerStore } from "../store";
 import { SelectionCombobox } from "./SelectionCombobox";
 
 type Props = {
@@ -40,6 +41,9 @@ export function TrackControlButtons({
 
   const [audioInlineOpen, setAudioInlineOpen] = useState(false);
   const [subtitleInlineOpen, setSubtitleInlineOpen] = useState(false);
+
+  const episode = usePlayerStore((s) => s.replay?.episodeLabel);
+  if (episode) return variant === "bar" ? null : <p className="text-xs text-muted-foreground">回看使用原句字幕，返回后恢复原音轨和字幕。</p>;
 
   if (!mediaReady) {
     if (variant === "bar") return null;

@@ -14,13 +14,14 @@ export function ReplayControls() {
   return (
     <div className="flex flex-wrap items-center gap-1 text-xs">
       <span className="tabular-nums" role="status">
+        {replay.episodeLabel && !replay.returning && !replay.restoreFailed && replay.episodeLabel + " · "}
         {replay.restoreFailed ? "返回正片失败" : replay.returning ? "正在返回" : `回看 ${replay.index + 1}/${replay.count}`}
       </span>
       <Button variant="secondary" size="sm" disabled={replay.returning} onClick={() => handle("return")}>
         {replay.restoreFailed ? "重试返回" : "结束并返回"} {formatTime(replay.returnMs)}
       </Button>
-      <Button variant="ghost" size="sm" disabled={replay.returning} onClick={() => handle("question")}>回到提问点</Button>
-      <Button variant="ghost" size="sm" onClick={() => handle("continue")}>从这里继续</Button>
+      <Button variant="ghost" size="sm" disabled={replay.returning} onClick={() => handle("question")}>{replay.episodeLabel ? "回到档案位置" : "回到提问点"}</Button>
+      <Button variant="ghost" size="sm" disabled={!!replay.episodeLabel && replay.episodePositionMs == null && !replay.restoreFailed} onClick={() => handle("continue")}>从这里继续</Button>
     </div>
   );
 }

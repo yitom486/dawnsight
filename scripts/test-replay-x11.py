@@ -1,4 +1,4 @@
-"""Exercise PlayerService with two generated, silent videos and a real X11 window."""
+"""Exercise PlayerService with two generated videos with two silent audio tracks and a real X11 window."""
 
 import ctypes as c
 from ctypes.util import find_library
@@ -19,7 +19,9 @@ def video(target, source):
         raise RuntimeError("ffmpeg is required")
     subprocess.run(
         [ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", source,
-         "-t", "4", "-an", "-c:v", "libx264", "-g", "10", target],
+         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+         "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:a", "aac",
+         "-t", "4", "-c:v", "libx264", "-g", "10", target],
         check=True,
     )
 
@@ -42,7 +44,7 @@ def run_fixture(first, second):
         x.XMapWindow(display, window)
         x.XSync(display, 0)
         env = dict(os.environ, DAWNSIGHT_TEST_WID=str(window.value),
-                   DAWNSIGHT_REPLAY_FIXTURE=str(first), DAWNSIGHT_REPLAY_OTHER=str(second))
+                   DAWNSIGHT_REPLAY_EPISODES="1", DAWNSIGHT_REPLAY_FIXTURE=str(first), DAWNSIGHT_REPLAY_OTHER=str(second))
         run = subprocess.run(
             ["cargo", "test", "--locked", "-p", "dawnsight-player", "--lib",
              "native_replay", "--", "--ignored", "--nocapture"],
@@ -62,4 +64,6 @@ if __name__ == "__main__":
         b = Path(directory) / "second.mp4"
         video(a, "testsrc2=size=480x270:rate=25")
         video(b, "color=blue:size=480x270:rate=25")
+        for target in (a, b):
+            target.with_suffix(".srt").write_text("1\n00:00:00,400 --> 00:00:01,600\n" + target.stem + "\n")
         run_fixture(a, b)

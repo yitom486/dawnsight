@@ -1,7 +1,9 @@
 //! LibMpvPlayer — the only module that talks to libmpv.
 
+pub(crate) mod episode;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use libmpv2::events::Event;
 use libmpv2::Mpv;
@@ -10,6 +12,7 @@ use crate::error::{PlayerError, PlayerErrorCode};
 
 pub struct LibMpvPlayer {
     mpv: Mpv,
+    loaded: AtomicBool,
 }
 
 /// Network auth for remote CDN / page URLs (YouTube etc.). Never log cookie contents.
@@ -39,7 +42,10 @@ impl LibMpvPlayer {
         .map_err(map_init_error)?;
         enable_diagnostic_events(&mpv);
         log_version(&mpv);
-        let player = Self { mpv };
+        let player = Self {
+            mpv,
+            loaded: AtomicBool::new(false),
+        };
         // Windowed default: lift subtitles above the HTML PlayerBar.
         if let Err(error) = player.apply_subtitle_margin(false) {
             tracing::warn!(%error, "apply windowed sub-margin-y failed");
@@ -58,6 +64,10 @@ impl LibMpvPlayer {
         let script = resolve_dawnsight_osc_script(script_path);
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("wid", wid)?;
+            #[cfg(test)]
+            if std::env::var_os("DAWNSIGHT_REPLAY_EPISODES").is_some() {
+                init.set_option("ao", "null")?;
+            }
             // The Linux surface is an XID, including under XWayland. Auto
             // probing can pick a separate Wayland window or re-enter X11
             // after a failed Vulkan probe (libmpv 0.41 vo_x11_init abort).
@@ -82,7 +92,10 @@ impl LibMpvPlayer {
         // Single/double-click arbitration and all native input forwarding are
         // owned by the Win32 surface. The OSC receives explicit script
         // messages, so the frontend never needs to know about mpv details.
-        let player = Self { mpv };
+        let player = Self {
+            mpv,
+            loaded: AtomicBool::new(false),
+        };
         // Windowed default: lift subtitles above the HTML PlayerBar.
         if let Err(error) = player.apply_subtitle_margin(false) {
             tracing::warn!(%error, "apply windowed sub-margin-y failed");
@@ -406,8 +419,14 @@ impl LibMpvPlayer {
                 interrupted = true;
             }
             match event {
-                Ok(Event::StartFile) => tracing::info!("libmpv start-file"),
-                Ok(Event::FileLoaded) => tracing::info!("libmpv file-loaded"),
+                Ok(Event::StartFile) => {
+                    self.loaded.store(false, Ordering::Relaxed);
+                    tracing::info!("libmpv start-file");
+                }
+                Ok(Event::FileLoaded) => {
+                    self.loaded.store(true, Ordering::Relaxed);
+                    tracing::info!("libmpv file-loaded");
+                }
                 Ok(Event::PlaybackRestart) => tracing::info!("libmpv playback-restart"),
                 Ok(Event::EndFile(reason)) => {
                     tracing::warn!(?reason, "libmpv end-file");

@@ -97,3 +97,15 @@ export function recordKnowledge(
 export function removeKnowledge(mediaPath: string, seriesStableId: string, id: number) {
   return invoke<void>("story_knowledge_remove", { mediaPath, seriesStableId, id });
 }
+
+export function replayKnowledge(input: {
+  mediaPath: string;
+  seriesStableId: string;
+  claimId: number;
+  positionMs: number;
+  revision: number;
+  scopeMode: "strict" | "rewatch";
+  marks: number[];
+}) {
+  return invoke<void>("story_knowledge_replay", { input });
+}

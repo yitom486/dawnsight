@@ -236,6 +236,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   playlistIndex: -1,
 
   applySnapshot: (snapshot) => {
+    // A seek reply may arrive before the matching ReplayChanged event.
+    const before = get();
+    const adopted = before.replay?.episodeLabel && !snapshot.replay &&
+      snapshot.revision > before.revision && snapshot.currentFile !== before.currentFile;
     set((state) => {
       if (snapshot.revision < state.revision) return state;
       const fileChanged =
@@ -267,17 +271,27 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
           : {}),
       };
     });
+    if (adopted && snapshot.currentFile) {
+      const path = snapshot.currentFile;
+      set({ statusMessage: fileName(path) ?? path, resumeHandledForPath: path, resumeToast: null });
+      void get().syncPlaylistForPath(path);
+    }
   },
 
   applyEvent: (event) => {
     switch (event.type) {
       case "ReplayChanged": {
         const { snapshot, message } = event.payload;
-        if (snapshot.currentFile !== get().currentFile ||
-            snapshot.revision <= get().revision) break;
+        if (snapshot.revision <= get().revision) break;
+        const changed = snapshot.currentFile !== get().currentFile;
+        // Only an active episode replay may transfer ownership to another file.
+        if (changed && !(get().replay?.episodeLabel && !snapshot.replay && snapshot.currentFile)) break;
         const preview = get().isSeeking ? get().currentTimeMs : null;
         get().applySnapshot(snapshot);
-        if (preview !== null) set({ currentTimeMs: preview });
+        if (preview !== null) set({
+          currentTimeMs: preview,
+          ...(changed ? { isSeeking: true, seekOriginMs: snapshot.currentTimeMs } : {}),
+        });
         if (message) set({ statusMessage: message });
         break;
       }

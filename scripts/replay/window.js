@@ -53,6 +53,8 @@
     const anchor = phase === "play" ? 16000 : 21000;
     await atRest(anchor);
     await report("check paused restore " + anchor);
+    button("文稿").click();
+    await wait("fixture subtitle selected", () => byText("first.srt"));
     button("打开 AI 对话").click();
     await wait("agent connection", () => document.body.innerText.includes("已连接"));
     if (phase === "reopen") {
@@ -251,6 +253,61 @@
       const other = await state();
       check(other.currentFile.endsWith("second.mp4") && !other.replay && other.currentTimeMs < 8000, "late return after switch");
       await report("check episode switch");
+      await wait("E02 resume past 5s", async () => (await state()).currentTimeMs >= 5600);
+      key("Space");
+      await wait("paused on E02", async () => (await state()).status === "Paused");
+      const origin = await state();
+      const mediaPath = origin.currentFile;
+      const positionMs = origin.currentTimeMs;
+      const seriesStableId = source.seriesStableId;
+      const input = { mediaPath, seriesStableId, positionMs, revision: origin.revision };
+      const current = { ...input, choiceId: "sidecar:" + mediaPath.replace(/\.mp4$/, ".srt") };
+      const cues = await invoke("story_knowledge_cues", { source: current });
+      check(cues.length === 1 && cues[0].startMs === 800, "E02 coverage");
+      await invoke("story_knowledge_record", { input: {
+        source: current, claimId: fact.id, title: fact.title, summary: fact.summary,
+        predicate: fact.predicate, entityId: seeded.entities.find(e => e.displayName === "小何").id,
+        name: "小何", line: cues[0],
+      } });
+      const view = await invoke("story_archive_get", { mediaPath, positionMs, scopeMode: "strict" });
+      const proof = view.claims.find(c => c.id === fact.id).knownBy;
+      check(proof.map(m => m.episode).join() === "1,2" && !JSON.stringify(proof).includes(".mp4"), "episode preview");
+      const replay = (revision) => invoke("story_knowledge_replay", {
+        input: { ...input, revision, scopeMode: "strict", claimId: fact.id, marks: proof.map(m => m.id) },
+      });
+      await report("change earlier");
+      let refused = false;
+      try { await replay(origin.revision); } catch (e) { refused = e.code === "InvalidInput"; }
+      check(refused && !(await state()).replay, "changed earlier evidence accepted");
+      await report("restore");
+      const progress = () => JSON.parse(localStorage.getItem("dawnsight-playback-progress")).state.byPath;
+      const firstProgress = progress()[path].positionMs;
+      button("剧情档案").click();
+      const select = await wait("story scope", () => document.querySelector('select[aria-label="防剧透范围"]'));
+      select.value = "strict";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      (await wait("timeline tab", () => byText("时间线"))).click();
+      const playAll = await wait("two visible episodes", () => byText("连续回看 2 段"));
+      check(!(await state()).replay && !playAll.disabled, "archive preview autoplayed or locked");
+      playAll.click();
+      for (const [index, startMs] of [[0, 14000], [1, 800]]) {
+        await wait("episode playback " + index, async () => {
+          const s = await state();
+          return s.currentFile === mediaPath && s.replay?.index === index && !s.replay.returning &&
+            s.replay.episodeLabel === "第1季 第" + (index + 1) + "集" && near(s.currentTimeMs, positionMs) &&
+            s.replay.episodePositionMs != null && near(s.replay.episodePositionMs, startMs);
+        });
+        const session = JSON.parse(localStorage.getItem("dawnsight-session")).state;
+        check(session.lastPath === mediaPath && near(session.lastPositionMs, positionMs), "origin session changed");
+      }
+      await atRest(positionMs);
+      check((await state()).currentFile === mediaPath && progress()[path].positionMs === firstProgress &&
+        near(progress()[mediaPath].positionMs, positionMs), "resume point changed");
+      await invoke("story_knowledge_remove", { mediaPath, seriesStableId, id: proof[1].id });
+      refused = false;
+      try { await replay((await state()).revision); } catch (e) { refused = e.code === "InvalidInput"; }
+      check(refused && !(await state()).replay, "removed mark still playable");
+      await report("check cross-episode preview, stale source rejection, queue and progress");
     }
   }
   window.addEventListener("load", async () => {

@@ -13,7 +13,7 @@ import { Input } from "@dawnsight/ui/input";
 import { Textarea } from "@dawnsight/ui/textarea";
 import { cn } from "@dawnsight/ui/utils";
 
-import { CharacterKnowledge } from "./CharacterKnowledge";
+import { CharacterKnowledge, type ReplayScope } from "./CharacterKnowledge";
 import type { StoryClaim, StoryClaimStatus, StoryEntity } from "../types";
 import { formatEpisodeMoment, StoryEvidenceRow } from "./StoryEvidenceRow";
 
@@ -52,6 +52,7 @@ type StoryClaimCardProps = {
   currentEpisode: number;
   busy: boolean;
   readOnly?: boolean;
+  replayScope?: ReplayScope;
   onUpdate: (input: {
     claimId: number;
     title: string;
@@ -70,6 +71,7 @@ export function StoryClaimCard({
   currentEpisode,
   busy,
   readOnly,
+  replayScope,
   onUpdate,
   onDelete,
 }: StoryClaimCardProps) {
@@ -306,7 +308,7 @@ export function StoryClaimCard({
       <CharacterKnowledge
         key={JSON.stringify([claim.id, claim.title, claim.summary, claim.predicate])}
         claim={claim} actors={actors} seriesStableId={seriesStableId}
-        readOnly={readOnly} busy={busy}
+        readOnly={readOnly} busy={busy} replayScope={replayScope}
       />
 
       <div className="flex flex-wrap items-center justify-end gap-1 pt-0.5">

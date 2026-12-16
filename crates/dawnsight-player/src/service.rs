@@ -119,7 +119,9 @@ impl PlayerService {
     }
 
     pub fn snapshot(&self) -> PlayerSnapshot {
-        self.snapshot.clone()
+        let mut snapshot = self.snapshot.clone();
+        self.project_replay(&mut snapshot);
+        snapshot
     }
 
     pub fn get_state(&self) -> PlayerState {
@@ -398,16 +400,30 @@ impl PlayerService {
         }
         self.snapshot.revision += 1;
         self.snapshot.status = PlayerState::Paused;
+        // The last periodic sample can be one tick behind the paused frame.
+        // Do not use a pending seek's old position or credit the missing span.
+        let mut events = Vec::new();
+        if !self.holding_seek() {
+            if let Some(position_ms) = self.backend.as_ref().and_then(|backend| {
+                if backend.waiting().ok()? {
+                    return None;
+                }
+                backend.position_ms().ok()
+            }) {
+                if position_ms != self.snapshot.current_time_ms {
+                    self.snapshot.current_time_ms = position_ms;
+                    events.push(PlayerEvent::PositionChanged { position_ms });
+                }
+            }
+        }
         if self.replaying() {
             let event = self.replay_event(None);
             return Ok((self.snapshot(), vec![event]));
         }
-        Ok((
-            self.snapshot(),
-            vec![PlayerEvent::StateChanged {
-                status: PlayerState::Paused,
-            }],
-        ))
+        events.push(PlayerEvent::StateChanged {
+            status: PlayerState::Paused,
+        });
+        Ok((self.snapshot(), events))
     }
 
     pub fn stop(&mut self) -> Result<(PlayerSnapshot, Vec<PlayerEvent>), PlayerError> {
@@ -455,6 +471,7 @@ impl PlayerService {
             "seek",
         )?;
         let resume_after_seek = self.holding_seek() && self.snapshot.status == PlayerState::Playing;
+        self.adopt_episode()?;
         let was_replaying = self.take_over();
         tracing::info!(position_ms, "seek");
         let result = self
@@ -665,6 +682,13 @@ impl PlayerService {
         stream_index: Option<u32>,
         external_path: Option<&str>,
     ) -> Result<PlayerSnapshot, PlayerError> {
+        if self.episode_replaying() {
+            return Err(PlayerError::new(
+                crate::PlayerErrorCode::InvalidState,
+                "请在跨集回看结束后切换轨道",
+                None,
+            ));
+        }
         let backend = self
             .backend
             .as_ref()
@@ -753,6 +777,13 @@ impl PlayerService {
 
     /// Select embedded audio by ffprobe stream index.
     pub fn set_audio_track(&mut self, stream_index: u32) -> Result<PlayerSnapshot, PlayerError> {
+        if self.episode_replaying() {
+            return Err(PlayerError::new(
+                crate::PlayerErrorCode::InvalidState,
+                "请在跨集回看结束后切换轨道",
+                None,
+            ));
+        }
         let backend = self
             .backend
             .as_ref()

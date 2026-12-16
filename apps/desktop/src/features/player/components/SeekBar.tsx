@@ -16,8 +16,10 @@ import {
 export function SeekBar() {
   const [previewTimeMs, setPreviewTimeMs] = useState<number | null>(null);
   const status = usePlayerStore((s) => s.status);
-  const currentTimeMs = usePlayerStore((s) => s.currentTimeMs);
-  const durationMs = usePlayerStore((s) => s.durationMs);
+  const episode = usePlayerStore((s) => s.replay?.episodeLabel);
+  const episodeReady = usePlayerStore((s) => !s.replay?.episodeLabel || s.replay.episodePositionMs != null);
+  const currentTimeMs = usePlayerStore((s) => s.isSeeking ? s.currentTimeMs : s.replay?.episodePositionMs ?? s.currentTimeMs);
+  const durationMs = usePlayerStore((s) => s.replay?.episodeDurationMs ?? s.durationMs);
   const durationHintMs = usePlayerStore((s) => s.durationHintMs);
   const setSeeking = usePlayerStore((s) => s.setSeeking);
   const setPreviewTime = usePlayerStore((s) => s.setPreviewTime);
@@ -39,10 +41,10 @@ export function SeekBar() {
     status !== "Idle" &&
     status !== "Loading" &&
     status !== "Error";
-  const ready = canSeek && effectiveDuration > 0;
+  const ready = canSeek && episodeReady && effectiveDuration > 0;
   const value = Math.min(currentTimeMs, effectiveDuration || 0);
   const chapterMarkers = projectChapterMarkers(
-    mediaInfo.data?.chapters,
+    episode ? undefined : mediaInfo.data?.chapters,
     effectiveDuration,
   );
   const previewPercent =

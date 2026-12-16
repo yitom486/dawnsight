@@ -260,6 +260,7 @@ pub fn run() {
             commands::story::knowledge::story_knowledge_cues,
             commands::story::knowledge::story_knowledge_record,
             commands::story::knowledge::story_knowledge_remove,
+            commands::story::knowledge::replay::story_knowledge_replay,
             story_claim_update,
             story_claim_delete,
             story_entity_update,

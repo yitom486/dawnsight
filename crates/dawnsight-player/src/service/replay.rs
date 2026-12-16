@@ -1,7 +1,11 @@
 //! A queue is owned by one loaded media instance. All backend operations and
 //! observations are serialized by the same PlayerService as ordinary playback.
+mod episode;
+#[cfg(test)]
+mod native_episode;
 use super::*;
 use crate::{model::ReplayStatus, MediaSource, PlayerErrorCode};
+pub use episode::{EpisodeClip, Subtitle};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -24,6 +28,7 @@ pub(super) struct Queue {
     ticket: Ticket,
     anchor: u64,
     ranges: Vec<(u64, u64)>,
+    journey: Option<episode::Journey>,
     pending: Option<(u64, Instant)>,
     interrupted: bool,
     last_position_event: Instant,
@@ -120,7 +125,7 @@ impl PlayerService {
         if ranges.iter().any(|&(_, end)| end > anchor) {
             return Err(unavailable());
         }
-        self.begin_replay(ticket, anchor, ranges)
+        self.begin_replay(ticket, anchor, ranges, None)
     }
 
     /// Rewatch may reach later dialogue only within a single recorded span.
@@ -138,7 +143,7 @@ impl PlayerService {
         {
             return Err(unavailable());
         }
-        self.begin_replay(ticket, anchor, ranges)
+        self.begin_replay(ticket, anchor, ranges, None)
     }
 
     fn begin_replay(
@@ -146,15 +151,16 @@ impl PlayerService {
         ticket: Ticket,
         anchor: u64,
         ranges: Vec<(u64, u64)>,
+        journey: Option<episode::Journey>,
     ) -> Result<PlayerEvent, PlayerError> {
         if ticket.revision != self.snapshot.revision
             || self.local_media().is_none()
             || self.queue.is_some()
             || ranges.is_empty()
             || anchor > self.snapshot.duration_ms
-            || ranges
-                .iter()
-                .any(|&(start, end)| start >= end || end > self.snapshot.duration_ms)
+            || ranges.iter().any(|&(start, end)| {
+                start >= end || (journey.is_none() && end > self.snapshot.duration_ms)
+            })
         {
             return Err(unavailable());
         }
@@ -167,11 +173,15 @@ impl PlayerService {
             return_ms: ticket.at,
             restore_failed: false,
             returning: false,
+            episode_label: None,
+            episode_position_ms: None,
+            episode_duration_ms: None,
         });
         self.queue = Some(Queue {
             ticket,
             anchor,
             ranges,
+            journey,
             pending: None,
             interrupted: false,
             last_position_event: Instant::now(),
@@ -196,6 +206,7 @@ impl PlayerService {
                 Ok(self.restore(matches!(action, ReplayAction::Question), false))
             }
             ReplayAction::Continue | ReplayAction::TakeOver => {
+                self.adopt_episode()?;
                 let backend = self
                     .backend
                     .as_ref()
@@ -219,8 +230,16 @@ impl PlayerService {
             .as_ref()
             .ok_or_else(PlayerError::backend_missing)?;
         backend.pause()?;
-        backend.seek_exact_ms(target)?;
         let queue = self.queue.as_mut().ok_or_else(unavailable)?;
+        if let Some(journey) = &mut queue.journey {
+            journey.load(
+                backend,
+                self.snapshot.replay.as_mut().ok_or_else(unavailable)?,
+                target,
+            )?;
+        } else {
+            backend.seek_exact_ms(target)?;
+        }
         queue.pending = Some((target, Instant::now()));
         Ok(())
     }
@@ -265,6 +284,28 @@ impl PlayerService {
         }
     }
 
+    // The active conversation, notes and session keep the origin timeline.
+    // Only playback controls consume the temporary episode clock.
+    pub(super) fn project_replay(&self, snapshot: &mut PlayerSnapshot) {
+        let Some(queue) = &self.queue else { return };
+        let Some(journey) = &queue.journey else {
+            return;
+        };
+        let Some(status) = &mut snapshot.replay else {
+            return;
+        };
+        if queue.pending.is_none() && !status.restore_failed {
+            status.episode_position_ms = Some(snapshot.current_time_ms);
+            status.episode_duration_ms = Some(snapshot.duration_ms);
+        }
+        snapshot.current_time_ms = queue.ticket.at;
+        snapshot.duration_ms = journey.origin_duration;
+    }
+
+    pub(super) fn replay_origin(&self) -> Option<&dawnsight_core::media_source::FileRevision> {
+        self.queue.as_ref()?.journey.as_ref().map(|j| &j.origin)
+    }
+
     pub fn replaying(&self) -> bool {
         self.queue.is_some()
     }
@@ -302,9 +343,19 @@ impl PlayerService {
             if since.elapsed() > Duration::from_secs(5) {
                 return Err(unavailable());
             }
+            if let Some(journey) = &mut queue.journey {
+                if !journey.ready(backend, status, target)? {
+                    return Ok(None);
+                }
+            }
             let Some(at) = landed(target, backend.waiting()?, backend.position_ms().ok()) else {
                 return Ok(None);
             };
+            if let Some(journey) = &queue.journey {
+                journey.verify_landing(backend, status)?;
+                self.snapshot.duration_ms = backend.duration_ms()?;
+                self.watch.bind(Some(journey.target(status).clone()));
+            }
             self.snapshot.current_time_ms = at;
             queue.pending = None;
             if status.returning {
@@ -415,7 +466,7 @@ mod tests {
         }
     }
 
-    fn until(player: &mut PlayerService, done: impl Fn(&PlayerService) -> bool) {
+    pub(super) fn until(player: &mut PlayerService, done: impl Fn(&PlayerService) -> bool) {
         let start = Instant::now();
         loop {
             let events = player.poll_tick();
@@ -432,7 +483,7 @@ mod tests {
         }
     }
 
-    fn ticket(player: &PlayerService) -> Ticket {
+    pub(super) fn ticket(player: &PlayerService) -> Ticket {
         player.replay_ticket(player.media_epoch).unwrap().0
     }
 
@@ -565,6 +616,9 @@ mod tests {
         assert!(p.control_replay(id, ReplayAction::Return).is_err());
         assert!(p.replay_ticket(epoch).is_err());
         assert!(!p.replaying());
+        if std::env::var_os("DAWNSIGHT_REPLAY_EPISODES").is_some() {
+            super::native_episode::exercise(&mut p);
+        }
         p.shutdown();
     }
 }

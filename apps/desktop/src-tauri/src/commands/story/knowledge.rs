@@ -1,5 +1,6 @@
 //! A user may attest that a character knew a particular fact by the end
 //! of a specific line. No attribution is inferred from the speaker or plot.
+pub(crate) mod replay;
 use super::{
     map_db_error, open_story_db, resolve_media_series, watched, AppState, Database, LibraryError,
     ResolvedMediaSeries, StoryArchiveDto, StorySpoilerScope,
@@ -24,6 +25,10 @@ pub struct KnownBy {
     start_ms: u64,
     known_by_ms: u64,
     quote: String,
+    #[serde(skip)]
+    file: FileRevision,
+    #[serde(skip)]
+    subtitle: crate::player::service::replay::Subtitle,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -114,8 +119,15 @@ pub(super) fn attach(
         }
         let track = tracks
             .entry((row.media_key, row.choice_id.clone()))
-            .or_insert_with(|| load_track(file, &row.choice_id).ok());
-        let Some(cues) = track else { continue };
+            .or_insert_with(|| {
+                let subtitle = replay::track(&row.choice_id)?;
+                let cues = load_track(file, &row.choice_id).ok()?;
+                (replay::track(&row.choice_id).as_ref() == Some(&subtitle))
+                    .then_some((cues, subtitle))
+            });
+        let Some((cues, subtitle)) = track else {
+            continue;
+        };
         let start = cues.partition_point(|c| c.start_ms < row.start_ms);
         if !cues[start..]
             .iter()
@@ -133,6 +145,8 @@ pub(super) fn attach(
             start_ms: row.start_ms,
             known_by_ms: row.end_ms,
             quote: row.quote,
+            file: file.clone(),
+            subtitle: subtitle.clone(),
         });
     }
     Ok(())

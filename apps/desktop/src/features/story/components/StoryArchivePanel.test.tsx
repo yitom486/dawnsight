@@ -441,3 +441,30 @@ it("refuses to render diagnostics or to accept a rejected mark as saved", async 
   expect(screen.getByText("保存标记")).toBeInTheDocument();
   expect(screen.queryByText("移除标记")).toBeNull();
 });
+
+it("previews watched sources and plays only explicitly selected marks in episode order", async () => {
+  const user = userEvent.setup();
+  const archive = makeArchive({ scopeMode: "strict" });
+  const mark = { id: 77, entityId: 2, name: "苏晴", season: 1, episode: 4, startMs: 309000,
+    knownByMs: 311000, quote: "我也收到信了。" };
+  archive.claims[1]!.knownBy = [mark, { ...mark, id: 78, name: "林远" },
+    { ...mark, id: 79, episode: 5, quote: "是那封信。" }];
+  renderPanel();
+  await user.click(await screen.findByRole("tab", { name: "时间线" }));
+  vi.mocked(invoke).mockResolvedValueOnce(archive);
+  await user.selectOptions(screen.getByLabelText("防剧透范围"), "strict");
+  const play = await screen.findByText("连续回看 2 段");
+  expect(screen.getByText(/是那封信/)).toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("story_knowledge_replay", expect.anything());
+  vi.mocked(invoke).mockRejectedValueOnce({ code: "InvalidInput", message: "来源已变化", details: "secret.mp4" });
+  await user.click(play);
+  const input = { mediaPath: "/videos/show/S01E05.mkv", seriesStableId: archive.seriesStableId,
+    claimId: archive.claims[1]!.id, revision: expect.any(Number), scopeMode: "strict", positionMs: 320000 };
+  expect(invoke).toHaveBeenLastCalledWith("story_knowledge_replay", { input: { ...input, marks: [77, 79] } });
+  expect((await screen.findByRole("alert")).textContent).toBe("来源已变化");
+  vi.mocked(invoke).mockResolvedValueOnce(undefined);
+  await user.click(screen.getByRole("button", { name: /回看原片.*第 05 集/ }));
+  expect(invoke).toHaveBeenLastCalledWith("story_knowledge_replay", { input: { ...input, marks: [79] } });
+  expect(usePlayerStore.getState().openPath).not.toHaveBeenCalled();
+  expect(usePlayerStore.getState().seek).not.toHaveBeenCalled();
+});

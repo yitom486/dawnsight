@@ -56,6 +56,18 @@ def prepare(home):
                     "-c:v", "libx264", "-preset", "ultrafast", video], check=True)
     shutil.copyfile(video, home / "second.mp4")
     video.with_suffix(".srt").write_text(TRACK)
+    (home / "second.srt").write_text("1\n00:00:00,800 --> 00:00:01,900\n我也知道了。\n")
+    (home / ".dawnsight").mkdir()
+    files = []
+    for episode, name in enumerate(["first.mp4", "second.mp4"], 1):
+        stat = (home / name).stat()
+        files.append(dict(relativePath=name, fileName=name, sizeBytes=stat.st_size,
+                          modifiedAtMs=stat.st_mtime_ns // 1_000_000, groupKey="test",
+                          season=1, episode=episode))
+    group = dict(key="test", displayName="合成剧", kind="series", files=[f["fileName"] for f in files],
+                 resolution=dict(state="matched", tmdbId=777, mediaType="tv"))
+    (home / ".dawnsight/index.json").write_text(json.dumps(dict(
+        schemaVersion=1, root=str(home), updatedAtMs=1, files=files, groups=[group])))
     return video
 
 
@@ -126,12 +138,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error(403)
         message = self.rfile.read(min(4096, int(self.headers["Content-Length"]))).decode()
         print(message, flush=True)
-        if message.startswith("seed local:file:") and self.server.phase == "reopen":
+        if message == "seed tmdb:tv:777" and self.server.phase == "reopen":
             seed_story(self.server.video.parent, message.removeprefix("seed "))
         if message == "expire":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
         if message == "change witness":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("有人开门", "字幕被更改"))
+        if message == "change earlier":
+            self.server.video.with_suffix(".srt").write_text(TRACK.replace("门铃响了", "改过的台词"))
         if message == "restore":
             self.server.video.with_suffix(".srt").write_text(TRACK)
         if message == "pass":
@@ -149,25 +163,29 @@ def verify_history(home, phase):
         ).fetchall()
         if phase == "reopen":
             marks = connection.execute(
-                """SELECT e.display_name,k.end_ms FROM story_character_knowledge k
+                """SELECT e.display_name,k.end_ms,k.media_key FROM story_character_knowledge k
                    JOIN story_entities e ON e.id=k.entity_id""").fetchall()
-            if marks != [("小林", 14650)]:
+            if len(marks) != 1 or marks[0][:2] != ("小林", 14650):
                 raise RuntimeError(f"Incorrect persisted knowledge after removal: {marks}")
     finally:
         connection.close()
-    # Only the first file has played any replay segments. Do not conflate
-    # the duplicate video in second.mp4 with first.mp4.
     keys = {key for key, replay, _, _ in rows if replay}
-    if len(keys) != 1:
-        raise RuntimeError("Expected replay history for the first file only")
-    normal = [(a, b) for key, replay, a, b in rows if not replay and key in keys]
+    if len(keys) != (2 if phase == "reopen" else 1):
+        raise RuntimeError(f"Incorrect count of files with replay observations: {len(keys)}")
+    first = marks[0][2] if phase == "reopen" else next(iter(keys))
+    normal = [(a, b) for key, replay, a, b in rows if not replay and key == first]
     if any(a < 10000 and b > 3000 or a < 29000 and b > 17000 for a, b in normal):
         raise RuntimeError(f"Skipped or replayed time credited as watched: {normal}")
     if phase == "reopen":
         if not all(any(a <= t < b for a, b in normal) for t in (14500, 31500)):
             raise RuntimeError(f"Missing actual playback after takeover: {normal}")
-        if not any(key not in keys and not replay for key, replay, _, _ in rows):
+        if not any(key != first and not replay and a <= 800 and b >= 1900 for key, replay, a, b in rows):
             raise RuntimeError("Second file has no independent playback history")
+        for own, start, end in [(True, 14000, 14650), (False, 800, 1900)]:
+            if not any((key == first) == own and replay and a >= start and b <= end for key, replay, a, b in rows):
+                raise RuntimeError(f"Missing replay span for {start}")
+        if any(key != first and not replay and b > 8000 for key, replay, a, b in rows):
+            raise RuntimeError("Cross-episode replay contaminated second file")
     print("check isolated watch history", phase, normal, flush=True)
 
 

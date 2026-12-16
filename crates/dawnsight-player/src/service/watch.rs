@@ -95,7 +95,10 @@ impl PlayerService {
     }
 
     pub fn watch_revision(&self) -> Option<Arc<FileRevision>> {
-        self.watch.media.clone()
+        self.replay_origin()
+            .cloned()
+            .map(Arc::new)
+            .or_else(|| self.watch.media.clone())
     }
 
     /// The host drains a compact batch under the player lock, then writes it

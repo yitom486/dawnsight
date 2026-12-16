@@ -11,6 +11,9 @@ export type ReplayStatus = {
   returnMs: number;
   restoreFailed: boolean;
   returning: boolean;
+  episodeLabel?: string | null;
+  episodePositionMs?: number | null;
+  episodeDurationMs?: number | null;
 };
 
 export type PlayerSnapshot = {

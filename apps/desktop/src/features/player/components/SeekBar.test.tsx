@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "../store";
@@ -9,8 +9,10 @@ vi.mock("@/features/media", () => ({
 }));
 
 afterEach(() => {
+  cleanup();
   usePlayerStore.setState({
     currentFile: null,
+    replay: null,
     currentTimeMs: 0,
     durationMs: 0,
     durationHintMs: null,
@@ -52,4 +54,16 @@ describe("SeekBar", () => {
     expect(preview.className).toContain("top-full");
     expect(preview.className).not.toContain("bottom-full");
   });
+});
+
+it("shows the temporary episode clock without changing the origin context", () => {
+  usePlayerStore.setState({
+    status: "Playing", currentTimeMs: 62000, durationMs: 180000,
+    replay: { id: 1, index: 0, count: 1, returnMs: 62000, returning: false, restoreFailed: false,
+      episodeLabel: "第1季 第2集", episodePositionMs: 14000, episodeDurationMs: 90000 },
+  });
+  render(<SeekBar />);
+  expect(screen.getByText("0:14")).toBeInTheDocument();
+  expect(screen.getByText("1:30")).toBeInTheDocument();
+  expect(usePlayerStore.getState().currentTimeMs).toBe(62000);
 });
