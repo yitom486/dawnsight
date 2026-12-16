@@ -461,6 +461,36 @@
       await findLocal("跳过的秘密");
       await wait("no skipped match", () => document.body.innerText.includes("已看范围内没有匹配的原句"));
       check(!byText("看原片"), "offline search returned a skipped quote");
+      // Eleven background lines match 11, 110 ... 119. The second
+      // episode has one hit. The earliest line in E01 should be on page 3.
+      const phrases = "背景台词11 | 车票 | 我也知道了";
+      const pageReady = async n => wait("page " + n, () =>
+        document.body.innerText.includes("第 " + n + " / 3 页 · 共 13 段"));
+      const displayed = () => [...document.querySelectorAll("button")]
+        .map(b => b.textContent.match(/背景台词(\d+)/)?.[1]).filter(Boolean).join();
+      await findLocal(phrases);
+      await pageReady(1);
+      check(displayed() === "115,116,117,118,119" && byText("我也知道了") && byText("上一页").disabled,
+        "first local page allocation");
+      byText("下一页").click();
+      await pageReady(2);
+      check(displayed() === "11,110,111,112,113,114" && !byText("我也知道了"), "second local page overlap");
+      byText("上一页").click();
+      await pageReady(1);
+      check(displayed() === "115,116,117,118,119", "revisited page changed");
+      byText("下一页").click();
+      await pageReady(2);
+      byText("下一页").click();
+      await pageReady(3);
+      check(byText("下一页").disabled && byText("看原片 · 1 段") && !displayed(), "last local page size");
+      byText("小林藏起了车票").click();
+      await wait("last page replay", async () => {
+        const r = (await state()).replay;
+        return r?.count === 1 && r.episodeLabel === "第1季 第1集" &&
+          r.episodePositionMs != null && near(r.episodePositionMs, 14000);
+      });
+      await atRest(positionMs);
+      await report("check 13 matches on three local pages, stable previous and last-page replay");
       await findLocal("林医生 | 车票 | 我也知道了");
       await wait("offline matches across both episodes", () => byText("看原片 · 2 段"));
       check(byText("小林藏起了车票")?.textContent.includes("第1季 第1集") &&
@@ -473,6 +503,35 @@
           s.replay.episodePositionMs != null && near(s.replay.episodePositionMs, 14000);
       });
       await atRest(positionMs);
+      const [liveChoice] = await invoke("acp_watched_tracks", { mediaPath, mode: "strict", ...episode });
+      const fetchPage = async from => invoke("search_watched_dialogue", {
+        question: {
+          mediaPath, positionMs, revision: (await state()).revision, mode: "strict", text: phrases,
+          requestId: crypto.randomUUID(), subtitleChoiceId: current.choiceId,
+          sources: [{ ...episode, token: liveChoice.token }],
+          ...(from ? { page: { from, direction: "next" } } : {}),
+        },
+      });
+      const p1 = await fetchPage();
+      const p2 = await fetchPage(p1.id);
+      check(p2.page.number === 2 && p1.id !== p2.id, "continuation reused a plan");
+      const rejectReplay = async id => {
+        try { await invoke("player_start_replay", { id, index: null }); }
+        catch (error) { if (error.code === "InvalidState") return; throw error; }
+        throw Error("obsolete page still playable");
+      };
+      await rejectReplay(p1.id);
+      const rejectPage = async (id, message) => {
+        try { await fetchPage(id); }
+        catch (error) { if (error.message?.includes(message)) return; throw error; }
+        throw Error("obsolete continuation accepted");
+      };
+      await rejectPage(p1.id, "搜索结果已失效");
+      await report("change earlier");
+      await rejectPage(p2.id, "无法核验所选剧集");
+      await rejectReplay(p2.id);
+      check(!(await state()).replay, "old page played after a track edit");
+      await report("check consumed local grants, stale continuation and subtitle revision rejection");
       check(await agentCalls() === beforeLocal, "local search contacted the agent");
       byText("AI 问答").click();
       await wait("return to AI composer", () => document.querySelector("textarea:not(:disabled)"));

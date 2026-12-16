@@ -1,6 +1,8 @@
 //! Local, one-shot, watched-only chat. The ordinary chat snapshot, remote
 //! history, media descriptions, notes and attachments never enter this path.
 mod chapter;
+mod search;
+pub(crate) use search::SearchCursor;
 pub(crate) mod series;
 use crate::commands::story::watched::StoryRecall;
 use crate::state::replay::{WatchedAnswer, WatchedPlan};
@@ -15,7 +17,9 @@ use crate::{
         AppState,
     },
 };
-use serde::Deserialize;
+use dawnsight_core::media_source::FileRevision;
+use dawnsight_library::WatchCoverage;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
@@ -31,6 +35,43 @@ pub(crate) struct Question {
     text: String,
     #[serde(default)]
     sources: Vec<series::Source>,
+    #[serde(default)]
+    page: Option<search::Step>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ResultPreview {
+    #[serde(flatten)]
+    replay: ReplayPreview,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<search::Page>,
+}
+
+struct Retrieval {
+    query: WatchedQuery,
+    chapter: Option<usize>,
+    search: Option<SearchCursor>,
+}
+
+impl Retrieval {
+    fn coverage(
+        &mut self,
+        live: WatchCoverage,
+        file: &FileRevision,
+        resources: Option<&std::path::PathBuf>,
+    ) -> Result<WatchCoverage, AcpError> {
+        match &mut self.search {
+            Some(cursor) => cursor.coverage(file, live),
+            None => chapter::restrict(live, self.chapter, file, resources),
+        }
+    }
+
+    fn page_index(&mut self, count: usize) -> Result<usize, AcpError> {
+        self.search
+            .as_mut()
+            .ok_or_else(search::expired)?
+            .index(count)
+    }
 }
 
 fn stale() -> AcpError {
@@ -57,7 +98,9 @@ pub(crate) async fn acp_watched_prompt(
     profiles: AgentProfilesHint,
     client_settings: AcpClientSettings,
 ) -> Result<Option<ReplayPreview>, AcpError> {
-    run(app, question, Some((profiles, client_settings))).await
+    run(app, question, Some((profiles, client_settings)))
+        .await
+        .map(|result| result.map(|r| r.replay))
 }
 
 // Separate IPC: a local search has no profile, model configuration or agent
@@ -66,7 +109,7 @@ pub(crate) async fn acp_watched_prompt(
 pub(crate) async fn search_watched_dialogue(
     app: AppHandle,
     question: Question,
-) -> Result<Option<ReplayPreview>, AcpError> {
+) -> Result<Option<ResultPreview>, AcpError> {
     run(app, question, None).await
 }
 
@@ -74,7 +117,7 @@ async fn run(
     app: AppHandle,
     mut q: Question,
     agent: Option<(AgentProfilesHint, AcpClientSettings)>,
-) -> Result<Option<ReplayPreview>, AcpError> {
+) -> Result<Option<ResultPreview>, AcpError> {
     if q.text.trim().is_empty()
         || q.text.chars().count() > 2000
         || q.request_id.is_empty()
@@ -96,6 +139,9 @@ async fn run(
     }
     let mut chapter = None;
     let query = if agent.is_some() {
+        if q.page.is_some() {
+            return Err(search::expired());
+        }
         let (requested, body) = chapter::split(&q.text)?;
         chapter = requested;
         q.text = body.to_owned();
@@ -111,12 +157,20 @@ async fn run(
         .state::<AppState>()
         .watched_chat
         .begin(q.request_id.clone())?;
-    app.state::<AppState>()
-        .replays
-        .watched
-        .lock()
-        .map_err(|_| stale())?
-        .take();
+    let previous = {
+        let state = app.state::<AppState>();
+        let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
+        // A delayed or fabricated continuation must not evict a newer plan.
+        if let Some(step) = &q.page {
+            if !slot
+                .as_ref()
+                .is_some_and(|a| a.id == step.from && a.search.is_some())
+            {
+                return Err(search::expired());
+            }
+        }
+        slot.take()
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         lease.check()?;
@@ -135,7 +189,27 @@ async fn run(
                 .ok_or_else(stale)
         };
         let (epoch, media, file, s) = active()?;
-        let position_ms = s.current_time_ms.min(q.position_ms);
+        let search = if query.is_local() {
+            Some(SearchCursor::open(
+                &q,
+                previous.as_deref(),
+                epoch,
+                s.current_time_ms,
+            )?)
+        } else {
+            None
+        };
+        drop(previous);
+        let position_ms = search.as_ref().map_or_else(
+            || s.current_time_ms.min(q.position_ms),
+            |c| c.page.anchor_ms,
+        );
+        let local = query.is_local();
+        let mut retrieval = Retrieval {
+            query,
+            chapter,
+            search,
+        };
         state
             .flush_watched()
             .map_err(|_| AcpError::bad_request("无法保存观看记录，请稍后重试"))?;
@@ -173,7 +247,7 @@ async fn run(
         };
         check()?;
         let rejected = || {
-            AcpError::bad_request(if query.is_local() {
+            AcpError::bad_request(if local {
                 "搜索结果已失效，请重新搜索"
             } else {
                 "回答未通过台词核验，请重新提问"
@@ -184,13 +258,9 @@ async fn run(
             let unreadable = || AcpError::bad_request("无法读取观看记录，请稍后重试");
             let db = open_library_database().map_err(|_| unreadable())?;
             let coverage = db.watched(&media_key(&file)).map_err(|_| unreadable())?;
-            let coverage = chapter::restrict(
-                coverage,
-                chapter,
-                &file,
-                app.path().resource_dir().ok().as_ref(),
-            )?;
-            let recall = if query.is_local() {
+            let coverage =
+                retrieval.coverage(coverage, &file, app.path().resource_dir().ok().as_ref())?;
+            let recall = if local {
                 None
             } else {
                 StoryRecall::single(
@@ -210,7 +280,7 @@ async fn run(
                 &file,
                 q.mode,
                 coverage,
-                &query,
+                &retrieval.query,
                 &StoryRecall::hints(recall.as_ref(), None),
             )
             .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
@@ -231,14 +301,15 @@ async fn run(
                 verify()?;
                 offer.select(&media, &output)
             } else {
-                offer.local_results(&media)
+                let index = retrieval.page_index(offer.local_count())?;
+                offer.local_page(&media, index)
             };
             selected
                 .map_err(|_| rejected())?
                 .map(|(preview, plan)| (preview, WatchedPlan::Single(Arc::new(plan))))
         } else {
             let (scope, offer, recall) =
-                series::prepare(&app, &q, &snapshot, epoch, &lease, &query, chapter)?;
+                series::prepare(&app, &q, &snapshot, epoch, &lease, &mut retrieval)?;
             story = recall;
             series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             check()?;
@@ -247,26 +318,39 @@ async fn run(
                 check()?;
                 offer.select(&output)
             } else {
-                offer.local_results()
+                let index = retrieval.page_index(offer.local_count())?;
+                offer.local_page(index)
             }
             .map_err(|_| rejected())?;
             series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             selected.map(|(preview, plan)| (preview, WatchedPlan::Series(scope, plan)))
         };
         check()?;
+        if retrieval
+            .search
+            .as_ref()
+            .is_some_and(|c| !c.current_track())
+        {
+            return Err(search::expired());
+        }
         let Some((preview, plan)) = answer else {
             return Ok(None);
         };
         let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
         lease.check()?;
+        let page = retrieval.search.as_ref().map(|s| s.page);
         *slot = Some(Arc::new(WatchedAnswer {
             request: q.request_id,
             id: preview.id.clone(),
             epoch,
             plan,
             story,
+            search: retrieval.search,
         }));
-        Ok(Some(preview))
+        Ok(Some(ResultPreview {
+            replay: preview,
+            page,
+        }))
     })
     .await
     .map_err(|_| AcpError::internal(Some("watched chat worker failed")))?

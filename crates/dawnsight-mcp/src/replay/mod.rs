@@ -6,7 +6,9 @@
 mod chat;
 mod watched;
 pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
-pub use watched::{DialogueHints, SeriesOffer, SeriesPlan, WatchMode, WatchedOffer, WatchedQuery};
+pub use watched::{
+    DialogueHints, SeriesOffer, SeriesPlan, WatchMode, WatchedOffer, WatchedQuery, LOCAL_PAGE_SIZE,
+};
 mod sources;
 #[cfg(test)]
 mod tests;

@@ -350,8 +350,17 @@ export type WatchedRequest = {
   sources?: WatchedSource[];
 };
 
-export function searchWatchedDialogue(question: WatchedRequest) {
-  return invoke<ReplayPreview | null>("search_watched_dialogue", { question });
+export type SearchPage = {
+  number: number;
+  pages: number;
+  total: number;
+  anchorMs: number;
+};
+
+export type SearchStep = { from: string; direction: "previous" | "next" };
+
+export function searchWatchedDialogue(question: WatchedRequest & { page?: SearchStep }) {
+  return invoke<(ReplayPreview & { page: SearchPage }) | null>("search_watched_dialogue", { question });
 }
 
 export function askWatchedDialogue(

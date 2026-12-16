@@ -21,7 +21,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Source {
     season: u32,
@@ -186,8 +186,7 @@ pub(super) fn prepare(
     snapshot: &DawnsightMcpSnapshot,
     epoch: u64,
     lease: &crate::acp::watched::Lease,
-    query: &WatchedQuery,
-    chapter: Option<usize>,
+    retrieval: &mut Retrieval,
 ) -> Result<(SeriesScope, SeriesOffer, Option<StoryRecall>), AcpError> {
     let catalog = Catalog::open(app, &q.media_path, q.mode)?;
     if catalog.epoch != epoch {
@@ -250,7 +249,7 @@ pub(super) fn prepare(
         selected.push((ep, snapshot));
     }
     // Resolve all opaque tokens before considering any archive dependencies.
-    let recall = if query.is_local() {
+    let recall = if retrieval.query.is_local() {
         None
     } else {
         StoryRecall::load(
@@ -279,14 +278,14 @@ pub(super) fn prepare(
             .db
             .watched(&media_key(file))
             .map_err(|_| invalid())?;
-        let coverage = chapter::restrict(coverage, chapter, file, catalog.resources.as_ref())?;
+        let coverage = retrieval.coverage(coverage, file, catalog.resources.as_ref())?;
         let offer = WatchedOffer::prepare(
             &snapshot,
             &media,
             file,
             q.mode,
             coverage,
-            query,
+            &retrieval.query,
             &StoryRecall::hints(recall.as_ref(), Some(ep)),
         )
         .map_err(|_| invalid())?;

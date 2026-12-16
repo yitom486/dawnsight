@@ -449,6 +449,9 @@ pub async fn player_start_replay(
                 .clone()
                 .filter(|a| a.id == id)
                 .ok_or_else(denied)?;
+            if answer.search.as_ref().is_some_and(|c| !c.current_track()) {
+                return Err(denied());
+            }
             if let Some(story) = &answer.story {
                 story
                     .verify_single(state, &db, media.playback_target(), file)

@@ -187,3 +187,72 @@ it("keeps local mode across spoiler changes and never retries an empty or failed
   expect((await screen.findByRole("alert")).textContent).toBe("字幕不可用");
   expect(ask).not.toHaveBeenCalled();
 });
+
+const pageResult = (number: number, id: string) => ({
+  ...replay, id, page: { number, pages: 2, total: 8, anchorMs: 8800 },
+  segments: [{ ...replay.segments[0], quote: "原句 " + number }],
+});
+
+async function firstPage() {
+  search.mockResolvedValueOnce(pageResult(1, "page-a"));
+  mount();
+  fireEvent.click(screen.getByText("本地搜索"));
+  fireEvent.change(screen.getByLabelText("搜索已看台词"), { target: { value: "原句" } });
+  fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+  await screen.findByText("原句 1");
+}
+
+it("pages from the latest local grant and keeps the host anchor while playback moves", async () => {
+  await firstPage();
+  expect(screen.getByText("第 1 / 2 页 · 共 8 段")).toBeTruthy();
+  expect((screen.getByText("上一页") as HTMLButtonElement).disabled).toBe(true);
+  act(() => usePlayerStore.setState({ currentTimeMs: 13000, revision: 4 }));
+  search.mockResolvedValueOnce(pageResult(2, "page-b"));
+  fireEvent.click(screen.getByText("下一页"));
+  await screen.findByText("原句 2");
+  expect(search.mock.calls[1][0]).toMatchObject({
+    text: "原句", positionMs: 8800, revision: 4, page: { from: "page-a", direction: "next" },
+  });
+  expect(search.mock.calls[1][0].requestId).not.toBe(search.mock.calls[0][0].requestId);
+  expect((screen.getByText("下一页") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText("原句 1")).toBeNull();
+  expect(cancel).not.toHaveBeenCalled();
+  search.mockResolvedValueOnce(pageResult(1, "page-c"));
+  fireEvent.click(screen.getByText("上一页"));
+  await screen.findByText("原句 1");
+  expect(search.mock.calls[2][0].page).toEqual({ from: "page-b", direction: "previous" });
+  fireEvent.change(screen.getByLabelText("搜索已看台词"), { target: { value: "换个词" } });
+  expect(cancel).toHaveBeenCalledWith(search.mock.calls[2][0].requestId);
+  expect(screen.queryByText("原句 1")).toBeNull();
+  expect(screen.queryByText("下一页")).toBeNull();
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it("drops a stale page on failure and starts the next search without a continuation", async () => {
+  await firstPage();
+  search.mockRejectedValueOnce({ message: "搜索结果已失效，请重新搜索", details: "private" });
+  fireEvent.click(screen.getByText("下一页"));
+  expect((await screen.findByRole("alert")).textContent).toBe("搜索结果已失效，请重新搜索");
+  expect(screen.queryByText("原句 1")).toBeNull();
+  expect(screen.queryByText("上一页")).toBeNull();
+  expect(cancel).toHaveBeenCalledWith(search.mock.calls[0][0].requestId);
+  search.mockResolvedValueOnce(null);
+  fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+  await screen.findByText("已看范围内没有匹配的原句。");
+  expect(search.mock.calls[2][0]).not.toHaveProperty("page");
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it("revokes a pending page and ignores late results when the watch mode changes", async () => {
+  await firstPage();
+  let finish!: (value: unknown) => void;
+  search.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(screen.getByText("下一页"));
+  await screen.findByText("取消搜索");
+  fireEvent.click(screen.getByText("二刷"));
+  expect(cancel).toHaveBeenCalledWith(search.mock.calls[1][0].requestId);
+  await act(async () => finish(pageResult(2, "late")));
+  expect(screen.queryByText("原句 2")).toBeNull();
+  expect(screen.queryByText("上一页")).toBeNull();
+  expect(ask).not.toHaveBeenCalled();
+});

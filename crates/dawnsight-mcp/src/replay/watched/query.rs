@@ -57,7 +57,6 @@ impl WatchedQuery {
                 && seen.insert((cue.start_ms, cue.end_ms))
         });
         cues.sort_by_key(|c| c.end_ms.abs_diff(anchor));
-        cues.truncate(MAX_SELECTION);
         (cues, vec![])
     }
 }

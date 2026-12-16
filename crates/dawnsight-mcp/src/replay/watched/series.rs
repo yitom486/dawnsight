@@ -33,7 +33,7 @@ impl SeriesOffer {
         let mut files = HashSet::new();
         // Share the budget fairly, redistributing unused slots from short episodes.
         let mut left = if query.is_local() {
-            MAX_SELECTION
+            0 // Local quotas are computed across the full result set in local_page.
         } else {
             rank::MAX_CUES
         };
@@ -108,10 +108,15 @@ impl SeriesOffer {
         self.select_refs(parse_refs(response)?)
     }
 
-    pub fn local_results(self) -> Result<Option<(ReplayPreview, SeriesPlan)>, Reason> {
-        if !self.parts[0].1.query.is_local() {
-            return Err(Reason::Unauthorized);
-        }
+    pub fn local_count(&self) -> usize {
+        self.parts.iter().map(|(_, part)| part.local_count()).sum()
+    }
+
+    pub fn local_page(
+        mut self,
+        page: usize,
+    ) -> Result<Option<(ReplayPreview, SeriesPlan)>, Reason> {
+        pages::bind(self.parts.iter_mut().map(|(_, part)| part), page)?;
         let refs = self
             .parts
             .iter()

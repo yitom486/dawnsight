@@ -1,5 +1,6 @@
 //! One-shot dialogue selection. The agent receives no snapshot, history, tools,
 //! file names or absolute times. Only host-owned quotes reach the UI.
+mod pages;
 mod query;
 mod rank;
 mod series;
@@ -13,7 +14,8 @@ pub use series::{SeriesOffer, SeriesPlan};
 /// The replay boundary independently checks each complete live cue.
 pub type DialogueHints<'a> = HashMap<(u64, u64, &'a str), i64>;
 
-const MAX_SELECTION: usize = 6;
+pub const LOCAL_PAGE_SIZE: usize = 6;
+const MAX_SELECTION: usize = LOCAL_PAGE_SIZE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +29,7 @@ pub struct WatchedOffer {
     query: WatchedQuery,
     has_visible: bool,
     hint_ids: Vec<i64>,
+    local: Vec<Cue>,
     // Priority order for cross-episode quotas. Serialize chronologically.
     refs: Vec<String>,
 }
@@ -64,18 +67,16 @@ impl WatchedOffer {
         let (_, coverage) = turn.watched.as_ref().ok_or(Reason::Unauthorized)?;
         let has_visible = !cues.is_empty();
         let (candidates, hint_ids) = query.candidates(cues, turn.anchor_ms, coverage, hints);
-        let refs = candidates
-            .into_iter()
-            .map(|c| {
-                turn.register(
-                    TOOL_TRANSCRIPT_WINDOW,
-                    c.start_ms,
-                    c.end_ms,
-                    Proof::Dialogue(c),
-                )
-                .source_ref
-            })
-            .collect();
+        // Local matches live only until the page is chosen. Register proof
+        // for the requested page, never for the rest of the transcript.
+        let (local, refs) = if query.is_local() {
+            (candidates, Vec::new())
+        } else {
+            (
+                Vec::new(),
+                register_lines(&mut turn, candidates.into_iter()),
+            )
+        };
         turn.check_media(active)?;
         Ok(Self {
             turn,
@@ -83,6 +84,7 @@ impl WatchedOffer {
             query: query.clone(),
             has_visible,
             hint_ids,
+            local,
         })
     }
 
@@ -92,17 +94,6 @@ impl WatchedOffer {
 
     pub fn has_visible_dialogue(&self) -> bool {
         self.has_visible
-    }
-
-    pub fn local_results(
-        self,
-        active: &MediaSource,
-    ) -> Result<Option<(ReplayPreview, ReplayPlan)>, Reason> {
-        if !self.query.is_local() {
-            return Err(Reason::Unauthorized);
-        }
-        let refs = self.chronological().into_iter().cloned().collect();
-        self.select_refs(active, refs)
     }
 
     fn chronological(&self) -> Vec<&String> {
@@ -170,6 +161,20 @@ impl WatchedOffer {
         }
         Ok(Some((preview, plan.ok_or(Reason::Unavailable)?)))
     }
+}
+
+fn register_lines(turn: &mut ReplayTurn, lines: impl Iterator<Item = Cue>) -> Vec<String> {
+    lines
+        .map(|c| {
+            turn.register(
+                TOOL_TRANSCRIPT_WINDOW,
+                c.start_ms,
+                c.end_ms,
+                Proof::Dialogue(c),
+            )
+            .source_ref
+        })
+        .collect()
 }
 
 fn parse_refs(response: &str) -> Result<Vec<String>, Reason> {

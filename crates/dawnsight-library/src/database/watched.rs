@@ -4,7 +4,7 @@ use super::{
 };
 use rusqlite::params;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WatchCoverage(Vec<(u64, u64)>);
 
 impl WatchCoverage {

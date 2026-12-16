@@ -30,6 +30,7 @@ pub(crate) struct WatchedAnswer {
     pub epoch: u64,
     pub plan: WatchedPlan,
     pub story: Option<crate::commands::story::watched::StoryRecall>,
+    pub search: Option<crate::commands::acp::watched::SearchCursor>,
 }
 
 #[derive(Default)]

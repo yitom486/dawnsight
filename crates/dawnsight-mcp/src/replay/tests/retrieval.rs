@@ -252,7 +252,7 @@ fn local_phrases_are_literal_private_and_rechecked() {
         "小林 林医生",
     ] {
         assert!(search(text, WatchMode::Strict)
-            .local_results(&f.active)
+            .local_page(&f.active, 0)
             .unwrap()
             .is_none());
     }
@@ -267,7 +267,7 @@ fn local_phrases_are_literal_private_and_rechecked() {
         assert!(WatchedQuery::local(text).is_err());
     }
     let (_, plan) = search(names, WatchMode::Strict)
-        .local_results(&f.active)
+        .local_page(&f.active, 0)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -275,7 +275,7 @@ fn local_phrases_are_literal_private_and_rechecked() {
         [(1000, 1800), (2000, 2800)]
     );
     let (_, later) = search(names, WatchMode::Rewatch)
-        .local_results(&f.active)
+        .local_page(&f.active, 0)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -294,12 +294,12 @@ fn local_series_distributes_six_results_and_allows_episodes_without_a_match() {
         let part = |ep, f: &Fixture| (ep, local(f, text, WatchMode::Strict, &[(0, 1000000)]));
         SeriesOffer::new((1, 2), vec![part((1, 1), &a), part((1, 2), &b)]).unwrap()
     };
-    assert!(search("不存在").local_results().unwrap().is_none());
-    let (first, plan) = search("早班车").local_results().unwrap().unwrap();
+    assert!(search("不存在").local_page(0).unwrap().is_none());
+    let (first, plan) = search("早班车").local_page(0).unwrap().unwrap();
     assert_eq!(first.segments.len(), 6);
     assert!(first.segments.iter().all(|s| s.episode == Some((1, 1))));
     assert_eq!(plan.recheck(Some(0)).unwrap(), [((1, 1), 994000, 994800)]);
-    let (both, _) = search("班车").local_results().unwrap().unwrap();
+    let (both, _) = search("班车").local_page(0).unwrap().unwrap();
     assert_eq!(both.segments.len(), 6);
     assert_eq!(both.segments[2].episode, Some((1, 1)));
     assert_eq!(both.segments[3].episode, Some((1, 2)));
@@ -341,7 +341,7 @@ fn archive_priority_requires_exact_authorized_live_dialogue_and_never_expands_lo
     assert_eq!(again.hint_ids().collect::<Vec<_>>(), [905, 901]);
     let local = prepare(WatchedQuery::local("小林").unwrap(), WatchMode::Rewatch);
     assert_eq!(local.hint_ids().count(), 0);
-    assert!(local.local_results(&f.active).unwrap().is_none());
+    assert!(local.local_page(&f.active, 0).unwrap().is_none());
 }
 
 #[test]
@@ -536,4 +536,78 @@ fn watched_lookup_scan() {
 #[test]
 fn watched_lookup_fts() {
     compare_lookup(true);
+}
+
+#[test]
+fn local_pages_keep_identical_quotes_in_distinct_episodes_without_repeating_or_skipping() {
+    let files =
+        [3, 4, 7, 9].map(|n| episode(&format!("page-{n}"), n, n as usize, |_| "同一句".into()));
+    let series = || {
+        SeriesOffer::new(
+            (1, 9),
+            files
+                .iter()
+                .map(|f| {
+                    let ep = f.snapshot.anchor.as_ref().unwrap().episode.unwrap();
+                    (
+                        (1, ep),
+                        local(f, "同一句|同一", WatchMode::Strict, &[(0, 10000)]),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap()
+    };
+    assert_eq!(series().local_count(), 23);
+    let mut unique = HashSet::new();
+    for (n, expected) in [6, 6, 6, 5].into_iter().enumerate() {
+        let (preview, plan) = series().local_page(n).unwrap().unwrap();
+        let ranges = plan.recheck(None).unwrap();
+        assert_eq!(preview.segments.len(), expected);
+        assert_eq!(ranges.len(), expected);
+        assert!(plan.recheck(Some(expected)).is_err());
+        if n == 1 {
+            assert_eq!(
+                ranges.iter().map(|((_, ep), _, _)| *ep).collect::<Vec<_>>(),
+                [3, 4, 7, 7, 9, 9]
+            );
+        }
+        for range in ranges {
+            assert!(unique.insert(range));
+        }
+    }
+    assert_eq!(unique.len(), 23);
+    assert!(series().local_page(4).is_err());
+    assert!(series().local_page(usize::MAX).is_err());
+}
+
+#[test]
+fn single_page_navigation_is_stable_filters_first_and_reissues_the_plan() {
+    let f = episode("page-single", 1, 15, |i| format!("台词{i}"));
+    let find = || local(&f, "台词", WatchMode::Strict, &[(0, 3800), (5000, 14999)]);
+    assert_eq!(find().local_count(), 14);
+    let page = |n| find().local_page(&f.active, n).unwrap().unwrap();
+    let (first, a) = page(0);
+    let (_, b) = page(1);
+    let (_, c) = page(2);
+    let (again, d) = page(0);
+    assert_ne!(first.id, again.id);
+    assert_eq!(
+        a.recheck(&f.active, None).unwrap(),
+        d.recheck(&f.active, None).unwrap()
+    );
+    let starts = |p: &ReplayPlan| {
+        p.recheck(&f.active, None)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(starts(&a), [9000, 10000, 11000, 12000, 13000, 14000]);
+    assert_eq!(starts(&b), [2000, 3000, 5000, 6000, 7000, 8000]);
+    assert_eq!(starts(&c), [0, 1000]);
+    assert!(find().local_page(&f.active, 3).is_err());
+    assert!(offer(&f, "台词", WatchMode::Strict, &[(0, 15000)])
+        .local_page(&f.active, 0)
+        .is_err());
 }

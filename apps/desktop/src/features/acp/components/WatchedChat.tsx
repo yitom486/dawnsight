@@ -9,7 +9,7 @@ import { Input } from "@dawnsight/ui/input";
 import { Button } from "@dawnsight/ui/button";
 import { usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
-import { askWatchedDialogue, cancelWatchedDialogue, searchWatchedDialogue, type WatchedRequest } from "../api";
+import { askWatchedDialogue, cancelWatchedDialogue, searchWatchedDialogue, type SearchPage, type SearchStep, type WatchedRequest } from "../api";
 import { useTypingPlaybackAnchor } from "../typingPlaybackAnchor";
 import type { ReplayPreview } from "../types";
 import { WatchedSources, type Selection } from "./WatchedSources";
@@ -42,7 +42,7 @@ export function WatchedChat(props: Props) {
           </Button>
         ))}
       </div>
-      <WatchedQuestion key={mode} {...props} mode={mode} local={local} onLocalChange={setLocal} />
+      <WatchedQuestion key={JSON.stringify([mode, props.mediaPath, props.subtitleChoiceId])} {...props} mode={mode} local={local} onLocalChange={setLocal} />
     </ChatShell>
   );
 }
@@ -69,7 +69,8 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
   const [pending, setPending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState("");
-  const [answer, setAnswer] = useState<{ text: string; anchor: number; replay: ReplayPreview | null }>();
+  const [answer, setAnswer] = useState<{ text: string; anchor: number; replay: (ReplayPreview & { page?: SearchPage }) | null }>();
+  const page = answer?.replay?.page;
   const request = useRef<{ id: string; cancelled: boolean } | null>(null);
   const questionAnchor = useTypingPlaybackAnchor();
   const searchAnchor = useTypingPlaybackAnchor();
@@ -122,36 +123,45 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
     }
   };
 
-  const send = async () => {
+  const send = async (direction?: SearchStep["direction"]) => {
     const text = draft.trim();
     if (!text || request.current || missing || blocked) return;
+    const previous = direction && local && page && answer?.replay && !hidden ? answer : undefined;
+    if (direction && !previous) return;
     const id = crypto.randomUUID();
     const turn = { id, cancelled: false };
     request.current = turn;
-    revoke();
+    // A continuation consumes the old grant on the host. Cancelling it
+    // first would invalidate the very page we need to advance from.
+    if (!previous) revoke();
     setPending(true);
     setError("");
     setAnswer(undefined);
     const player = usePlayerStore.getState();
-    const anchor = Math.min((local ? searchAnchor : questionAnchor).consumeAnchorPositionMs(), player.currentTimeMs);
+    const anchor = previous?.anchor ?? Math.min((local ? searchAnchor : questionAnchor).consumeAnchorPositionMs(), player.currentTimeMs);
     try {
       const question = {
         requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
         ...(sources.length ? { sources: sources.map(({ season, episode, token }) => ({ season, episode, token })) } : {}),
       };
-      const replay = await (local ? searchWatchedDialogue(question) : askWithProfile(question));
+      const replay: (ReplayPreview & { page?: SearchPage }) | null = local
+        ? await searchWatchedDialogue(direction && previous?.replay
+          ? { ...question, page: { from: previous.replay.id, direction } }
+          : question)
+        : await askWithProfile(question);
       if (request.current !== turn) return;
       if (turn.cancelled) {
         setError(local ? "已丢弃本次搜索结果" : "取消前回答已完成，已丢弃结果");
         return;
       }
       if (replay) granted.current = id;
-      setAnswer({ text, anchor, replay });
+      setAnswer({ text, anchor: replay?.page?.anchorMs ?? anchor, replay });
       if (!local) setQuestionDraft("");
     } catch (cause) {
       if (request.current === turn) setError(errorMessage(cause));
     } finally {
       if (request.current === turn) {
+        if (previous && granted.current !== id) revoke();
         request.current = null;
         setCancelling(false);
         setPending(false);
@@ -172,7 +182,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
         <p>
           {mode === "strict" ? "只查当前位置前完整看过的台词，可添加前集。" : "也查当前位置后看过的台词，可添加后续剧集。"}
           {local
-            ? "只在本机查找原文，不调用 AI。用 | 分隔最多 8 个词，匹配任意一个，最多显示 6 段。"
+            ? "只在本机查找原文，不调用 AI。用 | 分隔最多 8 个词，匹配任意一个，每页最多 6 段。"
             : "在本地检索所选各集的已看台词，参考人物知情标记，选出最多 96 句发给 AI。用「」优先找原话。以“第2章：”开头只查各集第 2 个内嵌章节。不发送剧情档案、聊天历史或画面。"}
         </p>
       </div>
@@ -195,6 +205,17 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
               <span className="mr-2 text-xs tabular-nums text-muted-foreground">{formatTime(answer.anchor)}</span>
               {answer.text}
             </div>
+            {local && page && page.pages > 1 && (
+              <nav aria-label="搜索结果翻页" className="flex flex-wrap items-center justify-between gap-1">
+                <Button size="sm" variant="outline" disabled={blocked || page.number === 1}
+                  onClick={() => void send("previous")}>上一页</Button>
+                <span role="status" className="text-xs tabular-nums text-muted-foreground">
+                  第 {page.number} / {page.pages} 页 · 共 {page.total} 段
+                </span>
+                <Button size="sm" variant="outline" disabled={blocked || page.number === page.pages}
+                  onClick={() => void send("next")}>下一页</Button>
+              </nav>
+            )}
             {answer.replay ? <ReplayAnswer replay={answer.replay} /> : <p>{local ? "已看范围内没有匹配的原句。" : "已查的台词中没有找到相关原句。"}</p>}
           </>
         ))}
@@ -209,6 +230,9 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
             <Input aria-label="搜索已看台词" placeholder="小林 | 林医生" value={draft}
               disabled={missing || blocked || pending} autoComplete="off"
               onChange={(event) => {
+                revoke();
+                setAnswer(undefined);
+                setError("");
                 setSearchDraft(event.target.value);
                 searchAnchor.handleDraftChange(event.target.value);
               }}
