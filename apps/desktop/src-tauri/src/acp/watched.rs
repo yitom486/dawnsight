@@ -6,7 +6,8 @@ use super::{
 };
 use dawnsight_core::tool_contract::{TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT};
 use dawnsight_mcp::{
-    replay::WatchedCatalog, McpToolProfile, CONTEXT_FILE_ENV, MCP_SUBCOMMAND, TOOL_PROFILE_ENV,
+    replay::{WatchedCatalog, MAX_WATCHED_RESPONSE_BYTES},
+    McpToolProfile, CONTEXT_FILE_ENV, MCP_SUBCOMMAND, TOOL_PROFILE_ENV,
 };
 use serde_json::{json, Value};
 use std::{
@@ -368,7 +369,7 @@ impl Lease {
             }
             for event in project_session_update(params) {
                 if let AcpEvent::AgentMessage { text: chunk } = event {
-                    if text.len() + chunk.len() > 2048 {
+                    if text.len() + chunk.len() > MAX_WATCHED_RESPONSE_BYTES {
                         return Err(AcpError::no_output(None));
                     }
                     text.push_str(&chunk);

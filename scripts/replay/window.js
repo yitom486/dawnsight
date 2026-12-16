@@ -224,6 +224,8 @@
       };
       await ask("小林得知此事了吗");
       await wait("strict quote", () => byText("门铃响了"));
+      const reading = () => document.querySelector('section[aria-label="AI 解读"]');
+      check(reading()?.textContent.includes("无法确认小林是否知情"), "single interpretation missing");
       check(!byText("有人开门") && !byText("签收单"), "strict evidence leaked");
       await report("correct story");
       byText("门铃响了").click();
@@ -242,7 +244,7 @@
       await report("check watched turn interrupt delivered to peer");
       await ask("伪造卡片");
       await wait("forged card refused", () => document.body.innerText.includes("回答未通过台词核验"));
-      check(!document.body.innerText.includes("不能显示的文本"), "raw output leaked");
+      check(!reading() && !byText("看原片 ·") && !document.body.innerText.includes("不能显示的文本"), "raw output leaked");
       byText("二刷").click();
       await wait("rewatch mode", () => byText("二刷")?.getAttribute("aria-pressed") === "true");
       await ask("第1章：本章台词");
@@ -367,6 +369,9 @@
       await report("check container chapter limits, missing chapter rejection and private titles");
       await ask("两集里谁开了门");
       const answer = await wait("three watched quotes", () => byText("看原片 · 3 段"));
+      check(reading()?.textContent.includes("不能据此确认来人身份") &&
+        [...reading().querySelectorAll("button")].map(b => b.textContent.trim()).join() === "原句 1,原句 2,原句 3,原句 1",
+        "wrong cross-episode paragraph citations");
       for (const [line, episode] of [["有人开门", 1], ["我也知道了", 2], ["门铃响了", 1]]) {
         check(byText(line)?.textContent.includes("第1季 第" + episode + "集"), "quote missing episode " + line);
       }
@@ -386,7 +391,7 @@
       await atRest(clicked);
       check(progress()[path].positionMs === firstProgress && near(progress()[mediaPath].positionMs, clicked),
         "watched question polluted progress");
-      (await wait("enabled single clip", () => !byText("门铃响了")?.disabled && byText("门铃响了"))).click();
+      (await wait("enabled paragraph citation", () => !byText("原句 3")?.disabled && byText("原句 3"))).click();
       await wait("single selected clip", async () => {
         const r = (await state()).replay;
         return r?.count === 1 && r.episodePositionMs != null && near(r.episodePositionMs, 14000);
@@ -400,7 +405,8 @@
       await report("restore");
       button("移除第1季 第1集").click();
       await wait("removed watched answer", () => !byText("看原片 · 3 段"));
-      await report("check cross-episode watched dialogue, interleaved queue, anchors, progress and stale subtitle");
+      check(!reading(), "interpretation survived source removal");
+      await report("check interpreted paragraphs, repeated citations, interleaved queue, anchors, progress and stale subtitle");
       await mustReject("strict", [selected]);
       await report("phrase earlier");
       await addEarlier();
@@ -437,15 +443,16 @@
       const extra = await wait("supplemental context beyond 96", () => byText("就在抽屉里"));
       check(extra.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "supplemental source");
       await atRest(positionMs);
-      extra.click();
+      check(reading()?.textContent.includes("车票可能藏在抽屉里") && byText("看原片 · 2 段"), "missing tool-backed interpretation");
+      byText("原句 1").click();
       await wait("supplemental replay", async () => {
         const s = await state();
-        return s.currentFile === mediaPath && s.replay?.episodeLabel === "第1季 第1集";
+        return s.currentFile === mediaPath && s.replay?.episodeLabel === "第1季 第1集" && s.replay.count === 1 && near(s.replay.episodePositionMs, 14700);
       });
       await atRest(positionMs);
       await report("check optional MCP search and context beyond initial 96 with cross-episode replay");
       await ask("小林把车票放在哪里");
-      const hit = await wait("early quote beyond nearest 96", () => byText("小林藏起了车票"));
+      const hit = await wait("early quote beyond nearest 96", () => !reading() && byText("小林藏起了车票"));
       check(hit.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "wrong long-track source");
       await atRest(positionMs);
       hit.click();

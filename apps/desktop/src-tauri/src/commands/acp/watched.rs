@@ -9,7 +9,7 @@ use crate::state::replay::{WatchedAnswer, WatchedPlan};
 use crate::{
     acp::{AcpClientSettings, AcpError, AgentProfilesHint},
     mcp::{
-        replay::{ReplayPreview, WatchMode, WatchedOffer, WatchedQuery},
+        replay::{WatchMode, WatchedOffer, WatchedPreview, WatchedQuery},
         DawnsightMcpSnapshot, PromptAnchor, SessionPolicy,
     },
     state::{
@@ -42,7 +42,7 @@ pub(crate) struct Question {
 #[derive(Serialize)]
 pub(crate) struct ResultPreview {
     #[serde(flatten)]
-    replay: ReplayPreview,
+    answer: WatchedPreview,
     #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<search::Page>,
 }
@@ -97,10 +97,10 @@ pub(crate) async fn acp_watched_prompt(
     question: Question,
     profiles: AgentProfilesHint,
     client_settings: AcpClientSettings,
-) -> Result<Option<ReplayPreview>, AcpError> {
+) -> Result<Option<WatchedPreview>, AcpError> {
     run(app, question, Some((profiles, client_settings)))
         .await
-        .map(|result| result.map(|r| r.replay))
+        .map(|result| result.map(|r| r.answer))
 }
 
 // Separate IPC: a local search has no profile, model configuration or agent
@@ -307,7 +307,9 @@ async fn run(
                 offer.select(&media, &output)
             } else {
                 let index = retrieval.page_index(offer.local_count())?;
-                offer.local_page(&media, index)
+                offer
+                    .local_page(&media, index)
+                    .map(|r| r.map(WatchedPreview::quotes))
             };
             selected
                 .map_err(|_| rejected())?
@@ -329,7 +331,9 @@ async fn run(
                 offer.select(&output)
             } else {
                 let index = retrieval.page_index(offer.local_count())?;
-                offer.local_page(index)
+                offer
+                    .local_page(index)
+                    .map(|r| r.map(WatchedPreview::quotes))
             }
             .map_err(|_| rejected())?;
             series::verify(&state, &scope, &q.media_path, story.as_ref())?;
@@ -351,14 +355,14 @@ async fn run(
         let page = retrieval.search.as_ref().map(|s| s.page);
         *slot = Some(Arc::new(WatchedAnswer {
             request: q.request_id,
-            id: preview.id.clone(),
+            id: preview.replay.id.clone(),
             epoch,
             plan,
             story,
             search: retrieval.search,
         }));
         Ok(Some(ResultPreview {
-            replay: preview,
+            answer: preview,
             page,
         }))
     })

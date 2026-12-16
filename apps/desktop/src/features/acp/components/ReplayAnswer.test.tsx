@@ -35,3 +35,21 @@ it("omits playback controls when every reference expired", () => {
   expect(screen.queryByRole("button")).toBeNull();
   expect(startReplay).not.toHaveBeenCalled();
 });
+
+it("renders interpretations as inert prose and binds each source to the host queue", async () => {
+  const prose = '<a href="file:///tmp/clip">[02:00]</a> [跳转](https://example.org)';
+  render(<ReplayAnswer replay={{ ...replay, omissions: [] }} interpretation={[
+    { text: prose, sources: [1, 2] },
+    { text: "也可能另有原因。", sources: [2] },
+  ]} />);
+  const reading = screen.getByRole("region", { name: "AI 解读" });
+  expect(reading.textContent).toContain(prose);
+  expect(reading.querySelector("a, img, iframe")).toBeNull();
+  expect(screen.getByText(/2 · 本集字幕/)).toBeTruthy();
+  expect(startReplay).not.toHaveBeenCalled();
+  const sources = screen.getAllByRole("button", { name: "回看原句 2，我没到场。" });
+  expect(sources).toHaveLength(2);
+  fireEvent.click(sources[1]);
+  await waitFor(() => expect(sources[0].hasAttribute("disabled")).toBe(false));
+  expect(startReplay).toHaveBeenCalledExactlyOnceWith("plan", 1);
+});

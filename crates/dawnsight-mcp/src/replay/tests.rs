@@ -643,8 +643,8 @@ fn watched_series_keeps_clocks_separate_and_rechecks_interleaved_refs() {
         .select(&json!({"refs":[c[2]["ref"],c[0]["ref"],c[3]["ref"]]}).to_string())
         .unwrap()
         .unwrap();
-    assert_eq!(preview.segments[1].episode, Some((1, 1)));
-    assert_eq!(preview.total_ms, 3300);
+    assert_eq!(preview.replay.segments[1].episode, Some((1, 1)));
+    assert_eq!(preview.replay.total_ms, 3300);
     assert_eq!(
         plan.recheck(None).unwrap(),
         [

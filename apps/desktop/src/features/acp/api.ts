@@ -363,12 +363,17 @@ export function searchWatchedDialogue(question: WatchedRequest & { page?: Search
   return invoke<(ReplayPreview & { page: SearchPage }) | null>("search_watched_dialogue", { question });
 }
 
+/** Sources are one-based ordinals assigned after the host verifies the entire answer. */
+export type WatchedPreview = ReplayPreview & {
+  interpretation?: { text: string; sources: number[] }[];
+};
+
 export function askWatchedDialogue(
   question: WatchedRequest,
   profiles: AgentProfilesHint,
   clientSettings: AcpClientSettings,
 ) {
-  return invoke<ReplayPreview | null>("acp_watched_prompt", { question, profiles, clientSettings });
+  return invoke<WatchedPreview | null>("acp_watched_prompt", { question, profiles, clientSettings });
 }
 
 export function cancelWatchedDialogue(requestId: string) {

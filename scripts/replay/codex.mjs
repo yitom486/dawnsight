@@ -52,7 +52,9 @@ async function supplement(turnId, initial) {
     if (found.length !== 1 || found[0].quote !== "小林藏起了车票。") throw Error("Search escaped scope");
     const nearby = await call(context, { ref: found[0].ref });
     if (nearby.map(c => c.quote).join("") !== "你在找什么？小林藏起了车票。就在抽屉里。") throw Error("Wrong context");
-    return JSON.stringify({ refs: [nearby[2].ref] });
+    return JSON.stringify({ interpretation: [
+      { text: "根据相邻回答，车票可能藏在抽屉里。", refs: [nearby[2].ref, found[0].ref] },
+    ] });
   } finally {
     child.stdin.end();
   }
@@ -100,8 +102,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       JSON.stringify({ id: "lines", type: "FrameStrip", props: { frames } }),
       "```",
     ].join("\n");
-    if (input.includes("Dawnsight watched-dialogue.v2")) {
-      const { cues, current, question } = JSON.parse(input.trim().split("\n").at(-1));
+    const watched = input.includes("Dawnsight watched-dialogue.v3")
+      ? JSON.parse(input.trim().split("\n").at(-1)) : null;
+    if (watched?.current) {
+      const { cues, current, question } = watched;
       const valid = isolated && sequence === 1
         && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|PrivateIntro|PrivateEnding|\.mp4|\.srt|sidecar:|startMs/.test(input)
         && current.join() === "1,2" && cues.every(c => c.season === 1 && !c.afterAnchor);
@@ -128,15 +132,24 @@ for await (const line of createInterface({ input: process.stdin })) {
       delta = valid && (ordinary || long || witness || corrected || chapter || phrase)
         ? JSON.stringify({ refs })
         : "非法上下文";
+      if (valid && ordinary) {
+        delta = JSON.stringify({ interpretation: [
+          { text: "只能确认有人开门，第二集的说法没有指明是谁。", refs: [refs[0], refs[1]] },
+          { text: "门铃与开门可能有关，不能据此确认来人身份。", refs: [refs[2], refs[0]] },
+        ] });
+      }
       if (valid && clean && question === "请查暗号" && !/车票|抽屉/.test(input)) {
         lookup = () => supplement(turnId);
       }
     }
-    if (input.includes("Dawnsight watched-dialogue.v1")) {
-      const { cues, question } = JSON.parse(input.trim().split("\n").at(-1));
+    if (watched && !watched.current) {
+      const { cues, question } = watched;
       const valid = isolated && sequence === 1 && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|PrivateIntro|PrivateEnding|第1章|first.mp4/.test(input)
         && cues.map(c => c.quote).join("") === (question === "二刷提问" ? "门铃响了。有人开门。" : "门铃响了。");
       delta = valid ? JSON.stringify({ refs: cues.map(c => c.ref).reverse() }) : "非法上下文";
+      if (question === "小林得知此事了吗" && valid) {
+        delta = JSON.stringify({ interpretation: [{ text: "门铃响过，无法确认小林是否知情。", refs: [cues[0].ref] }] });
+      }
       if (question === "本章台词" && valid) lookup = () => supplement(turnId, cues[0]);
       if (question === "中断测试" && valid) {
         waiting = turnId;
@@ -144,7 +157,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         marker("waiting");
         continue;
       }
-      if (question === "伪造卡片" && valid) delta = '{"refs":[],"caption":"不能显示的文本"}';
+      if (question === "伪造卡片" && valid) {
+        delta = JSON.stringify({ interpretation: [
+          { text: "不能显示的文本", refs: [cues[0].ref] },
+          { text: "伪造引用", refs: ["another-turn"] },
+        ] });
+      }
     }
     result = { turn: { id: turnId } };
     if (lookup) {

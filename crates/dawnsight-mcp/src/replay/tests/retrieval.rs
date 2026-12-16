@@ -645,8 +645,86 @@ fn catalog_binds_only_this_turns_whole_seen_dialogue_and_revalidates_the_origina
     second.catalog().unwrap();
     assert!(second.select(&f.active, &answer).is_err());
     let (preview, plan) = first.select(&f.active, &answer).unwrap().unwrap();
-    assert_eq!(preview.segments.len(), 1);
+    assert_eq!(preview.replay.segments.len(), 1);
     assert_eq!(plan.recheck(&f.active, None).unwrap(), [(0, 800)]);
     fs::write(f.dir.join("episode.srt"), "").unwrap();
     assert!(plan.recheck(&f.active, None).is_err());
+}
+
+#[test]
+fn interpreted_series_numbers_first_use_and_never_plays_prose() {
+    let a = episode("interpreted-a", 1, 3, |i| format!("前集{i}"));
+    let b = episode("interpreted-b", 2, 3, |i| format!("本集{i}"));
+    let part = |f| offer(f, "为什么", WatchMode::Strict, &[(0, 3000)]);
+    let series = SeriesOffer::new((1, 2), vec![((1, 1), part(&a)), ((1, 2), part(&b))]).unwrap();
+    let lines = cues(&series.prompt());
+    let current = &lines[5]["ref"];
+    let earlier = &lines[1]["ref"];
+    let response = json!({"interpretation":[
+        {"text":"  可能与前集有关。 ","refs":[current,earlier]},
+        {"text":"目前无法确认动机。","refs":[earlier,current]},
+    ]});
+    let (preview, plan) = series.select(&response.to_string()).unwrap().unwrap();
+    let payload = serde_json::to_value(preview).unwrap();
+    assert_eq!(
+        payload["interpretation"],
+        json!([
+            {"text":"可能与前集有关。","sources":[1,2]},
+            {"text":"目前无法确认动机。","sources":[2,1]},
+        ])
+    );
+    assert_eq!(payload["segments"][0]["quote"], "本集2");
+    assert_eq!(payload["segments"][1]["quote"], "前集1");
+    assert_eq!(payload["totalMs"], 1600);
+    assert_eq!(
+        plan.recheck(None).unwrap(),
+        [((1, 2), 2000, 2800), ((1, 1), 1000, 1800)]
+    );
+    assert_eq!(plan.recheck(Some(1)).unwrap(), [((1, 1), 1000, 1800)]);
+    fs::write(a.dir.join("episode.srt"), "").unwrap();
+    assert!(plan.recheck(None).is_err());
+}
+
+#[test]
+fn interpretation_rejects_unbound_parts_and_bad_proof_as_a_unit() {
+    let f = episode("invalid-explanation", 1, 8, |i| format!("台词{i}"));
+    let prepare = || offer(&f, "为什么", WatchMode::Strict, &[(0, 8000)]);
+    for n in 0..11 {
+        let turn = prepare();
+        let keys: Vec<_> = cues(&turn.prompt())
+            .into_iter()
+            .map(|l| l["ref"].clone())
+            .collect();
+        let valid = json!({"text":"解读","refs":[keys[0]]});
+        let invalid = match n {
+            0 => json!({"text":"未引用","refs":[]}),
+            1 => json!({"text":"另一轮","refs":["foreign"]}),
+            2 => json!({"text":"  ","refs":[keys[0]]}),
+            3 => json!({"text":"越界","refs":keys[1..7]}),
+            4 => json!({"text":"重复","refs":[keys[1],keys[1]]}),
+            5 => json!({"text":"伪造卡片","refs":[keys[1]],"startMs":0}),
+            6 => json!({"text":"伪造编号","refs":[keys[1]],"sources":[1]}),
+            7 => json!({"text":"x".repeat(MAX_WATCHED_RESPONSE_BYTES),"refs":[keys[0]]}),
+            8 => json!({"text":"a\u{202e}b","refs":[keys[0]]}),
+            9 => json!({"text":"注入","refs":[keys[1]],"mediaPath":"fake"}),
+            _ => json!({"text":"缺少来源"}),
+        };
+        let response = json!({"interpretation":[valid,invalid]});
+        assert!(
+            turn.select(&f.active, &response.to_string()).is_err(),
+            "case {n}"
+        );
+    }
+    for bad in [
+        json!({"interpretation":[]}),
+        json!({"refs":[],"interpretation":[]}),
+        json!({"refs":[],"text":"无依据"}),
+    ] {
+        assert!(prepare().select(&f.active, &bad.to_string()).is_err());
+    }
+    let turn = prepare();
+    let key = cues(&turn.prompt())[0]["ref"].clone();
+    fs::write(f.dir.join("episode.srt"), "").unwrap();
+    let response = json!({"interpretation":[{"text":"解读","refs":[key]}]});
+    assert!(turn.select(&f.active, &response.to_string()).is_err());
 }

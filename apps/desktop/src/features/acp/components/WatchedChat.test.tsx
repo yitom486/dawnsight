@@ -256,3 +256,27 @@ it("revokes a pending page and ignores late results when the watch mode changes"
   expect(screen.queryByText("上一页")).toBeNull();
   expect(ask).not.toHaveBeenCalled();
 });
+
+it("keeps the interpretation and its sources under the same watch and search scope", async () => {
+  const text = "听见门铃不足以判断来人是谁。";
+  const answer = { ...replay, interpretation: [{ text, sources: [1] }] };
+  ask.mockResolvedValue(answer);
+  mount();
+  submit();
+  await screen.findByText(text);
+  expect(screen.getByRole("button", { name: "回看原句 1，门铃响了。" })).toBeTruthy();
+  act(() => usePlayerStore.setState({ currentTimeMs: 4000 }));
+  expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByText("原句 1")).toBeNull();
+  act(() => usePlayerStore.setState({ currentTimeMs: 9000 }));
+  expect(screen.getByText(text)).toBeTruthy();
+  fireEvent.click(screen.getByText("本地搜索"));
+  expect(screen.queryByText(text)).toBeNull();
+  search.mockResolvedValue(answer);
+  fireEvent.change(screen.getByLabelText("搜索已看台词"), { target: { value: "门铃" } });
+  fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+  await screen.findByText("门铃响了。");
+  expect(screen.queryByText(text)).toBeNull();
+  expect(screen.queryByText("原句 1")).toBeNull();
+  expect(ask).toHaveBeenCalledOnce();
+});

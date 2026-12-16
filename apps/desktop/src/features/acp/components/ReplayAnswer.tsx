@@ -2,9 +2,13 @@ import { useState } from "react";
 import { Button } from "@dawnsight/ui/button";
 import { startReplay, usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
+import type { WatchedPreview } from "../api";
 import type { ReplayPreview } from "../types";
 
-export function ReplayAnswer({ replay }: { replay: ReplayPreview }) {
+export function ReplayAnswer({ replay, interpretation }: {
+  replay: ReplayPreview;
+  interpretation?: WatchedPreview["interpretation"];
+}) {
   const active = usePlayerStore((s) => Boolean(s.replay));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -21,6 +25,30 @@ export function ReplayAnswer({ replay }: { replay: ReplayPreview }) {
   };
   return (
     <div className="flex min-w-0 flex-col items-start gap-1 text-xs">
+      {interpretation?.length ? (
+        <section aria-label="AI 解读" className="mb-2 w-full space-y-3">
+          <p className="font-medium text-muted-foreground">AI 解读 · 推断请对照原句</p>
+          {interpretation.map(({ text, sources }, i) => (
+            <div key={i} className="space-y-1">
+              <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
+              <div className="flex flex-wrap gap-1">
+                {sources.map(number => {
+                  const item = replay.segments[number - 1];
+                  if (!item) return null;
+                  return (
+                    <Button key={number} size="sm" variant="outline"
+                      className="h-6 px-2 text-xs tabular-nums"
+                      aria-label={`回看原句 ${number}，${item.quote}`}
+                      disabled={pending || active} onClick={() => void play(number - 1)}>
+                      原句 {number}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
       {replay.segments.length > 0 && (
         <Button size="sm" variant="secondary" disabled={pending || active} onClick={() => void play()}>
           看原片 · {replay.segments.length} 段 · {(replay.totalMs / 1000).toFixed(1)} 秒
@@ -36,6 +64,7 @@ export function ReplayAnswer({ replay }: { replay: ReplayPreview }) {
           onClick={() => void play(index)}
         >
           <span className="shrink-0 tabular-nums text-muted-foreground">
+            {interpretation?.length ? `${index + 1} · ` : ""}
             {item.episode ? `第${item.episode[0]}季 第${item.episode[1]}集` : "本集字幕"} {formatTime(item.startMs)}–{formatTime(item.endMs)}
           </span>
           <span className="line-clamp-2">{item.quote}</span>

@@ -9,9 +9,8 @@ import { Input } from "@dawnsight/ui/input";
 import { Button } from "@dawnsight/ui/button";
 import { usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
-import { askWatchedDialogue, cancelWatchedDialogue, searchWatchedDialogue, type SearchPage, type SearchStep, type WatchedRequest } from "../api";
+import { askWatchedDialogue, cancelWatchedDialogue, searchWatchedDialogue, type SearchPage, type SearchStep, type WatchedRequest, type WatchedPreview } from "../api";
 import { useTypingPlaybackAnchor } from "../typingPlaybackAnchor";
-import type { ReplayPreview } from "../types";
 import { WatchedSources, type Selection } from "./WatchedSources";
 import { ReplayAnswer } from "./ReplayAnswer";
 
@@ -69,7 +68,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
   const [pending, setPending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState("");
-  const [answer, setAnswer] = useState<{ text: string; anchor: number; replay: (ReplayPreview & { page?: SearchPage }) | null }>();
+  const [answer, setAnswer] = useState<{ text: string; anchor: number; replay: (WatchedPreview & { page?: SearchPage }) | null }>();
   const page = answer?.replay?.page;
   const request = useRef<{ id: string; cancelled: boolean } | null>(null);
   const questionAnchor = useTypingPlaybackAnchor();
@@ -144,7 +143,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
         requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
         ...(sources.length ? { sources: sources.map(({ season, episode, token }) => ({ season, episode, token })) } : {}),
       };
-      const replay: (ReplayPreview & { page?: SearchPage }) | null = local
+      const replay: (WatchedPreview & { page?: SearchPage }) | null = local
         ? await searchWatchedDialogue(direction && previous?.replay
           ? { ...question, page: { from: previous.replay.id, direction } }
           : question)
@@ -216,7 +215,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
                   onClick={() => void send("next")}>下一页</Button>
               </nav>
             )}
-            {answer.replay ? <ReplayAnswer replay={answer.replay} /> : <p>{local ? "已看范围内没有匹配的原句。" : "已查的台词中没有找到相关原句。"}</p>}
+            {answer.replay ? <ReplayAnswer replay={answer.replay} interpretation={local ? undefined : answer.replay.interpretation} /> : <p>{local ? "已看范围内没有匹配的原句。" : "已查的台词中没有找到相关原句。"}</p>}
           </>
         ))}
         {error && <p role="alert" className="text-destructive">{error}</p>}
