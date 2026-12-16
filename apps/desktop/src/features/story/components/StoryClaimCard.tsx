@@ -199,6 +199,7 @@ export function StoryClaimCard({
   }
 
   const isInferred = claim.epistemic === "inferred";
+  const unverified = isInferred && !claim.userLocked && claim.status === "confirmed";
   const isForeshadowOpen =
     claim.kind === "foreshadow" &&
     claim.status !== "resolved" &&
@@ -216,7 +217,7 @@ export function StoryClaimCard({
               variant="outline"
               className={cn(
                 "px-1.5 py-0 text-[10px]",
-                claim.status === "confirmed" &&
+                claim.status === "confirmed" && !unverified &&
                   "border-transparent bg-success/15 text-foreground dark:text-success",
                 claim.status === "resolved" &&
                   "border-transparent bg-primary/15 text-primary",
@@ -224,7 +225,7 @@ export function StoryClaimCard({
                   "border-destructive/40 text-destructive",
               )}
             >
-              {CLAIM_STATUS_LABEL[claim.status] ?? claim.status}
+              {unverified ? "待核实" : CLAIM_STATUS_LABEL[claim.status] ?? claim.status}
             </Badge>
             {isInferred && !claim.userLocked ? (
               <Badge

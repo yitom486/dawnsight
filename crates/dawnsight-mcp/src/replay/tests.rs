@@ -321,6 +321,19 @@ fn archive_requires_authoritative_episode_and_live_claim() {
         .unwrap()
         .claims[0]
         .id;
+    // Adopting the exact wording changes only the source.
+    db.user_update_story_claim(
+        series,
+        claim_id,
+        &UserStoryClaimUpdate {
+            title: "签收单".into(),
+            summary: "找到签收单".into(),
+            status: "active".into(),
+            predicate: None,
+        },
+    )
+    .unwrap();
+    assert!(resolve(&db, &index).segments.is_empty());
     db.user_update_story_claim(
         series,
         claim_id,

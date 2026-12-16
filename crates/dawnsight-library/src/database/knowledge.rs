@@ -40,7 +40,7 @@ pub struct CharacterKnowledge {
 const FACT: &str = "json_array(c.kind,c.title,c.summary,c.predicate,c.subject_entity_id,c.object_entity_id,
     c.revealed_season,c.revealed_episode,c.revealed_ms,c.occurred_season,c.occurred_episode,c.occurred_ms)";
 const VALID: &str = "c.series_stable_id=?1 AND e.series_stable_id=c.series_stable_id AND e.kind='character'
-    AND c.status IN ('active','confirmed','resolved') AND (c.epistemic='observed' OR c.status='confirmed')";
+    AND c.status IN ('active','confirmed','resolved') AND (c.epistemic='observed' OR (c.status='confirmed' AND c.source_agent='user'))";
 
 impl Database {
     /// Cross-check the displayed text, actor, series and complete normal
@@ -260,6 +260,11 @@ mod tests {
         assert!(db.add_character_knowledge("s", mark(2, 500)).is_err());
         db.connection
             .execute("UPDATE story_claims SET status='confirmed'", [])
+            .unwrap();
+        // Older agents could persist self-confirmed guesses.
+        assert!(db.add_character_knowledge("s", mark(2, 500)).is_err());
+        db.connection
+            .execute("UPDATE story_claims SET source_agent='user'", [])
             .unwrap();
         db.add_character_knowledge(
             "s",

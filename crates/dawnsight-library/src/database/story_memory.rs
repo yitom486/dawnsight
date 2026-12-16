@@ -136,6 +136,8 @@ pub struct StoryMemoryWriteSummary {
     pub entities_upserted: usize,
     pub aliases_added: usize,
     pub claims_upserted: usize,
+    /// Protected rows are left intact, including their original evidence.
+    pub claims_protected: usize,
     pub evidence_added: usize,
 }
 
@@ -232,6 +234,18 @@ pub struct StoryClaimRecord {
     pub confidence: f64,
     pub source_agent: String,
     pub evidence: Vec<StoryEvidenceRecord>,
+}
+
+impl StoryClaimRecord {
+    pub fn is_user_confirmed(&self) -> bool {
+        self.status == "confirmed" && self.source_agent == USER_SOURCE_TAG
+    }
+
+    /// A replay candidate still requires exact live evidence and range checks.
+    pub fn supports_replay(&self) -> bool {
+        matches!(self.status.as_str(), "active" | "confirmed" | "resolved")
+            && (self.epistemic == "observed" || self.is_user_confirmed())
+    }
 }
 
 /// Published chapter summary visible within the current spoiler scope.
@@ -434,11 +448,23 @@ impl Database {
 
         for (index, entity) in entities.iter().enumerate() {
             let label = entity.name.trim().to_string();
-            match self.transaction(|repo| repo.upsert_story_entity(series_stable_id, entity, false))
-            {
-                Ok((_, aliases_added, warnings)) => {
-                    report.summary.entities_upserted += 1;
-                    report.summary.aliases_added += aliases_added;
+            match self.transaction(|repo| {
+                let write = repo.upsert_story_entity(series_stable_id, entity)?;
+                if !write.updated && write.aliases_added == 0 {
+                    return Err(DatabaseError::invalid_input(
+                        "该实体已经用户校对，本条未写入",
+                    ));
+                }
+                Ok(write)
+            }) {
+                Ok(write) => {
+                    let mut warnings = Vec::new();
+                    if write.updated {
+                        report.summary.entities_upserted += 1;
+                    } else {
+                        warnings.push("已保留用户校对的实体资料，仅新增别名".into());
+                    }
+                    report.summary.aliases_added += write.aliases_added;
                     report.entity_results.push(StoryItemOutcome {
                         index,
                         label,
@@ -461,7 +487,15 @@ impl Database {
 
         for (index, claim) in claims.iter().enumerate() {
             let label = claim.title.trim().to_string();
-            match self.transaction(|repo| repo.upsert_story_claim(series_stable_id, claim)) {
+            match self.transaction(|repo| {
+                repo.upsert_story_claim(series_stable_id, claim)?
+                    .ok_or_else(|| {
+                        report.summary.claims_protected += 1;
+                        DatabaseError::invalid_input(
+                            "已有校对、争议或更可靠的剧情记录，本条及其证据未写入",
+                        )
+                    })
+            }) {
                 Ok((evidence_added, warnings)) => {
                     report.summary.claims_upserted += 1;
                     report.summary.evidence_added += evidence_added;
@@ -556,10 +590,16 @@ impl Database {
     }
 }
 
+struct EntityWrite {
+    id: i64,
+    updated: bool,
+    aliases_added: usize,
+}
+
 enum EntityMatch {
     None,
     Unique { id: i64, canonical_key: String },
-    Ambiguous(Vec<String>),
+    Ambiguous,
 }
 
 impl Repository<'_> {
@@ -587,8 +627,7 @@ impl Repository<'_> {
         require_text(series_stable_id, "剧集标识不能为空")?;
         let mut count = 0;
         for entity in entities {
-            let (id, _, _) = self.upsert_story_entity(series_stable_id, entity, true)?;
-            if id > 0 {
+            if self.upsert_story_entity(series_stable_id, entity)?.updated {
                 count += 1;
             }
         }
@@ -610,71 +649,60 @@ impl Repository<'_> {
         }
         let mut summary = StoryMemoryWriteSummary::default();
         for entity in entities {
-            let (_, aliases_added, _) =
-                self.upsert_story_entity(series_stable_id, entity, false)?;
-            summary.entities_upserted += 1;
-            summary.aliases_added += aliases_added;
+            let write = self.upsert_story_entity(series_stable_id, entity)?;
+            summary.entities_upserted += usize::from(write.updated);
+            summary.aliases_added += write.aliases_added;
         }
         for claim in claims {
-            let (evidence_added, _) = self.upsert_story_claim(series_stable_id, claim)?;
-            summary.claims_upserted += 1;
-            summary.evidence_added += evidence_added;
+            if let Some((evidence_added, _)) = self.upsert_story_claim(series_stable_id, claim)? {
+                summary.claims_upserted += 1;
+                summary.evidence_added += evidence_added;
+            } else {
+                summary.claims_protected += 1;
+            }
         }
         Ok(summary)
     }
 
+    // Canonical names and aliases have equal weight. A shared label cannot
+    // silently identify a person, even when one candidate uses it as a name.
     fn resolve_entity_match(
         &self,
         series_stable_id: &str,
         key: &str,
+        scope: StorySpoilerScope,
     ) -> DatabaseResult<EntityMatch> {
-        if let Some((id, canonical_key)) = self
-            .connection
-            .query_row(
-                "SELECT id, canonical_key FROM story_entities
-                 WHERE series_stable_id = ?1 AND canonical_key = ?2",
-                params![series_stable_id, key],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(|error| map_read_error("lookup story entity by canonical key", error))?
-        {
-            return Ok(EntityMatch::Unique { id, canonical_key });
-        }
-
+        let (mode, s, e, ms) = scope_bounds(scope);
+        let sql = format!(
+            "SELECT e.id, e.canonical_key FROM story_entities e
+             WHERE e.series_stable_id = ?1 AND {ENTITY_SPOILER_WHERE_SQL}
+               AND (e.canonical_key = ?6 OR EXISTS (
+                   SELECT 1 FROM story_entity_aliases a
+                   WHERE a.series_stable_id = ?1 AND a.entity_id = e.id
+                     AND a.alias_key = ?6 AND {ALIAS_SPOILER_WHERE_SQL}
+               )) LIMIT 2"
+        );
         let mut stmt = self
             .connection
-            .prepare(
-                "SELECT DISTINCT e.id, e.canonical_key, e.display_name
-                 FROM story_entity_aliases a
-                 INNER JOIN story_entities e ON e.id = a.entity_id
-                 WHERE a.series_stable_id = ?1 AND a.alias_key = ?2
-                 ORDER BY e.id ASC",
-            )
-            .map_err(|error| map_read_error("prepare story alias lookup", error))?;
-        let rows = stmt
-            .query_map(params![series_stable_id, key], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
+            .prepare(&sql)
+            .map_err(|error| map_read_error("prepare scoped story lookup", error))?;
+        let mut rows = stmt
+            .query_map(params![series_stable_id, mode, s, e, ms, key], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|error| map_read_error("query story alias lookup", error))?;
-
-        let mut matches = Vec::new();
-        for row in rows {
-            matches.push(row.map_err(|error| map_read_error("read story alias match", error))?);
-        }
-        match matches.len() {
-            0 => Ok(EntityMatch::None),
-            1 => {
-                let (id, canonical_key, _) = matches.remove(0);
-                Ok(EntityMatch::Unique { id, canonical_key })
-            }
-            _ => Ok(EntityMatch::Ambiguous(
-                matches.into_iter().map(|(_, _, name)| name).collect(),
-            )),
+            .map_err(|error| map_read_error("query scoped story lookup", error))?;
+        let mut next = || {
+            rows.next()
+                .transpose()
+                .map_err(|error| map_read_error("read scoped story lookup", error))
+        };
+        let Some((id, canonical_key)) = next()? else {
+            return Ok(EntityMatch::None);
+        };
+        if next()?.is_some() {
+            Ok(EntityMatch::Ambiguous)
+        } else {
+            Ok(EntityMatch::Unique { id, canonical_key })
         }
     }
 
@@ -682,8 +710,7 @@ impl Repository<'_> {
         &self,
         series_stable_id: &str,
         input: &StoryEntityInput,
-        preserve_existing_summary: bool,
-    ) -> DatabaseResult<(i64, usize, Vec<String>)> {
+    ) -> DatabaseResult<EntityWrite> {
         let display_name = validate_chars_bound(
             &input.name,
             MAX_NAME_CHARS,
@@ -698,6 +725,9 @@ impl Repository<'_> {
         }
         let source =
             validate_chars_bound(&input.source, 64, "实体来源不能为空", "实体来源标识过长")?;
+        if source == USER_SOURCE_TAG {
+            return Err(DatabaseError::invalid_input("请通过剧情档案进行用户校对"));
+        }
         let summary = validate_optional_bound(
             input.summary.as_deref(),
             MAX_SUMMARY_CHARS,
@@ -705,21 +735,44 @@ impl Repository<'_> {
         )?;
 
         let canonical_key = normalize_story_key(&display_name);
-        let mut warnings = Vec::new();
-        // Match by display_name's canonical_key or unique alias only.
-        // Never blindly merge two distinct named entities solely because they share
-        // a common alias like "老板" or "陈总".
-        let existing_id = match self.resolve_entity_match(series_stable_id, &canonical_key)? {
-            EntityMatch::Unique { id, .. } => Some(id),
-            EntityMatch::Ambiguous(candidates) => {
-                warnings.push(format!(
-                    "名称「{display_name}」与多个候选别名重复（{}），已作为独立实体保存",
-                    candidates.join("、")
-                ));
-                None
-            }
-            EntityMatch::None => None,
+        let scope = match (input.first_seen_season, input.first_seen_episode) {
+            (Some(season), Some(episode)) => StorySpoilerScope::UpToAnchor {
+                season,
+                episode,
+                position_ms: input.first_seen_ms.unwrap_or_default(),
+            },
+            _ => StorySpoilerScope::FullSeries,
         };
+        let existing_id =
+            match self.resolve_entity_match(series_stable_id, &canonical_key, scope)? {
+                EntityMatch::Unique { id, .. } => Some(id),
+                EntityMatch::Ambiguous => {
+                    return Err(DatabaseError::invalid_input(
+                        "该称谓对应多个实体，请提供可区分的名称",
+                    ))
+                }
+                EntityMatch::None if scope != StorySpoilerScope::FullSeries => {
+                    match self.resolve_entity_match(
+                        series_stable_id,
+                        &canonical_key,
+                        StorySpoilerScope::FullSeries,
+                    )? {
+                        // An explicit earlier appearance can refine a canonical
+                        // name, but cannot backdate a later identity disclosure.
+                        EntityMatch::Unique {
+                            id,
+                            canonical_key: stored,
+                        } if stored == canonical_key => Some(id),
+                        EntityMatch::None => None,
+                        _ => {
+                            return Err(DatabaseError::invalid_input(
+                                "无法核实该称谓，请提供可区分的名称",
+                            ))
+                        }
+                    }
+                }
+                EntityMatch::None => None,
+            };
 
         let ts = now_ms();
         let fs_season = input.first_seen_season.map(i64::from);
@@ -728,7 +781,7 @@ impl Repository<'_> {
             .first_seen_ms
             .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
 
-        let entity_id = if let Some(existing_id) = existing_id {
+        let (entity_id, updated) = if let Some(existing_id) = existing_id {
             let existing_first_seen: (Option<i64>, Option<i64>, Option<i64>) = self
                 .connection
                 .query_row(
@@ -743,28 +796,17 @@ impl Repository<'_> {
             // Never overwrite an existing entity bio with later-episode text to avoid
             // leaking future twists into Episode 1 entity cards, and never overwrite
             // a user-locked entity with automated agent writes.
-            let _ = preserve_existing_summary;
-            self.connection
+            let updated = self
+                .connection
                 .execute(
                     "UPDATE story_entities
-                     SET summary = CASE
-                             WHEN source = 'user' AND ?7 != 'user' THEN summary
-                             ELSE COALESCE(summary, ?1)
-                         END,
+                     SET summary = COALESCE(summary, ?1),
                          first_seen_season = ?2,
                          first_seen_episode = ?3,
                          first_seen_ms = ?4,
                          updated_at_ms = ?5
-                     WHERE id = ?6",
-                    params![
-                        summary,
-                        merged_s,
-                        merged_e,
-                        merged_ms,
-                        ts,
-                        existing_id,
-                        source
-                    ],
+                     WHERE id = ?6 AND source != 'user'",
+                    params![summary, merged_s, merged_e, merged_ms, ts, existing_id],
                 )
                 .map_err(|error| map_write_error("update story entity", error))?;
             let _ = self.upsert_alias_row(
@@ -779,7 +821,7 @@ impl Repository<'_> {
                 &source,
                 ts,
             )?;
-            existing_id
+            (existing_id, updated != 0)
         } else {
             self.connection
                 .execute(
@@ -802,7 +844,7 @@ impl Repository<'_> {
                     ],
                 )
                 .map_err(|error| map_write_error("insert story entity", error))?;
-            self.connection.last_insert_rowid()
+            (self.connection.last_insert_rowid(), true)
         };
 
         let mut aliases_added = 0;
@@ -811,7 +853,11 @@ impl Repository<'_> {
                 aliases_added += 1;
             }
         }
-        Ok((entity_id, aliases_added, warnings))
+        Ok(EntityWrite {
+            id: entity_id,
+            updated,
+            aliases_added,
+        })
     }
 
     fn upsert_alias_row(
@@ -867,8 +913,8 @@ impl Repository<'_> {
                 .execute(
                     "UPDATE story_entity_aliases
                      SET revealed_season = ?1, revealed_episode = ?2, revealed_ms = ?3
-                     WHERE id = ?4",
-                    params![ms, me, mms, row_id],
+                     WHERE id = ?4 AND entity_id IN (SELECT id FROM story_entities WHERE id = ?5 AND source != 'user')",
+                    params![ms, me, mms, row_id, entity_id],
                 )
                 .map_err(|error| map_write_error("update story alias reveal", error))?;
             return Ok(false);
@@ -913,18 +959,33 @@ impl Repository<'_> {
             return Err(DatabaseError::invalid_input("关联实体名称过长，无法保存"));
         }
         let key = normalize_story_key(&trimmed);
-        match self.resolve_entity_match(series_stable_id, &key)? {
+        let scope = StorySpoilerScope::UpToAnchor {
+            season: revealed_season,
+            episode: revealed_episode,
+            position_ms: revealed_ms,
+        };
+        let matched = self.resolve_entity_match(series_stable_id, &key, scope)?;
+        match matched {
             EntityMatch::Unique { id, canonical_key } => Ok(Some((Some(id), canonical_key))),
-            EntityMatch::Ambiguous(candidates) => {
-                // Keep claim unlinked to avoid falsely attributing it to the wrong character.
-                warnings.push(format!(
-                    "称谓「{trimmed}」对应多个候选实体（{}），已保留未归并状态以避免误合并",
-                    candidates.join("、")
-                ));
+            EntityMatch::Ambiguous => {
+                warnings.push("称谓不唯一，剧情已保存但未关联到具体实体".into());
                 Ok(Some((None, format!("ambiguous:{key}"))))
             }
             EntityMatch::None => {
-                let (id, _, _) = self.upsert_story_entity(
+                // Do not resolve a hidden alias via the automatic creation path.
+                // Return no names or identity information from outside the scope.
+                if !matches!(
+                    self.resolve_entity_match(
+                        series_stable_id,
+                        &key,
+                        StorySpoilerScope::FullSeries
+                    )?,
+                    EntityMatch::None
+                ) {
+                    warnings.push("未能核实称谓，剧情已保存但未关联到具体实体".into());
+                    return Ok(Some((None, format!("unlinked:{key}"))));
+                }
+                let write = self.upsert_story_entity(
                     series_stable_id,
                     &StoryEntityInput {
                         name: trimmed,
@@ -936,9 +997,8 @@ impl Repository<'_> {
                         first_seen_ms: Some(revealed_ms),
                         source: source_agent.to_string(),
                     },
-                    false,
                 )?;
-                Ok(Some((Some(id), key)))
+                Ok(Some((Some(write.id), key)))
             }
         }
     }
@@ -947,7 +1007,7 @@ impl Repository<'_> {
         &self,
         series_stable_id: &str,
         input: &StoryClaimInput,
-    ) -> DatabaseResult<(usize, Vec<String>)> {
+    ) -> DatabaseResult<Option<(usize, Vec<String>)>> {
         let kind = input.kind.trim().to_ascii_lowercase();
         if !VALID_CLAIM_KINDS.contains(&kind.as_str()) {
             return Err(DatabaseError::invalid_input(
@@ -985,8 +1045,16 @@ impl Repository<'_> {
         )?;
         let source_agent =
             validate_chars_bound(&input.source_agent, 64, "来源标识不能为空", "来源标识过长")?;
+        if source_agent == USER_SOURCE_TAG {
+            return Err(DatabaseError::invalid_input("请通过剧情档案进行用户校对"));
+        }
         if !input.confidence.is_finite() || !(0.0..=1.0).contains(&input.confidence) {
             return Err(DatabaseError::invalid_input("置信度必须在 0 到 1 之间"));
+        }
+        if epistemic == "inferred" && status == "confirmed" {
+            return Err(DatabaseError::invalid_input(
+                "推测不能自行标为已确认，请核对原始证据",
+            ));
         }
         if epistemic == "observed" && input.evidence.is_empty() {
             return Err(DatabaseError::invalid_input(
@@ -1073,7 +1141,7 @@ impl Repository<'_> {
 
         // Compute deterministic base key within a 5-minute time bucket.
         // If an existing row already occupies this bucket with a substantively
-        // different summary and a strictly earlier reveal timestamp (e.g. 05:10
+        // different summary and a different reveal timestamp (e.g. 05:10
         // "found letter" followed by 08:00 "identified sender"), append a
         // content-versioned suffix so the earlier 05:10 milestone is preserved
         // intact for viewers re-watching 06:00 while 08:00+ sees the update.
@@ -1118,17 +1186,17 @@ impl Repository<'_> {
             if let Some((ex_epistemic, ex_status, ex_summary, ex_revealed_ms, ex_source_agent)) =
                 existing_base
             {
-                let user_locked =
-                    ex_source_agent == USER_SOURCE_TAG && source_agent != USER_SOURCE_TAG;
+                let locked = ex_source_agent == USER_SOURCE_TAG
+                    || matches!(ex_status.as_str(), "disputed" | "superseded");
                 let protected_against_inferred = (ex_epistemic == "observed"
                     || ex_status == "confirmed")
                     && epistemic == "inferred";
                 let same_content =
                     normalize_story_key(&ex_summary) == normalize_story_key(&summary);
-                if !user_locked
+                if !locked
                     && !protected_against_inferred
                     && !same_content
-                    && revealed_ms_i64 > ex_revealed_ms
+                    && revealed_ms_i64 != ex_revealed_ms
                 {
                     let content_hash = fnv1a_64(normalize_story_key(&summary).as_bytes());
                     format!(
@@ -1147,7 +1215,9 @@ impl Repository<'_> {
             .occurred_ms
             .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
 
-        self.connection
+        // Apply the guard to the actual conflict target, including versioned
+        // keys. A no-op must not fall through to the evidence insert loop.
+        let changed = self.connection
             .execute(
                 "INSERT INTO story_claims(
                     series_stable_id, kind, epistemic, status,
@@ -1161,79 +1231,25 @@ impl Repository<'_> {
                     ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19
                  )
                  ON CONFLICT(series_stable_id, dedupe_key) DO UPDATE SET
-                    epistemic = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.epistemic
-                        WHEN story_claims.epistemic = 'observed' OR excluded.epistemic = 'observed'
-                            THEN 'observed'
-                        ELSE excluded.epistemic
-                    END,
-                    status = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.status
-                        WHEN (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed')
-                             AND excluded.epistemic = 'inferred'
-                            THEN story_claims.status
-                        ELSE excluded.status
-                    END,
-                    title = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.title
-                        ELSE excluded.title
-                    END,
-                    predicate = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.predicate
-                        ELSE COALESCE(excluded.predicate, story_claims.predicate)
-                    END,
-                    summary = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.summary
-                        WHEN (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed')
-                             AND excluded.epistemic = 'inferred'
-                            THEN story_claims.summary
-                        ELSE excluded.summary
-                    END,
-                    revealed_ms = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.revealed_ms
-                        WHEN (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed')
-                             AND excluded.epistemic = 'inferred'
-                            THEN story_claims.revealed_ms
-                        WHEN excluded.summary != story_claims.summary
-                            THEN MAX(story_claims.revealed_ms, excluded.revealed_ms)
+                    epistemic = excluded.epistemic,
+                    status = excluded.status,
+                    title = excluded.title,
+                    predicate = COALESCE(excluded.predicate, story_claims.predicate),
+                    summary = excluded.summary,
+                    revealed_ms = CASE WHEN excluded.summary != story_claims.summary
+                        THEN MAX(story_claims.revealed_ms, excluded.revealed_ms)
                         ELSE MIN(story_claims.revealed_ms, excluded.revealed_ms)
                     END,
-                    occurred_season = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.occurred_season
-                        ELSE COALESCE(excluded.occurred_season, story_claims.occurred_season)
-                    END,
-                    occurred_episode = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.occurred_episode
-                        ELSE COALESCE(excluded.occurred_episode, story_claims.occurred_episode)
-                    END,
-                    occurred_ms = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.occurred_ms
-                        ELSE COALESCE(excluded.occurred_ms, story_claims.occurred_ms)
-                    END,
-                    confidence = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.confidence
-                        ELSE MAX(story_claims.confidence, excluded.confidence)
-                    END,
-                    source_agent = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.source_agent
-                        ELSE excluded.source_agent
-                    END,
-                    updated_at_ms = CASE
-                        WHEN story_claims.source_agent = 'user' AND excluded.source_agent != 'user'
-                            THEN story_claims.updated_at_ms
-                        ELSE excluded.updated_at_ms
-                    END",
+                    occurred_season = COALESCE(excluded.occurred_season, story_claims.occurred_season),
+                    occurred_episode = COALESCE(excluded.occurred_episode, story_claims.occurred_episode),
+                    occurred_ms = COALESCE(excluded.occurred_ms, story_claims.occurred_ms),
+                    confidence = MAX(story_claims.confidence, excluded.confidence),
+                    source_agent = excluded.source_agent,
+                    updated_at_ms = excluded.updated_at_ms
+                 WHERE story_claims.source_agent != 'user'
+                   AND story_claims.status NOT IN ('disputed','superseded')
+                   AND NOT (excluded.epistemic = 'inferred' AND
+                           (story_claims.epistemic = 'observed' OR story_claims.status = 'confirmed'))",
                 params![
                     series_stable_id,
                     kind,
@@ -1258,6 +1274,9 @@ impl Repository<'_> {
             )
             .map_err(|error| map_write_error("upsert story claim", error))?;
 
+        if changed == 0 {
+            return Ok(None);
+        }
         let claim_id: i64 = self
             .connection
             .query_row(
@@ -1277,14 +1296,12 @@ impl Repository<'_> {
             )?;
             let start_ms = i64::try_from(ev.start_ms).unwrap_or(i64::MAX);
             let end_ms = ev.end_ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
-            let exists: bool = self
+            let existing: Option<(Option<i64>, Option<String>)> = self
                 .connection
                 .query_row(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM story_evidence
-                        WHERE claim_id = ?1 AND season_number = ?2 AND episode_number = ?3
-                          AND start_ms = ?4 AND media_type = ?5
-                    )",
+                    "SELECT end_ms, quote FROM story_evidence
+                     WHERE claim_id = ?1 AND season_number = ?2 AND episode_number = ?3
+                       AND start_ms = ?4 AND media_type = ?5",
                     params![
                         claim_id,
                         i64::from(ev.season),
@@ -1292,10 +1309,17 @@ impl Repository<'_> {
                         start_ms,
                         media_type,
                     ],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
+                .optional()
                 .map_err(|error| map_read_error("check duplicate story evidence", error))?;
-            if !exists {
+            if let Some((end, text)) = existing {
+                if end != end_ms || text != quote {
+                    return Err(DatabaseError::invalid_input(
+                        "同一位置的原文或结束时间不一致，请核对证据",
+                    ));
+                }
+            } else {
                 self.connection
                     .execute(
                         "INSERT INTO story_evidence(
@@ -1317,7 +1341,7 @@ impl Repository<'_> {
                 evidence_added += 1;
             }
         }
-        Ok((evidence_added, warnings))
+        Ok(Some((evidence_added, warnings)))
     }
 
     /// Query structured story memory for one series with hard SQL spoiler filtering
@@ -1469,7 +1493,7 @@ impl Repository<'_> {
                     c.occurred_season, c.occurred_episode, c.occurred_ms,
                     c.confidence, c.source_agent
              FROM story_claims c
-             WHERE c.series_stable_id = ?1 AND {CLAIM_SPOILER_WHERE_SQL}
+             WHERE c.series_stable_id = ?1 AND c.status != 'superseded' AND {CLAIM_SPOILER_WHERE_SQL}
              ORDER BY c.revealed_season DESC, c.revealed_episode DESC, c.revealed_ms DESC, c.id DESC"
         );
         let mut claim_stmt = self
@@ -2340,6 +2364,7 @@ impl Repository<'_> {
 
 #[cfg(test)]
 mod tests {
+    mod conflicts;
     use super::*;
     use crate::database::schema::{
         MIGRATION_1_SQL, MIGRATION_3_SQL, MIGRATION_4_SQL, MIGRATION_5_SQL, MIGRATION_6_SQL,

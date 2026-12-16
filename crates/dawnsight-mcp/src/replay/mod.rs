@@ -121,7 +121,7 @@ fn revision(path: &Path) -> Result<FileRevision, Reason> {
 
 enum Proof {
     Dialogue(Cue),
-    Story(Cue, sources::StoryKey),
+    Story(Cue, Box<sources::StoryKey>),
     Video,
 }
 

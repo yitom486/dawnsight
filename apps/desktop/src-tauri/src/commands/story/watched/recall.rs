@@ -6,7 +6,7 @@ use crate::{
     mcp::replay::{DialogueHints, WatchMode},
     player::service::replay::Subtitle,
 };
-use dawnsight_library::CharacterKnowledge;
+use dawnsight_library::{normalize_story_key, CharacterKnowledge};
 
 type Tracks = HashMap<Episode, (String, String)>;
 
@@ -15,6 +15,10 @@ struct Witness {
     row: CharacterKnowledge,
     actor: String,
     title: String,
+    unique_title: bool,
+    status: String,
+    epistemic: String,
+    source: String,
 }
 
 pub(crate) struct StoryRecall {
@@ -27,7 +31,7 @@ pub(crate) struct StoryRecall {
 }
 
 fn mentions(question: &str, label: &str) -> bool {
-    let label = label.trim().to_lowercase();
+    let label = normalize_story_key(label);
     if label.chars().count() < 2 {
         return false;
     }
@@ -99,11 +103,13 @@ impl StoryRecall {
             single_subtitle: None,
             witnesses: HashMap::new(),
         };
-        let question = question.to_lowercase();
+        let question = normalize_story_key(question);
         recall.witnesses = recall
             .visible(db)?
             .into_iter()
-            .filter(|(_, w)| mentions(&question, &w.actor) || mentions(&question, &w.title))
+            .filter(|(_, w)| {
+                mentions(&question, &w.actor) || (w.unique_title && mentions(&question, &w.title))
+            })
             .collect();
         Ok((!recall.witnesses.is_empty()).then_some(recall))
     }
@@ -141,31 +147,42 @@ impl StoryRecall {
             .into_iter()
             .filter(|e| e.kind == "character")
         {
-            let name = actor.display_name.trim().to_lowercase();
+            let name = normalize_story_key(&actor.display_name);
             if !names.insert(name.clone()) {
                 ambiguous.insert(name);
             }
             actors.insert(actor.id, actor.display_name);
         }
-        let claims: HashMap<_, _> = snapshot
-            .claims
-            .into_iter()
-            .map(|c| (c.id, c.title))
-            .collect();
+        // A generic title shared by visible versions is insufficient on its
+        // own. Only an explicit character mention can disambiguate a witness.
+        let mut titles = HashMap::new();
+        let mut claims = HashMap::new();
+        for claim in snapshot.claims {
+            *titles
+                .entry(normalize_story_key(&claim.title))
+                .or_insert(0usize) += 1;
+            if claim.supports_replay() {
+                claims.insert(claim.id, claim);
+            }
+        }
         Ok(rows
             .into_iter()
             .filter_map(|row| {
                 let actor = actors.get(&row.entity_id)?;
-                if ambiguous.contains(&actor.trim().to_lowercase()) {
+                if ambiguous.contains(&normalize_story_key(actor)) {
                     return None;
                 }
-                let title = claims.get(&row.claim_id)?;
+                let claim = claims.get(&row.claim_id)?;
                 Some((
                     row.id,
                     Witness {
                         row,
                         actor: actor.clone(),
-                        title: title.clone(),
+                        title: claim.title.clone(),
+                        unique_title: titles.get(&normalize_story_key(&claim.title)) == Some(&1),
+                        source: claim.source_agent.clone(),
+                        status: claim.status.clone(),
+                        epistemic: claim.epistemic.clone(),
                     },
                 ))
             })
@@ -243,5 +260,109 @@ mod tests {
         assert!(!mentions("joanne", "Ann"));
         assert!(!mentions("他知道了吗", "他"));
         assert!(!mentions("是谁", "  "));
+    }
+
+    #[test]
+    fn visible_titles_and_source_changes_revalidate_witnesses() {
+        use dawnsight_library::{
+            NewCharacterKnowledge, StoryClaimInput, StoryEvidenceInput, UserStoryClaimUpdate,
+        };
+        let mut db = Database::open_in_memory().unwrap();
+        db.record_playback([("key", false, 0, 10000)]).unwrap();
+        let fact = |at, summary: &str| StoryClaimInput {
+            kind: "fact".into(),
+            epistemic: "observed".into(),
+            status: "active".into(),
+            subject_name: Some("小林".into()),
+            object_name: None,
+            predicate: None,
+            title: "车票".into(),
+            summary: summary.into(),
+            revealed_season: 1,
+            revealed_episode: 1,
+            revealed_ms: at,
+            occurred_season: None,
+            occurred_episode: None,
+            occurred_ms: None,
+            confidence: 1.,
+            source_agent: "chat".into(),
+            evidence: vec![StoryEvidenceInput {
+                season: 1,
+                episode: 1,
+                start_ms: at - 500,
+                end_ms: Some(at),
+                media_type: "video".into(),
+                quote: None,
+            }],
+        };
+        db.record_story_memory("s", &[], &[fact(2000, "发现车票"), fact(5000, "查清来历")])
+            .unwrap();
+        let archive = db
+            .repository()
+            .load_story_archive(
+                "s",
+                StorySpoilerScope::UpToAnchor {
+                    season: 1,
+                    episode: 1,
+                    position_ms: 3000,
+                },
+            )
+            .unwrap();
+        let claim_id = archive.claims[0].id;
+        db.add_character_knowledge(
+            "s",
+            NewCharacterKnowledge {
+                claim_id,
+                entity_id: archive.entities[0].id,
+                name: "小林",
+                title: "车票",
+                summary: "发现车票",
+                predicate: None,
+                season: 1,
+                episode: 1,
+                start_ms: 2000,
+                end_ms: 2600,
+                media_key: "key",
+                choice_id: "track",
+                quote: "找到了",
+            },
+        )
+        .unwrap();
+        let recall = |db: &Database, at, q: &str| {
+            StoryRecall::load(
+                db,
+                "s",
+                (1, 1),
+                HashMap::from([((1, 1), ("key".into(), "track".into()))]),
+                (WatchMode::Strict, at),
+                q,
+            )
+            .unwrap()
+        };
+        let proof = recall(&db, 3000, "车票在哪").unwrap();
+        proof.verify(&db).unwrap();
+        assert!(recall(&db, 6000, "车票在哪").is_none());
+        assert!(recall(&db, 6000, "小林知道吗").is_some());
+        let update = |db: &mut Database, status: &str| {
+            db.user_update_story_claim(
+                "s",
+                claim_id,
+                &UserStoryClaimUpdate {
+                    title: "车票".into(),
+                    summary: "发现车票".into(),
+                    predicate: None,
+                    status: status.into(),
+                },
+            )
+            .unwrap()
+        };
+        update(&mut db, "active");
+        assert!(proof.verify(&db).is_err());
+        let new_proof = recall(&db, 3000, "车票在哪").unwrap();
+        update(&mut db, "disputed");
+        assert!(new_proof.verify(&db).is_err());
+        assert!(recall(&db, 3000, "小林知道吗").is_none());
+        update(&mut db, "confirmed");
+        assert!(recall(&db, 3000, "小林知道吗").is_some());
     }
 }

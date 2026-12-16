@@ -379,6 +379,21 @@ describe("StoryArchivePanel", () => {
   });
 });
 
+it.each([false, true])("gates confirmed inferences on user confirmation (%s)", async (userLocked) => {
+  const user = userEvent.setup();
+  const archive = makeArchive();
+  archive.claims[1] = {
+    ...archive.claims[1]!, epistemic: "inferred", status: "confirmed", userLocked,
+    sourceAgent: userLocked ? "user" : "chapter",
+  };
+  vi.mocked(invoke).mockResolvedValueOnce(archive);
+  renderPanel();
+  await user.click(await screen.findByRole("tab", { name: "时间线" }));
+  expect(screen.getByText("发现神秘信件")).toBeInTheDocument();
+  expect(!!screen.queryByText("标记角色获知")).toBe(userLocked);
+  expect(!!screen.queryByText("待核实")).toBe(!userLocked);
+});
+
 it("requires an explicit actor and a complete line before marking knowledge", async () => {
   const user = userEvent.setup();
   renderPanel();

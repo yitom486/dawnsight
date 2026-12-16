@@ -17,6 +17,11 @@ pub struct StorySource<'a> {
 pub(super) struct StoryKey {
     series: String,
     claim_id: i64,
+    source_agent: String,
+    epistemic: String,
+    subject: Option<String>,
+    object: Option<String>,
+    revealed: (u32, u32, u64),
     title: String,
     summary: String,
     status: String,
@@ -155,7 +160,7 @@ impl ReplayTurn {
             .map_err(|_| Reason::Unavailable)?;
         let mut keys = Vec::new();
         for claim in archive.claims {
-            if !matches!(claim.status.as_str(), "active" | "confirmed" | "resolved")
+            if !claim.supports_replay()
                 || (
                     claim.revealed_season,
                     claim.revealed_episode,
@@ -177,6 +182,15 @@ impl ReplayTurn {
                 keys.push(StoryKey {
                     series: series.clone(),
                     claim_id: claim.id,
+                    source_agent: claim.source_agent.clone(),
+                    epistemic: claim.epistemic.clone(),
+                    subject: claim.subject_name.clone(),
+                    object: claim.object_name.clone(),
+                    revealed: (
+                        claim.revealed_season,
+                        claim.revealed_episode,
+                        claim.revealed_ms,
+                    ),
                     title: claim.title.clone(),
                     summary: claim.summary.clone(),
                     status: claim.status.clone(),
@@ -207,7 +221,7 @@ impl ReplayTurn {
                     TOOL_QUERY_STORY,
                     key.start,
                     key.end,
-                    Proof::Story(cue.clone(), key),
+                    Proof::Story(cue.clone(), Box::new(key)),
                 ));
             }
         }

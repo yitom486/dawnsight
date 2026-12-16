@@ -47,7 +47,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
     if name == contract::TOOL_QUERY_STORY {
         return Some(json!({
             "name": contract::TOOL_QUERY_STORY,
-            "description": "Query the current series' persistent structured story memory (characters, spoiler-gated aliases, relationships, key events, foreshadowing, reveals), published chapter summaries, and indexing coverage — strictly intersected with the host's maximum spoiler scope (defaults to up_to_anchor; models cannot expand beyond host authorization). Automatically seeds neutral cast metadata on first touch and falls back to cross-episode SQLite FTS5 subtitle search when structured memory is sparse so cold-start queries still return grounded clues in one call.",
+            "description": "Query the current series' persistent structured story memory (characters, spoiler-gated aliases, relationships, key events, foreshadowing, reveals), published chapter summaries, and indexing coverage — strictly intersected with the host's maximum spoiler scope (defaults to up_to_anchor; models cannot expand beyond host authorization). Automatically seeds neutral cast metadata on first touch and falls back to cross-episode SQLite FTS5 subtitle search when structured memory is sparse so cold-start queries still return grounded clues in one call. Check evidenceUse and sourceAgent before citing a claim. Disputed entries describe conflicts, inferred entries are hypotheses, and superseded entries are omitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -158,7 +158,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
         });
         return Some(json!({
             "name": contract::TOOL_RECORD_STORY_MEMORY,
-            "description": "Record high-value, long-term structured story knowledge (important characters/items, Chinese/foreign aliases, bloodline or relationship shifts, major plot events, foreshadowing, reveals) into Dawnsight's shared series story archive (separate from user personal notes). Call this proactively whenever analysis uncovers a major plot reveal/relationship/foreshadowing worth keeping across episodes or when the user asks to record/update story background. Entities resolve by natural name/alias — never invent IDs. Batch submissions are validated per item so one invalid entry never drops valid entries. Observed claims MUST include grounded evidence timestamps within the current viewing ceiling. Do not record casual chatter; stay silent about background writes unless the user explicitly asks whether the archive was updated.",
+            "description": "Record high-value, long-term structured story knowledge (important characters/items, Chinese/foreign aliases, bloodline or relationship shifts, major plot events, foreshadowing, reveals) into Dawnsight's shared series story archive (separate from user personal notes). Call this proactively whenever analysis uncovers a major plot reveal/relationship/foreshadowing worth keeping across episodes or when the user asks to record/update story background. Entities resolve by natural name/alias — never invent IDs. Batch submissions are validated per item so one invalid entry never drops valid entries. Observed claims MUST include grounded evidence timestamps within the current viewing ceiling. An inference cannot confirm itself. Check per-item rejections before reporting a write. Do not record casual chatter; stay silent about background writes unless the user explicitly asks whether the archive was updated.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -846,10 +846,15 @@ pub(super) fn query_story(
         )
         .unwrap_or_default();
 
+    let supported = memory
+        .claims
+        .iter()
+        .filter(|c| c.supports_replay() && !c.evidence.is_empty())
+        .count();
     let mut fallback_hits: Vec<EnrichedTranscriptHit> = Vec::new();
     let mut pending_episodes = 0usize;
     let has_explicit_keywords = parsed.keywords.iter().any(|k| !k.trim().is_empty());
-    if include_fallback && (memory.claims.len() < 5 || has_explicit_keywords) {
+    if include_fallback && (supported < 5 || has_explicit_keywords) {
         let terms = build_hybrid_search_terms(
             query.as_deref(),
             &parsed.keywords,
@@ -939,7 +944,7 @@ pub(super) fn query_story(
         .map(|claim| {
             let evidence: Vec<Value> = claim
                 .evidence
-                .into_iter()
+                .iter()
                 .map(|ev| {
                     json!({
                         "season": ev.season,
@@ -953,7 +958,7 @@ pub(super) fn query_story(
                 })
                 .collect();
             let occurred = match (claim.occurred_season, claim.occurred_episode) {
-                (Some(s), Some(e)) => Some(json!({
+                (Some(s), Some(e)) if scope.allows_moment(s,e,claim.occurred_ms.unwrap_or(0)) => Some(json!({
                     "season": s,
                     "episode": e,
                     "positionMs": claim.occurred_ms.unwrap_or(0),
@@ -961,7 +966,15 @@ pub(super) fn query_story(
                 })),
                 _ => None,
             };
+            let evidence_use = match (claim.status.as_str(), claim.epistemic.as_str()) {
+                ("disputed", _) => "disputed",
+                _ if claim.is_user_confirmed() => "user_confirmed",
+                (_, "inferred") => "inferred",
+                _ if evidence.is_empty() => "no_visible_evidence",
+                _ => "observed",
+            };
             json!({
+                "evidenceUse": evidence_use,
                 "kind": claim.kind,
                 "epistemic": claim.epistemic,
                 "status": claim.status,
@@ -1132,19 +1145,6 @@ pub(super) fn record_story_memory(
 
     for (index, entity) in parsed.entities.into_iter().enumerate() {
         let label = entity.name.trim().to_string();
-        if let (Some(s), Some(e)) = (entity.first_seen_season, entity.first_seen_episode) {
-            let ms = entity.first_seen_ms.unwrap_or(0);
-            if !write_ceiling.allows_moment(s, e, ms) {
-                entity_outcomes[index] = Some(StoryItemOutcome {
-                    index,
-                    label,
-                    accepted: false,
-                    reason: Some("实体的首次出场位置不能超过当前观看进度".to_string()),
-                    warnings: Vec::new(),
-                });
-                continue;
-            }
-        }
         let default_alias_s = entity.first_seen_season.unwrap_or(anchor_season);
         let default_alias_e = entity.first_seen_episode.unwrap_or(anchor_episode);
         let default_alias_ms = entity.first_seen_ms.unwrap_or_else(|| {
@@ -1154,6 +1154,16 @@ pub(super) fn record_story_memory(
                 0
             }
         });
+        if !write_ceiling.allows_moment(default_alias_s, default_alias_e, default_alias_ms) {
+            entity_outcomes[index] = Some(StoryItemOutcome {
+                index,
+                label,
+                accepted: false,
+                reason: Some("实体的首次出场位置不能超过当前观看进度".to_string()),
+                warnings: Vec::new(),
+            });
+            continue;
+        }
         let mut alias_inputs = Vec::with_capacity(entity.aliases.len());
         let mut alias_error: Option<String> = None;
         for raw_alias in entity.aliases {
@@ -1212,9 +1222,9 @@ pub(super) fn record_story_memory(
                 kind: entity.kind.unwrap_or_else(|| "character".to_string()),
                 aliases: alias_inputs,
                 summary: entity.summary,
-                first_seen_season: entity.first_seen_season,
-                first_seen_episode: entity.first_seen_episode,
-                first_seen_ms: entity.first_seen_ms,
+                first_seen_season: Some(default_alias_s),
+                first_seen_episode: Some(default_alias_e),
+                first_seen_ms: Some(default_alias_ms),
                 source: source_agent.to_string(),
             },
         ));

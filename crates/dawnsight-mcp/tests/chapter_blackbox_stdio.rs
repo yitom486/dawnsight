@@ -2803,3 +2803,114 @@ fn watched_tools_are_turn_scoped_read_only_and_revocable() {
     log.final_status(driver.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
+
+#[test]
+fn story_corrections_reject_agent_evidence_and_retire_only_from_retrieval() {
+    use dawnsight_core::tool_contract::{
+        TOOL_QUERY_STORY as QUERY, TOOL_RECORD_STORY_MEMORY as WRITE,
+    };
+    use dawnsight_library::{StorySpoilerScope, UserStoryClaimUpdate};
+    let f = fixture("story-corrections");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "corrections",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let listed = chat.initialize(&mut log);
+    for tool in [QUERY, WRITE] {
+        assert!(listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == tool));
+    }
+    let claim = |start: u64| {
+        json!({
+            "kind":"event","epistemic":"observed","title":"车票","summary":"模型旧说法",
+            "revealedMs":1500, "occurredSeason":1,"occurredEpisode":2,"occurredMs":12000,
+            "evidence":[{"season":1,"episode":1,"startMs":start,"endMs":1500,"mediaType":"video"}]
+        })
+    };
+    let saved = chat.call(
+        WRITE,
+        json!({
+            "entities":[{"name":"乘客"},{"name":"越界","firstSeenEpisode":2}],
+            "claims":[claim(1000)]
+        }),
+        "seed",
+        &mut log,
+    );
+    assert_eq!(text_payload(&saved)["evidenceAdded"], 1);
+    let query = json!({"query":"车票","includeTranscriptFallback":false});
+    let before = text_payload(&chat.call(QUERY, query.clone(), "read", &mut log));
+    assert_eq!(before["claims"][0]["evidenceUse"], "observed");
+    assert!(before["claims"][0]["occurred"].is_null());
+    let mut db = Database::open(&f.database_path).unwrap();
+    let series = "tmdb:tv:1";
+    let archive = |db: &Database| {
+        db.repository()
+            .load_story_archive(series, StorySpoilerScope::FullSeries)
+            .unwrap()
+    };
+    let initial = archive(&db);
+    assert!(initial
+        .entities
+        .iter()
+        .any(|e| e.display_name == "乘客" && e.first_seen_ms == Some(2000)));
+    assert!(!initial.entities.iter().any(|e| e.display_name == "越界"));
+    let id = initial.claims[0].id;
+    let update = |status: &str| UserStoryClaimUpdate {
+        title: "车票".into(),
+        summary: "已校对的说法".into(),
+        status: status.into(),
+        predicate: None,
+    };
+    db.user_update_story_claim(series, id, &update("confirmed"))
+        .unwrap();
+    let corrected = archive(&db);
+    let rejected = chat.call(WRITE, json!({"claims":[claim(1250)]}), "locked", &mut log);
+    assert!(is_tool_error(&rejected));
+    assert!(!rejected.to_string().contains("已校对的说法"));
+    assert_eq!(archive(&db), corrected);
+    let mixed = text_payload(&chat.call(
+        WRITE,
+        json!({"claims":[
+            claim(1300),
+            {"kind":"fact","epistemic":"inferred","title":"另一个问题","summary":"尚需核实"},
+            {"kind":"fact","epistemic":"inferred","status":"confirmed","title":"自我确认","summary":"无法证明"}
+        ]}),
+        "partial",
+        &mut log,
+    ));
+    assert_eq!(mixed["acceptedCount"], 1);
+    assert_eq!(mixed["rejectedCount"], 2);
+    assert_eq!(mixed["claimsUpserted"], 1);
+    assert_eq!(mixed["evidenceAdded"], 0);
+    assert_eq!(mixed["claimResults"][0]["status"], "rejected");
+    let visible = text_payload(&chat.call(QUERY, query.clone(), "corrected", &mut log));
+    let row = &visible["claims"][0];
+    assert_eq!(row["sourceAgent"], "user");
+    assert_eq!(row["evidenceUse"], "user_confirmed");
+    assert_eq!(row["summary"], "已校对的说法");
+    assert_eq!(row["evidence"].as_array().unwrap().len(), 1);
+    assert_eq!(row["evidence"][0]["startMs"], 1000);
+    db.user_update_story_claim(series, id, &update("disputed"))
+        .unwrap();
+    let disputed = text_payload(&chat.call(QUERY, query.clone(), "dispute", &mut log));
+    assert_eq!(disputed["claims"][0]["evidenceUse"], "disputed");
+    db.user_update_story_claim(series, id, &update("superseded"))
+        .unwrap();
+    let retired = text_payload(&chat.call(QUERY, query, "retire", &mut log));
+    assert_eq!(retired["claims"], json!([]));
+    assert!(!retired.to_string().contains("已校对的说法"));
+    assert!(archive(&db).claims.iter().any(|c| c.id == id
+        && c.status == "superseded"
+        && c.evidence == corrected.claims[0].evidence));
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}

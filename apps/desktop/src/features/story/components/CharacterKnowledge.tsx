@@ -51,7 +51,7 @@ export function CharacterKnowledge({ claim, actors, seriesStableId, busy, readOn
     source.mediaPath === mediaPath && source.choiceId === choiceId &&
     source.revision === revision && !blocked;
   const canMark = !readOnly && !!mediaPath && !/^https?:\/\//i.test(mediaPath) &&
-    (claim.epistemic === "observed" || claim.status === "confirmed") &&
+    (claim.epistemic === "observed" || (claim.userLocked && claim.status === "confirmed")) &&
     claim.status !== "disputed" && claim.status !== "superseded";
   const start = () => {
     if (!mediaPath || !choiceId || blocked) return;

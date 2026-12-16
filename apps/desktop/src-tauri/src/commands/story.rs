@@ -527,7 +527,7 @@ fn build_archive_dto(
             }
             _ => event_count += 1,
         }
-        if claim.epistemic == "inferred" && claim.status != "confirmed" {
+        if claim.epistemic == "inferred" && !claim.is_user_confirmed() {
             inferred_count += 1;
         }
     }

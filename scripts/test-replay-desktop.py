@@ -171,15 +171,16 @@ class Handler(SimpleHTTPRequestHandler):
             self.server.video.with_suffix(".srt").write_text(lines)
         if message == "story earlier":
             self.server.video.with_suffix(".srt").write_text(long_track().replace("小林藏起了车票。", "门铃响了。"))
-        if message in ("correct story", "restore story"):
+        if message in ("confirm story", "correct story", "restore story"):
             fixture = self.server.video.parent / "data/dawnsight/dawnsight.sqlite3"
             connection = sqlite3.connect(fixture.as_uri() + "?mode=rw", uri=True)
             try:
                 with connection:
                     summary = "corrected" if message == "correct story" else "fixture"
+                    source = "chat" if message == "restore story" else "user"
                     connection.execute(
-                        "UPDATE story_claims SET summary=? WHERE series_stable_id='tmdb:tv:777' AND title='early'",
-                        (summary,))
+                        "UPDATE story_claims SET summary=?,source_agent=? WHERE series_stable_id='tmdb:tv:777' AND title='early'",
+                        (summary, source))
             finally:
                 connection.close()
         if message == "long earlier":

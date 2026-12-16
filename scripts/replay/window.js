@@ -7,6 +7,10 @@
   const state = () => window.__TAURI_INTERNALS__.invoke("player_get_state");
   const button = (label) => document.querySelector('button[aria-label="' + label + '"]');
   const byText = (text) => [...document.querySelectorAll("button")].find(b => b.textContent.includes(text));
+  // The transcript panel may also contain clickable copies of the same
+  // lines. Only the current answer's buttons can establish replay access.
+  const replayButtons = () => [...(byText("看原片 ·")?.parentElement.querySelectorAll("button") ?? [])];
+  const quote = text => replayButtons().find(b => b.textContent.includes(text));
   const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
   async function wait(name, probe, timeout = 14000) {
     const start = performance.now();
@@ -119,16 +123,31 @@
       key("KeyF");
       const fullscreen = () => window.__TAURI_INTERNALS__.invoke("plugin:window|is_fullscreen", { label: "main" });
       await wait("fullscreen", fullscreen);
+      // Native fullscreen can precede WebView resize and toolbar animation.
+      // Wait for a usable track while the original replay is still active.
+      const replayId = (await state()).replay?.id;
+      check(replayId != null, "fullscreen track unavailable during replay");
+      function visibleTrack(track) {
+        if (!track?.isConnected) return false;
+        const rect = track.getBoundingClientRect();
+        return rect.width > 50 && rect.top > 0 && rect.bottom <= window.innerHeight;
+      }
+      // Keep the original settling period. During the resize, native pointer
+      // events can end a synthetic drag before its explicit pointerup.
       await delay(150);
       window.dispatchEvent(new MouseEvent("mousemove", {clientY: window.innerHeight - 5}));
       await delay(450);
-      const track = document.querySelector('[data-slot="seek-track"] [data-slot="slider-track"]');
-      check((await state()).replay, "fullscreen track unavailable during replay");
+      const track = await wait("visible fullscreen track", async () => {
+        check((await state()).replay?.id === replayId, "replay ended before fullscreen drag");
+        const slider = document.querySelector('[data-slot="seek-track"] [data-slot="slider-track"]');
+        if (visibleTrack(slider)) return slider;
+        window.dispatchEvent(new MouseEvent("mousemove", {clientY: window.innerHeight - 5}));
+        return false;
+      });
       function pointer(type, ratio) {
         // The window manager may finish resizing during the 800 ms hold.
         const rect = track.getBoundingClientRect();
-        check(track.isConnected && rect.width > 50 && rect.top > 0 && rect.bottom <= window.innerHeight,
-          "fullscreen track unavailable during " + type);
+        check(visibleTrack(track), "fullscreen track unavailable during " + type);
         track.dispatchEvent(new PointerEvent(type, {
           bubbles: true, cancelable: true, pointerId: 0, pointerType: "mouse",
           buttons: type === "pointerup" ? 0 : 1, isPrimary: true,
@@ -223,16 +242,16 @@
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
       };
       await ask("小林得知此事了吗");
-      await wait("strict quote", () => byText("门铃响了"));
+      await wait("strict quote", () => quote("门铃响了"));
       const reading = () => document.querySelector('section[aria-label="AI 解读"]');
       check(reading()?.textContent.includes("无法确认小林是否知情"), "single interpretation missing");
-      check(!byText("有人开门") && !byText("签收单"), "strict evidence leaked");
-      await report("correct story");
-      byText("门铃响了").click();
-      await wait("reject corrected single fact", () => document.body.innerText.includes("无法核实已看范围"));
+      check(!quote("有人开门") && !quote("签收单"), "strict evidence leaked");
+      await report("confirm story");
+      quote("门铃响了").click();
+      await wait("reject changed source with identical text", () => document.body.innerText.includes("无法核实已看范围"));
       check(!(await state()).replay, "stale single witness played");
       await report("restore story");
-      await report("check single-episode witness revocation");
+      await report("check same-text single-episode witness revocation");
       await ask("中断测试");
       const marked = async name => (await fetch("/" + name, {
         headers: { "X-Replay-Test": window.fixture.token },
@@ -248,20 +267,20 @@
       byText("二刷").click();
       await wait("rewatch mode", () => byText("二刷")?.getAttribute("aria-pressed") === "true");
       await ask("第1章：本章台词");
-      await wait("rewatch inside one chapter", () => byText("门铃响了"));
-      check(!byText("有人开门"), "rewatch widened the selected chapter");
+      await wait("rewatch inside one chapter", () => quote("门铃响了"));
+      check(!quote("有人开门"), "rewatch widened the selected chapter");
       await report("check same-file chapter limits on rewatch");
       await ask("二刷提问");
-      await wait("rewatch quote", () => byText("有人开门"));
+      await wait("rewatch quote", () => quote("有人开门"));
       await atRest(questionAt);
-      byText("有人开门").click();
+      quote("有人开门").click();
       await wait("rewatch beyond question", async () => {
         const s = await state();
         return s.replay && near(s.replay.returnMs, questionAt) && s.currentTimeMs >= 31000;
       });
       await atRest(questionAt);
       byText("严格").click();
-      await wait("clear rewatch result", () => !byText("有人开门"));
+      await wait("clear rewatch result", () => !quote("有人开门"));
       button("返回普通对话").click();
       await wait("restore chat", () => document.body.innerText.includes("两句台词互相矛盾"));
       check(!document.body.innerText.includes("二刷提问"), "watched chat stored in normal thread");
@@ -365,7 +384,7 @@
       await wait("absent chapter refused", () => document.body.innerText.includes("无法核验所选视频的内嵌章节"));
       await ask("第1章：两集开头说了什么");
       await wait("two scoped quotes", () => byText("看原片 · 2 段"));
-      check(byText("门铃响了") && byText("我也知道了") && !byText("有人开门"), "chapter scope widened");
+      check(quote("门铃响了") && quote("我也知道了") && !quote("有人开门"), "chapter scope widened");
       await report("check container chapter limits, missing chapter rejection and private titles");
       await ask("两集里谁开了门");
       const answer = await wait("three watched quotes", () => byText("看原片 · 3 段"));
@@ -373,7 +392,7 @@
         [...reading().querySelectorAll("button")].map(b => b.textContent.trim()).join() === "原句 1,原句 2,原句 3,原句 1",
         "wrong cross-episode paragraph citations");
       for (const [line, episode] of [["有人开门", 1], ["我也知道了", 2], ["门铃响了", 1]]) {
-        check(byText(line)?.textContent.includes("第1季 第" + episode + "集"), "quote missing episode " + line);
+        check(quote(line)?.textContent.includes("第1季 第" + episode + "集"), "quote missing episode " + line);
       }
       await atRest(positionMs);
       key("ArrowRight");
@@ -411,7 +430,7 @@
       await report("phrase earlier");
       await addEarlier();
       await ask("谁提到「Blue Station」");
-      const phrase = await wait("quoted phrase among reversed words", () => byText("Blue Station 开放"));
+      const phrase = await wait("quoted phrase among reversed words", () => quote("Blue Station 开放"));
       check(phrase.textContent.includes("第1季 第1集"), "wrong phrase source");
       phrase.click();
       await wait("phrase replay", async () => {
@@ -420,12 +439,12 @@
       });
       await atRest(positionMs);
       button("移除第1季 第1集").click();
-      await wait("removed phrase source", () => !byText("Blue Station 开放"));
+      await wait("removed phrase source", () => !quote("Blue Station 开放"));
       await report("check quoted phrase priority, replay and return");
       await report("story earlier");
       await addEarlier();
       await ask("小林得知此事了吗");
-      const witness = await wait("SQLite witness beyond nearest 96", () => byText("门铃响了"));
+      const witness = await wait("SQLite witness beyond nearest 96", () => quote("门铃响了"));
       check(witness.textContent.includes("第1季 第1集"), "missing witness episode");
       await report("correct story");
       witness.click();
@@ -440,8 +459,8 @@
       await report("long earlier");
       await addEarlier();
       await ask("请查暗号");
-      const extra = await wait("supplemental context beyond 96", () => byText("就在抽屉里"));
-      check(extra.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "supplemental source");
+      const extra = await wait("supplemental context beyond 96", () => quote("就在抽屉里"));
+      check(extra.textContent.includes("第1季 第1集") && !quote("跳过的秘密"), "supplemental source");
       await atRest(positionMs);
       check(reading()?.textContent.includes("车票可能藏在抽屉里") && byText("看原片 · 2 段"), "missing tool-backed interpretation");
       byText("原句 1").click();
@@ -452,8 +471,8 @@
       await atRest(positionMs);
       await report("check optional MCP search and context beyond initial 96 with cross-episode replay");
       await ask("小林把车票放在哪里");
-      const hit = await wait("early quote beyond nearest 96", () => !reading() && byText("小林藏起了车票"));
-      check(hit.textContent.includes("第1季 第1集") && !byText("跳过的秘密"), "wrong long-track source");
+      const hit = await wait("early quote beyond nearest 96", () => !reading() && quote("小林藏起了车票"));
+      check(hit.textContent.includes("第1季 第1集") && !quote("跳过的秘密"), "wrong long-track source");
       await atRest(positionMs);
       hit.click();
       await wait("early quote replay", async () => {
@@ -484,15 +503,15 @@
       const phrases = "背景台词11 | 车票 | 我也知道了";
       const pageReady = async n => wait("page " + n, () =>
         document.body.innerText.includes("第 " + n + " / 3 页 · 共 13 段"));
-      const displayed = () => [...document.querySelectorAll("button")]
+      const displayed = () => replayButtons()
         .map(b => b.textContent.match(/背景台词(\d+)/)?.[1]).filter(Boolean).join();
       await findLocal(phrases);
       await pageReady(1);
-      check(displayed() === "115,116,117,118,119" && byText("我也知道了") && byText("上一页").disabled,
+      check(displayed() === "115,116,117,118,119" && quote("我也知道了") && byText("上一页").disabled,
         "first local page allocation");
       byText("下一页").click();
       await pageReady(2);
-      check(displayed() === "11,110,111,112,113,114" && !byText("我也知道了"), "second local page overlap");
+      check(displayed() === "11,110,111,112,113,114" && !quote("我也知道了"), "second local page overlap");
       byText("上一页").click();
       await pageReady(1);
       check(displayed() === "115,116,117,118,119", "revisited page changed");
@@ -501,7 +520,7 @@
       byText("下一页").click();
       await pageReady(3);
       check(byText("下一页").disabled && byText("看原片 · 1 段") && !displayed(), "last local page size");
-      byText("小林藏起了车票").click();
+      quote("小林藏起了车票").click();
       await wait("last page replay", async () => {
         const r = (await state()).replay;
         return r?.count === 1 && r.episodeLabel === "第1季 第1集" &&
@@ -511,10 +530,10 @@
       await report("check 13 matches on three local pages, stable previous and last-page replay");
       await findLocal("林医生 | 车票 | 我也知道了");
       await wait("offline matches across both episodes", () => byText("看原片 · 2 段"));
-      check(byText("小林藏起了车票")?.textContent.includes("第1季 第1集") &&
-        byText("我也知道了")?.textContent.includes("第1季 第2集"), "wrong literal match");
+      check(quote("小林藏起了车票")?.textContent.includes("第1季 第1集") &&
+        quote("我也知道了")?.textContent.includes("第1季 第2集"), "wrong literal match");
       await atRest(positionMs);
-      byText("小林藏起了车票").click();
+      quote("小林藏起了车票").click();
       await wait("offline replay", async () => {
         const s = await state();
         return s.currentFile === mediaPath && s.replay?.episodeLabel === "第1季 第1集" &&
