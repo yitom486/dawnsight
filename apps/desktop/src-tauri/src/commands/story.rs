@@ -5,8 +5,10 @@
 //! corrections (`source = "user"` / `source_agent = "user"`) against future
 //! automated agent overwrites.
 
+mod watched;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use tauri::Manager;
 
 use dawnsight_library::{
     discover_library_root_for_media, load_library_index, parse_filename, resolve_media_in_index,
@@ -19,11 +21,12 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::library::{LibraryError, LibraryErrorCode};
-use crate::state::AppState;
+use crate::state::{watch::open_library_database as open_story_db, AppState};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoryCoverageDto {
+    pub watched_ms: Option<u64>,
     pub total_episodes: usize,
     pub episodes_in_scope: usize,
     pub indexed_subtitle_episodes: usize,
@@ -69,7 +72,17 @@ pub struct StoryEvidenceDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OccurrenceDto {
+    pub season: u32,
+    pub episode: u32,
+    pub position_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoryClaimDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurred: Option<OccurrenceDto>,
     pub id: i64,
     pub kind: String,
     pub epistemic: String,
@@ -133,6 +146,7 @@ pub struct StoryEntityUpdateInput {
 }
 
 struct ResolvedMediaSeries {
+    index: Option<(std::path::PathBuf, dawnsight_library::LibraryIndex)>,
     series_stable_id: String,
     series_title: String,
     is_series: bool,
@@ -159,23 +173,6 @@ fn map_db_error(context: &str, error: DatabaseError) -> LibraryError {
     }
 }
 
-fn story_db_path() -> Result<PathBuf, LibraryError> {
-    let data_dir = crate::commands::system::data_dir()
-        .ok_or_else(|| LibraryError::storage_failed(Some("data_dir unavailable")))?;
-    let dir = data_dir.join("dawnsight");
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        return Err(LibraryError::storage_failed(Some(&format!(
-            "create story db dir: {error}"
-        ))));
-    }
-    Ok(dir.join("dawnsight.sqlite3"))
-}
-
-fn open_story_db() -> Result<Database, LibraryError> {
-    let db_path = story_db_path()?;
-    Database::open(&db_path).map_err(|error| map_db_error("open story database", error))
-}
-
 fn resolve_media_series(
     service: &crate::library::MediaLibraryService,
     media_path: &str,
@@ -197,6 +194,7 @@ fn resolve_media_series(
             current_episode: 1,
             episodes: vec![(1, 1)],
             metadata: None,
+            index: None,
         });
     }
 
@@ -316,6 +314,7 @@ fn resolve_media_series(
         current_episode,
         episodes,
         metadata,
+        index: root.zip(index),
     })
 }
 
@@ -457,9 +456,24 @@ fn map_evidence_dto(item: StoryEvidenceRecord) -> StoryEvidenceDto {
     }
 }
 
-fn map_claim_dto(claim: StoryClaimRecord) -> StoryClaimDto {
+fn map_claim_dto(claim: StoryClaimRecord, scope: Option<StorySpoilerScope>) -> StoryClaimDto {
+    // Only expose a complete, in-scope occurrence. An edit response has
+    // no authorized viewing scope and must not reveal additional moments.
+    let occurred = scope.and_then(|limit| {
+        let season = claim.occurred_season?;
+        let episode = claim.occurred_episode?;
+        let position_ms = claim.occurred_ms?;
+        limit
+            .allows_moment(season, episode, position_ms)
+            .then_some(OccurrenceDto {
+                season,
+                episode,
+                position_ms,
+            })
+    });
     let user_locked = claim.source_agent == USER_SOURCE_TAG;
     StoryClaimDto {
+        occurred,
         id: claim.id,
         kind: claim.kind,
         epistemic: claim.epistemic,
@@ -516,7 +530,11 @@ fn build_archive_dto(
     }
 
     let entities: Vec<StoryEntityDto> = snapshot.entities.into_iter().map(map_entity_dto).collect();
-    let claims: Vec<StoryClaimDto> = snapshot.claims.into_iter().map(map_claim_dto).collect();
+    let claims: Vec<StoryClaimDto> = snapshot
+        .claims
+        .into_iter()
+        .map(|item| map_claim_dto(item, Some(scope)))
+        .collect();
 
     StoryArchiveDto {
         series_stable_id: resolved.series_stable_id.clone(),
@@ -527,6 +545,7 @@ fn build_archive_dto(
         position_ms,
         scope_mode: scope_mode.to_string(),
         coverage: StoryCoverageDto {
+            watched_ms: None,
             total_episodes: resolved.episodes.len(),
             episodes_in_scope,
             indexed_subtitle_episodes: snapshot.indexed_subtitle_episodes,
@@ -547,14 +566,45 @@ fn build_archive_dto(
 
 #[tauri::command]
 pub async fn story_archive_get(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     media_path: String,
     position_ms: u64,
     scope_mode: Option<String>,
 ) -> Result<StoryArchiveDto, LibraryError> {
-    let service = state.library.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let resolved = resolve_media_series(&service, &media_path)?;
+        let state = app.state::<AppState>();
+        let mode = scope_mode
+            .as_deref()
+            .unwrap_or("up_to_anchor")
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(mode.as_str(), "strict" | "rewatch") {
+            let (epoch, file, actual) = watched::active(&state, &media_path)?;
+            state.flush_watched()?;
+            let resolved = resolve_media_series(&state.library, &media_path)?;
+            let db = open_story_db()?;
+            let dto = watched::archive(&db, &resolved, &file, actual.min(position_ms), &mode)?;
+            let (now, _, position) = watched::active(&state, &media_path)?;
+            if now != epoch
+                || (mode == "strict" && position < dto.position_ms)
+                || dawnsight_core::media_source::FileRevision::read(Path::new(&media_path))
+                    .ok()
+                    .as_ref()
+                    != Some(&file)
+            {
+                return Err(LibraryError::invalid_input(
+                    "播放内容已变化，请刷新剧情档案",
+                ));
+            }
+            return Ok(dto);
+        }
+        if !matches!(
+            mode.as_str(),
+            "up_to_anchor" | "up_to_episode" | "current_episode" | "full_series"
+        ) {
+            return Err(LibraryError::invalid_input("请选择有效的剧情档案范围"));
+        }
+        let resolved = resolve_media_series(&state.library, &media_path)?;
         let mut database = open_story_db()?;
         if let Some(ref metadata) = resolved.metadata {
             seed_neutral_cast_from_metadata(&mut database, &resolved.series_stable_id, metadata);
@@ -602,7 +652,7 @@ pub async fn story_claim_update(
                 },
             )
             .map_err(|error| map_db_error("story_claim_update", error))?;
-        Ok(map_claim_dto(updated))
+        Ok(map_claim_dto(updated, None))
     })
     .await
     .map_err(|error| LibraryError::internal(Some(&format!("story claim update join: {error}"))))?
@@ -734,7 +784,7 @@ mod tests {
         std::fs::write(&ep5, b"fake").expect("write ep5");
         std::fs::write(&ep6, b"fake").expect("write ep6");
 
-        let index = LibraryIndex {
+        let mut index = LibraryIndex {
             schema_version: 1,
             root: dir.to_string_lossy().into_owned(),
             updated_at_ms: 1_700_000_000_000,
@@ -773,6 +823,17 @@ mod tests {
                 },
             ],
         };
+        for file in &mut index.files {
+            file.modified_at_ms = dir
+                .join(&file.relative_path)
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+        }
         std::fs::write(
             &index_path,
             serde_json::to_vec_pretty(&index).expect("serialize index"),
@@ -788,6 +849,33 @@ mod tests {
         assert_eq!(resolved.current_episode, 6);
         assert_eq!(resolved.episodes, vec![(1, 5), (1, 6)]);
 
+        let mut db = Database::open_in_memory().unwrap();
+        let rev = |p: &Path| dawnsight_core::media_source::FileRevision::read(p).unwrap();
+        let file = rev(&ep6);
+        let key = crate::state::watch::media_key;
+        db.record_playback([
+            (key(&rev(&ep5)).as_str(), false, 300, 500),
+            (key(&file).as_str(), false, 700, 800),
+        ])
+        .unwrap();
+        let read = |series: &ResolvedMediaSeries| {
+            watched::archive(&db, series, &file, 780, "strict")
+                .unwrap()
+                .coverage
+        };
+        let coverage = read(&resolved);
+        assert_eq!(coverage.watched_ms, Some(100));
+        assert_eq!(coverage.episodes_in_scope, 2);
+        let mut ambiguous = resolved;
+        let idx = &mut ambiguous.index.as_mut().unwrap().1;
+        idx.files.push(idx.files[0].clone());
+        assert_eq!(read(&ambiguous).episodes_in_scope, 1);
+        let idx = &mut ambiguous.index.as_mut().unwrap().1;
+        idx.files.pop();
+        std::fs::write(&ep5, b"replaced").unwrap();
+        assert_eq!(read(&ambiguous).episodes_in_scope, 1);
+        ambiguous.series_stable_id = "tmdb:tv:999".into();
+        assert_eq!(read(&ambiguous).watched_ms, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -73,6 +73,10 @@ export function stopPlayer(): Promise<PlayerSnapshot> {
   return invoke<PlayerSnapshot>("player_stop");
 }
 
+export function setSeekPreview(revision: number, active: boolean): Promise<void> {
+  return invoke("player_set_seek_preview", { revision, active });
+}
+
 export function seekPlayer(positionMs: number): Promise<PlayerSnapshot> {
   return invoke<PlayerSnapshot>("player_seek", { positionMs });
 }

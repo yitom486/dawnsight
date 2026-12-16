@@ -84,8 +84,8 @@ use commands::notes::{
 use commands::player::{
     player_control_replay, player_get_state, player_list_playback_formats, player_open,
     player_pause, player_play, player_seek, player_set_audio, player_set_playback_format,
-    player_set_rate, player_set_subtitle, player_set_surface_bounds, player_set_surface_mode,
-    player_set_volume, player_start_replay, player_stop, player_subscribe,
+    player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_surface_bounds,
+    player_set_surface_mode, player_set_volume, player_start_replay, player_stop, player_subscribe,
 };
 use commands::story::{
     story_archive_get, story_claim_delete, story_claim_update, story_entity_delete,
@@ -155,6 +155,7 @@ pub fn run() {
             player_start_replay,
             player_control_replay,
             player_seek,
+            player_set_seek_preview,
             player_set_volume,
             player_set_rate,
             player_set_subtitle,
@@ -494,6 +495,9 @@ fn shutdown_backend(app: &tauri::AppHandle) {
             player.shutdown();
             Ok(())
         });
+        if let Err(error) = state.flush_watched() {
+            tracing::error!(?error, "failed to persist final watch history");
+        }
         tracing::info!("backend shutdown finished");
         mark_clean_shutdown();
         // The native video surface is a child of the Tauri window and is

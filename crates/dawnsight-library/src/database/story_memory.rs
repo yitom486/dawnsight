@@ -2709,7 +2709,7 @@ mod tests {
     }
 
     #[test]
-    fn v7_story_memory_migrates_cleanly_to_v8_without_data_loss() {
+    fn v7_story_memory_migrates_cleanly_without_data_loss() {
         let conn = rusqlite::Connection::open_in_memory().expect("open");
         conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
         conn.execute_batch(MIGRATION_1_SQL).expect("m1");
@@ -2757,8 +2757,8 @@ mod tests {
         .expect("evidence");
 
         let mut db = Database { connection: conn };
-        db.migrate().expect("migrate v7->v8");
-        assert_eq!(db.schema_version().expect("version"), 8);
+        db.migrate().expect("migrate v7");
+        assert_eq!(db.schema_version().expect("version"), 9);
         let fk_errors: i64 = db
             .connection
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {

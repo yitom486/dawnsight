@@ -127,8 +127,11 @@
           clientX: rect.left + rect.width * ratio, clientY: rect.top + rect.height / 2,
         }));
       }
+      const beforeDrag = (await state()).replay.returnMs;
       pointer("pointerdown", 0.4);
-      await delay(80);
+      await delay(800);
+      const saved = JSON.parse(localStorage.getItem("dawnsight-session")).state;
+      check(near(saved.lastPositionMs, beforeDrag), "drag preview overwrote playback progress");
       pointer("pointermove", 0.75);
       await delay(80);
       pointer("pointerup", 0.75);
@@ -141,6 +144,20 @@
       key("Escape");
       await wait("leave fullscreen", async () => !(await fullscreen()));
       await report("check fullscreen drag");
+      const archive = (scopeMode) => window.__TAURI_INTERNALS__.invoke("story_archive_get", {
+        mediaPath: path, positionMs: 15000, scopeMode,
+      });
+      const initial = await archive("strict");
+      check(initial.coverage.watchedMs >= 2000, "missing current coverage");
+      await report("seed " + initial.seriesStableId);
+      const titles = (data) => data.claims.map(c => c.title).sort().join(",");
+      check(titles(await archive("strict")) === "early", "strict archive exposed unseen evidence");
+      const rewatch = await archive("rewatch");
+      check(titles(rewatch) === "early,later", "rewatch did not preserve gaps");
+      check(!rewatch.claims.find(c => c.title === "early").occurred, "revealed skipped occurrence");
+      check(rewatch.claims.find(c => c.title === "later").occurred.positionMs === 14000, "missing watched occurrence");
+      check(titles(await archive("full_series")) === "early,later,replay,skipped", "fixture incomplete");
+      await report("check strict and rewatch evidence");
       await start();
       button("下一个").click();
       await wait("second file", async () => (await state()).currentFile?.endsWith("second.mp4"));

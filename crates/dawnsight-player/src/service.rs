@@ -1,7 +1,9 @@
 //! PlayerService — domain API. Does not depend on libmpv FFI types.
 
 pub mod replay;
+mod watch;
 use std::time::{Duration, Instant};
+pub use watch::PlayedSpan;
 
 use crate::error::PlayerError;
 use crate::model::{PlayerEvent, PlayerSnapshot, PlayerState};
@@ -38,6 +40,7 @@ fn subtitle_owner_matches(owner: Option<&str>, current: Option<&str>) -> bool {
 pub struct PlayerService {
     snapshot: PlayerSnapshot,
     media_epoch: u64,
+    watch: watch::Tracker,
     queue: Option<replay::Queue>,
     backend: Option<LibMpvPlayer>,
     shutdown: bool,
@@ -52,6 +55,7 @@ impl PlayerService {
         Self {
             snapshot: PlayerSnapshot::idle(),
             media_epoch: 0,
+            watch: watch::Tracker::default(),
             queue: None,
             backend: None,
             shutdown: false,
@@ -255,6 +259,15 @@ impl PlayerService {
             "open"
         );
 
+        if source_kind == MediaSourceKind::Local && playback_target == display_path {
+            let revision = dawnsight_core::media_source::FileRevision::read(std::path::Path::new(
+                &display_path,
+            ));
+            if let Err(error) = &revision {
+                tracing::warn!(%error, "local watch identity unavailable");
+            }
+            self.watch.bind(revision.ok());
+        }
         let open_result = self
             .backend
             .as_ref()
@@ -372,6 +385,7 @@ impl PlayerService {
 
     pub fn pause(&mut self) -> Result<(PlayerSnapshot, Vec<PlayerEvent>), PlayerError> {
         self.require(&[PlayerState::Playing], "pause")?;
+        self.watch.interrupt();
         tracing::info!("pause");
         let result = self
             .backend
@@ -495,6 +509,7 @@ impl PlayerService {
             let msg = format!("rate out of range {RATE_MIN}–{RATE_MAX}: {rate}");
             return Err(PlayerError::playback(Some(&msg)));
         }
+        self.watch.interrupt();
         tracing::info!(rate, "set_rate");
         self.snapshot.revision += 1;
         self.snapshot.rate = rate;
@@ -545,7 +560,9 @@ impl PlayerService {
 
         // Remote load/extractor failures are asynchronous. Drain before polling
         // properties so the diagnostic that caused a 0:00 black screen is kept.
-        backend.drain_diagnostic_events();
+        if backend.drain_diagnostic_events() {
+            self.watch.interrupt();
+        }
 
         if matches!(
             self.snapshot.status,
@@ -564,7 +581,24 @@ impl PlayerService {
             self.snapshot.status,
             PlayerState::Playing | PlayerState::Paused
         ) {
-            if let Ok(position_ms) = backend.position_ms() {
+            let position = backend.position_ms();
+            if self.watch.active() && self.snapshot.status == PlayerState::Playing {
+                if let (Ok(&at), Ok(false), Ok(false), Ok(rate)) = (
+                    position.as_ref(),
+                    backend.waiting(),
+                    backend.paused(),
+                    backend.playback_rate(),
+                ) {
+                    if at <= self.snapshot.duration_ms && self.snapshot.duration_ms > 0 {
+                        self.watch.observe(Instant::now(), at, rate, false);
+                    } else {
+                        self.watch.interrupt();
+                    }
+                } else {
+                    self.watch.interrupt();
+                }
+            }
+            if let Ok(position_ms) = position {
                 if position_ms != self.snapshot.current_time_ms {
                     self.snapshot.current_time_ms = position_ms;
                     if position_ms > 0 {
@@ -578,6 +612,7 @@ impl PlayerService {
         if self.snapshot.status == PlayerState::Playing {
             match backend.eof_reached() {
                 Ok(true) => {
+                    self.watch.interrupt();
                     self.snapshot.status = PlayerState::Ended;
                     self.remote_demux_deadline = None;
                     tracing::info!("playback ended");

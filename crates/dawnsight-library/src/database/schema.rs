@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -453,4 +453,17 @@ CREATE INDEX IF NOT EXISTS idx_story_claims_object
     ON story_claims(series_stable_id, object_entity_id);
 CREATE INDEX IF NOT EXISTS idx_story_evidence_claim
     ON story_evidence(claim_id, season_number, episode_number, start_ms);
+"#;
+
+// A legacy resume point is not proof that anything before it was watched.
+pub(super) const MIGRATION_9_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS watched_ranges (
+    media_key TEXT NOT NULL,
+    replay INTEGER NOT NULL CHECK (replay IN (0,1)),
+    start_ms INTEGER NOT NULL CHECK (start_ms >= 0),
+    end_ms INTEGER NOT NULL CHECK (end_ms > start_ms),
+    PRIMARY KEY (media_key, replay, start_ms)
+) WITHOUT ROWID;
+INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+VALUES (9, CAST(strftime('%s','now') AS INTEGER) * 1000);
 "#;

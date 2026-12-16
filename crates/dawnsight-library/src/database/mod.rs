@@ -12,6 +12,8 @@ mod models;
 mod schema;
 mod story_memory;
 mod subtitle_index;
+mod watched;
+pub use watched::WatchCoverage;
 mod tasks;
 #[cfg(test)]
 #[allow(clippy::drop_non_drop)]
@@ -476,6 +478,22 @@ impl Database {
                 });
             v8_result?;
             restore_fk?;
+        }
+
+        if current_version < 9 {
+            let result = (|| -> rusqlite::Result<()> {
+                let tx = self.connection.transaction()?;
+                tx.execute_batch(schema::MIGRATION_9_SQL)?;
+                tx.commit()
+            })();
+            result.map_err(|error| {
+                DatabaseError::sqlite(
+                    DatabaseErrorCode::MigrationFailed,
+                    "应用数据存储初始化失败，请重试",
+                    "apply v9 watched ranges",
+                    error,
+                )
+            })?;
         }
 
         Ok(())

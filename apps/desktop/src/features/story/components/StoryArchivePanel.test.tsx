@@ -78,6 +78,7 @@ function makeArchive(overrides: Partial<StoryArchive> = {}): StoryArchive {
         revealedSeason: 1,
         revealedEpisode: 5,
         revealedMs: 300_000,
+        occurred: { season: 1, episode: 2, positionMs: 60_000 },
         confidence: 0.9,
         sourceAgent: "chat",
         userLocked: false,
@@ -251,6 +252,33 @@ describe("StoryArchivePanel", () => {
     });
   });
 
+  it("hides stale results immediately when tightening scope and never reuses unfiltered data", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    expect(await screen.findByText("林远")).toBeInTheDocument();
+    const select = screen.getByLabelText("防剧透范围");
+    let resolveStrict!: (value: StoryArchive) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise<StoryArchive>((resolve) => {
+      resolveStrict = resolve;
+    }));
+    await user.selectOptions(select, "strict");
+    expect(screen.queryByText("林远")).toBeNull();
+    expect(invoke).toHaveBeenLastCalledWith("story_archive_get",
+      expect.objectContaining({ scopeMode: "strict", positionMs: 320_000 }));
+    resolveStrict(makeArchive({
+      scopeMode: "strict",
+      entities: [],
+      claims: [],
+      coverage: { ...makeArchive().coverage, watchedMs: 0 },
+    }));
+    expect(await screen.findByText(/本集尚无可确认/)).toBeInTheDocument();
+    await user.selectOptions(select, "rewatch");
+    await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("story_archive_get",
+      expect.objectContaining({ scopeMode: "rewatch" })));
+    // The mock returned an unfiltered archive with a mismatched scope.
+    expect(screen.queryByText("林远")).toBeNull();
+  });
+
   it("supports same-episode seek, cross-episode confirmed jump, foreshadow resolve, and memory clear", async () => {
     const user = userEvent.setup();
     const seekMock = vi.fn(async () => undefined);
@@ -262,6 +290,8 @@ describe("StoryArchivePanel", () => {
 
     // Same-episode evidence jump in 关系 tab seeks immediately
     await user.click(screen.getByRole("tab", { name: "关系" }));
+    expect(screen.getByText("发生于 第 02 集 · 1:00")).toBeInTheDocument();
+    expect(screen.getByText("揭晓于 第 05 集 · 5:00")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /第 05 集 · 4:40/ }));
     expect(seekMock).toHaveBeenCalledWith(280_000);
 

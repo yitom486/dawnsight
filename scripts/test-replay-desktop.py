@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -46,6 +47,32 @@ def prepare(home):
     return video
 
 
+def seed_story(home, series):
+    # Synthetic claims, in the fixture database only. The player has watched
+    # 14s and 31s, skipped 20s and seen 8s exclusively in a replay.
+    connection = sqlite3.connect((home / "data/dawnsight/dawnsight.sqlite3").as_uri() + "?mode=rw", uri=True)
+    try:
+        with connection:
+            for title, at in [("early", 14000), ("later", 31000), ("skipped", 20000), ("replay", 8200)]:
+                claim = connection.execute(
+                    """INSERT INTO story_claims(series_stable_id,kind,epistemic,status,title,summary,
+                       dedupe_key,revealed_season,revealed_episode,revealed_ms,source_agent,created_at_ms,updated_at_ms)
+                       VALUES (?,'event','observed','active',?,'fixture',?,1,1,?,'chat',1,1)""",
+                    (series, title, title, at))
+                if title in ("early", "later"):
+                    # An event can be revealed during a watched scene even
+                    # though the scene where it happened was skipped.
+                    connection.execute(
+                        "UPDATE story_claims SET occurred_season=1, occurred_episode=1, occurred_ms=? WHERE id=?",
+                        (20000 if title == "early" else 14000, claim.lastrowid))
+                connection.execute(
+                    """INSERT INTO story_evidence(claim_id,season_number,episode_number,start_ms,end_ms,
+                       media_type,created_at_ms) VALUES (?,1,1,?,?,'video',1)""",
+                    (claim.lastrowid, at, at + 150))
+    finally:
+        connection.close()
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST), **kwargs)
@@ -73,6 +100,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error(403)
         message = self.rfile.read(min(4096, int(self.headers["Content-Length"]))).decode()
         print(message, flush=True)
+        if message.startswith("seed local:file:") and self.server.phase == "reopen":
+            seed_story(self.server.video.parent, message.removeprefix("seed "))
         if message == "expire":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
         if message == "restore":
@@ -81,6 +110,31 @@ class Handler(SimpleHTTPRequestHandler):
             self.server.passed = True
         self.send_response(204)
         self.end_headers()
+
+
+def verify_history(home, phase):
+    database = home / "data/dawnsight/dawnsight.sqlite3"
+    connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    try:
+        rows = connection.execute(
+            "SELECT media_key, replay, start_ms, end_ms FROM watched_ranges"
+        ).fetchall()
+    finally:
+        connection.close()
+    # Only the first file has played any replay segments. Do not conflate
+    # the duplicate video in second.mp4 with first.mp4.
+    keys = {key for key, replay, _, _ in rows if replay}
+    if len(keys) != 1:
+        raise RuntimeError("Expected replay history for the first file only")
+    normal = [(a, b) for key, replay, a, b in rows if not replay and key in keys]
+    if any(a < 10000 and b > 3000 or a < 29000 and b > 17000 for a, b in normal):
+        raise RuntimeError(f"Skipped or replayed time credited as watched: {normal}")
+    if phase == "reopen":
+        if not all(any(a <= t < b for a, b in normal) for t in (14500, 31500)):
+            raise RuntimeError(f"Missing actual playback after takeover: {normal}")
+        if not any(key not in keys and not replay for key, replay, _, _ in rows):
+            raise RuntimeError("Second file has no independent playback history")
+    print("check isolated watch history", phase, normal, flush=True)
 
 
 def run(home):
@@ -103,14 +157,15 @@ def run(home):
                 server.phase = phase
                 server.passed = False
                 marker = home / "data/dawnsight/logs/last-session.json"
-                marker.unlink(missing_ok=True)
+                prior = marker.stat().st_mtime_ns if marker.exists() else None
                 subprocess.run([ROOT / "target/debug/dawnsight-app"], cwd=home, env=env,
                                check=True, timeout=55)
-                if json.loads(marker.read_text()).get("clean") is not True:
+                if marker.stat().st_mtime_ns == prior or json.loads(marker.read_text()).get("clean") is not True:
                     raise RuntimeError(f"Desktop {phase} did not complete shutdown")
                 print("check clean shutdown", phase, flush=True)
                 if not server.passed:
                     raise RuntimeError(f"Desktop {phase} assertions did not complete")
+                verify_history(home, phase)
         finally:
             server.shutdown()
 

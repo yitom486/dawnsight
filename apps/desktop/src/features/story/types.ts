@@ -1,4 +1,4 @@
-export type StoryScopeMode = "up_to_anchor" | "current_episode" | "full_series";
+export type StoryScopeMode = "up_to_anchor" | "strict" | "rewatch" | "current_episode" | "full_series";
 
 export type StoryEntityKind =
   | "character"
@@ -25,6 +25,7 @@ export type StoryEpistemic = "observed" | "inferred";
 
 export type StoryCoverage = {
   totalEpisodes: number;
+  watchedMs?: number | null;
   episodesInScope: number;
   indexedSubtitleEpisodes: number;
   analyzedChapterEpisodes: number;
@@ -71,6 +72,7 @@ export type StoryClaim = {
   predicate: string | null;
   title: string;
   summary: string;
+  occurred?: { season: number; episode: number; positionMs: number };
   revealedSeason: number;
   revealedEpisode: number;
   revealedMs: number;

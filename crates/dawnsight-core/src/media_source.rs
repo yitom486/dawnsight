@@ -203,6 +203,37 @@ fn bilibili_video_id(url: &str) -> Option<String> {
     None
 }
 
+/// Local revision shared by playback history and host-issued replay evidence.
+/// Never accept this value from UI or model input.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FileRevision {
+    pub canonical: std::path::PathBuf,
+    pub len: u64,
+    pub modified: std::time::SystemTime,
+    #[cfg(unix)]
+    pub file_id: (u64, u64),
+}
+
+impl FileRevision {
+    pub fn read(path: &std::path::Path) -> std::io::Result<Self> {
+        let canonical = path.canonicalize()?;
+        let meta = canonical.metadata()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self {
+            canonical,
+            len: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            file_id: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino())
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

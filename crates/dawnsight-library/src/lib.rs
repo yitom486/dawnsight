@@ -34,9 +34,9 @@ pub use database::{
     StoryEntityRecord, StoryEvidenceInput, StoryEvidenceRecord, StoryItemOutcome,
     StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult, StorySpoilerScope,
     SubtitleCueInput, SubtitleIndexSourceRecord, SubtitleSearchHit, UserStoryClaimUpdate,
-    UserStoryEntityUpdate, WatchFeedItemRecord, CURRENT_SCHEMA_VERSION, SPOILER_LOOKAHEAD_GRACE_MS,
-    USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
-    VALID_EVIDENCE_MEDIA_TYPES,
+    UserStoryEntityUpdate, WatchCoverage, WatchFeedItemRecord, CURRENT_SCHEMA_VERSION,
+    SPOILER_LOOKAHEAD_GRACE_MS, USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
+    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use error::{LibraryError, LibraryErrorCode};
 pub use metadata::{

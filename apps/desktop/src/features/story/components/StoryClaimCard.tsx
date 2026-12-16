@@ -48,6 +48,7 @@ type StoryClaimCardProps = {
   currentSeason: number;
   currentEpisode: number;
   busy: boolean;
+  readOnly?: boolean;
   onUpdate: (input: {
     claimId: number;
     title: string;
@@ -63,6 +64,7 @@ export function StoryClaimCard({
   currentSeason,
   currentEpisode,
   busy,
+  readOnly,
   onUpdate,
   onDelete,
 }: StoryClaimCardProps) {
@@ -257,8 +259,20 @@ export function StoryClaimCard({
           )}
         </div>
 
-        <span className="shrink-0 text-[10px] text-muted-foreground">
-          {formatEpisodeMoment(
+      </div>
+
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground">
+        {claim.occurred ? (
+          <span>
+            发生于 {formatEpisodeMoment(
+              claim.occurred.season,
+              claim.occurred.episode,
+              claim.occurred.positionMs,
+            )}
+          </span>
+        ) : null}
+        <span>
+          揭晓于 {formatEpisodeMoment(
             claim.revealedSeason,
             claim.revealedEpisode,
             claim.revealedMs,
@@ -275,6 +289,7 @@ export function StoryClaimCard({
           {claim.evidence.map((ev, idx) => (
             <StoryEvidenceRow
               key={`${claim.id}-ev-${idx}-${ev.season}-${ev.episode}-${ev.startMs}`}
+              readOnly={readOnly}
               evidence={ev}
               currentSeason={currentSeason}
               currentEpisode={currentEpisode}

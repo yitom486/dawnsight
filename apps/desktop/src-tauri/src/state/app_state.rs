@@ -101,6 +101,7 @@ fn evict_workshop_if_needed(map: &mut HashMap<String, WorkshopJobSnapshot>, inco
 
 pub struct AppState {
     player: Mutex<PlayerService>,
+    pub(super) watch_batch: Mutex<Vec<dawnsight_player::service::PlayedSpan>>,
     pub replays: super::replay::ReplayCache,
     surface: Mutex<Option<VideoSurface>>,
     events: Mutex<Option<Channel<PlayerEvent>>>,
@@ -137,6 +138,7 @@ impl AppState {
         Self {
             replays: Default::default(),
             player: Mutex::new(PlayerService::new()),
+            watch_batch: Mutex::new(Vec::new()),
             surface: Mutex::new(None),
             events: Mutex::new(None),
             workshop_jobs: Mutex::new(HashMap::new()),
@@ -290,6 +292,7 @@ impl AppState {
             return;
         }
 
+        let ticker = app.clone();
         let result = std::thread::Builder::new()
             .name("player-events".into())
             .spawn(move || {
@@ -300,7 +303,7 @@ impl AppState {
                 let mut interval_ms = POSITION_TICK_MS;
                 loop {
                     std::thread::sleep(Duration::from_millis(interval_ms));
-                    let Some(state) = app.try_state::<AppState>() else {
+                    let Some(state) = ticker.try_state::<AppState>() else {
                         break;
                     };
                     if state.shutdown.load(Ordering::SeqCst) {
@@ -325,6 +328,33 @@ impl AppState {
         if let Err(error) = result {
             self.ticker_started.store(false, Ordering::SeqCst);
             tracing::error!(%error, "failed to spawn player event ticker");
+            return;
+        }
+        if let Err(error) = std::thread::Builder::new()
+            .name("watch-history".into())
+            .spawn(move || {
+                let mut failed = false;
+                loop {
+                    std::thread::sleep(Duration::from_secs(3));
+                    let Some(state) = app.try_state::<AppState>() else {
+                        break;
+                    };
+                    if state.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match state.flush_watched() {
+                        Err(error) => {
+                            if !failed {
+                                tracing::warn!(?error, "watch history write pending retry");
+                            }
+                            failed = true;
+                        }
+                        Ok(()) => failed = false,
+                    }
+                }
+            })
+        {
+            tracing::error!(%error, "failed to spawn watch history worker");
         }
     }
 

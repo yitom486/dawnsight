@@ -63,11 +63,13 @@ impl PlayerService {
     }
 
     pub(super) fn change_media(&mut self) {
+        self.watch.bind(None);
         self.media_epoch += 1;
         self.take_over();
     }
 
     pub(super) fn take_over(&mut self) -> bool {
+        self.set_seek_preview(self.snapshot.revision, false);
         self.snapshot.revision += 1;
         self.snapshot.replay = None;
         self.queue.take().is_some()
@@ -81,6 +83,7 @@ impl PlayerService {
         if !self.surface_fullscreen {
             return None;
         }
+        self.watch.interrupt();
         if let Some(id) = self.snapshot.replay.as_ref().map(|s| s.id) {
             return self.control_replay(id, ReplayAction::TakeOver).ok();
         }
@@ -180,6 +183,7 @@ impl PlayerService {
     }
 
     fn locate(&mut self, target: u64) -> Result<(), PlayerError> {
+        self.watch.interrupt();
         let backend = self
             .backend
             .as_ref()
@@ -259,7 +263,9 @@ impl PlayerService {
         if status.restore_failed {
             return Ok(None);
         }
-        backend.drain_diagnostic_events();
+        if backend.drain_diagnostic_events() {
+            self.watch.interrupt();
+        }
         // A seek command only acknowledges submission. Ignore old positions/EOF
         // until the backend actually lands, allowing for a frame's rounding.
         if let Some((target, since)) = queue.pending {
@@ -293,6 +299,7 @@ impl PlayerService {
             return Ok(Some(self.replay_event(None)));
         }
         if backend.waiting()? {
+            self.watch.interrupt();
             return Ok(None);
         }
         let eof = backend.eof_reached()?;
@@ -300,6 +307,7 @@ impl PlayerService {
         if !eof {
             let paused = backend.paused()?;
             if paused != (self.snapshot.status == PlayerState::Paused) {
+                self.watch.interrupt();
                 self.snapshot.status = if paused {
                     PlayerState::Paused
                 } else {
@@ -313,7 +321,14 @@ impl PlayerService {
         }
         if !eof {
             let at = backend.position_ms()?;
-            if at < queue.ranges[status.index].1 {
+            let (start, end) = queue.ranges[status.index];
+            if (start..end).contains(&at) {
+                self.watch
+                    .observe(Instant::now(), at, self.snapshot.rate, true);
+            } else {
+                self.watch.interrupt();
+            }
+            if at < end {
                 if at == self.snapshot.current_time_ms {
                     return Ok(None);
                 }
@@ -407,6 +422,8 @@ mod tests {
             p.get_position() > 250 && p.get_duration() >= 4000
         });
         p.pause().unwrap();
+        let normal = p.take_played_spans();
+        assert!(normal.iter().any(|s| !s.replay && s.end_ms > s.start_ms));
         p.set_rate(1.5).unwrap();
         p.backend.as_ref().unwrap().seek_exact_ms(3200).unwrap();
         until(&mut p, |p| {
@@ -432,6 +449,11 @@ mod tests {
         until(&mut p, |p| !p.replaying());
         assert_eq!(p.get_state(), PlayerState::Paused);
         assert_eq!(p.snapshot.rate, 1.5);
+        let replay = p.take_played_spans();
+        assert!(!replay.is_empty());
+        assert!(replay.iter().all(|s| s.replay
+            && ((s.start_ms >= 1750 && s.end_ms <= 2200)
+                || (s.start_ms >= 400 && s.end_ms <= 850))));
         assert!(p.get_position().abs_diff(at) < 100);
         p.play().unwrap();
         p.start_replay(ticket(&p), 2600, vec![(200, 2200)]).unwrap();

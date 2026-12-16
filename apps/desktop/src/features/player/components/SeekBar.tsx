@@ -78,6 +78,7 @@ export function SeekBar() {
       <div
         className="relative min-w-0 flex-1"
         data-slot="seek-track"
+        onPointerCancel={() => setSeeking(false)}
         onPointerMove={handlePointerMove}
         onPointerLeave={() => setPreviewTimeMs(null)}
       >

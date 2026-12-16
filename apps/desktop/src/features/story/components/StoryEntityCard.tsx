@@ -40,6 +40,7 @@ type StoryEntityCardProps = {
   currentSeason: number;
   currentEpisode: number;
   busy: boolean;
+  readOnly?: boolean;
   onUpdate: (input: {
     entityId: number;
     displayName: string;
@@ -55,6 +56,7 @@ export function StoryEntityCard({
   currentSeason,
   currentEpisode,
   busy,
+  readOnly,
   onUpdate,
   onDelete,
 }: StoryEntityCardProps) {
@@ -316,6 +318,7 @@ export function StoryEntityCard({
                           </div>
                           {primaryEvidence ? (
                             <StoryEvidenceRow
+                              readOnly={readOnly}
                               evidence={primaryEvidence}
                               currentSeason={currentSeason}
                               currentEpisode={currentEpisode}

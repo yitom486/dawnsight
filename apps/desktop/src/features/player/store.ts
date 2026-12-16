@@ -39,6 +39,7 @@ type PlayerStore = PlayerSnapshot & {
   busy: boolean;
   statusMessage: string;
   isSeeking: boolean;
+  seekOriginMs: number | null;
   /** Non-blocking MX-style chip; auto-resume already applied. */
   resumeToast: ResumeToast | null;
   /** Skip auto-resume once after handled for this open. */
@@ -173,6 +174,7 @@ function maybeResume(
 
 /** Keep the pre-open position while mpv is loading, including on window close. */
 export function persistedPosition(state: PlayerStore) {
+  if (state.isSeeking && state.seekOriginMs != null) return state.seekOriginMs;
   if (state.coldRestore?.path === state.currentFile) return state.coldRestore.positionMs;
   return state.replay?.returnMs ?? state.currentTimeMs;
 }
@@ -226,6 +228,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   busy: false,
   statusMessage: "打开本地视频开始观看",
   isSeeking: false,
+  seekOriginMs: null,
   resumeToast: null,
   resumeHandledForPath: null,
   pendingResumePath: null,
@@ -260,7 +263,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         durationHintMs: snapshot.durationHintMs ?? null,
         error: snapshot.error,
         ...(fileChanged
-          ? { pendingResumePath: null, resumeHandledForPath: null }
+          ? { pendingResumePath: null, resumeHandledForPath: null, isSeeking: false, seekOriginMs: null }
           : {}),
       };
     });
@@ -339,13 +342,22 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   setRuntimeSynced: (runtimeSynced) => set({ runtimeSynced }),
 
   setSeeking: (seeking) => {
-    const { isSeeking, replay } = get();
-    if (seeking && !isSeeking && replay) {
-      void api.controlReplay(replay.id, "takeOver").catch((error) => {
-        if (get().replay?.id === replay.id) set({ statusMessage: errorMessage(error) });
-      });
+    const { isSeeking, replay, revision } = get();
+    if (seeking === isSeeking) return;
+    const notify = seeking && replay
+      ? api.controlReplay(replay.id, "takeOver")
+      : api.setSeekPreview(revision, seeking);
+    void notify.catch((error) => {
+      if (get().revision === revision) set({ statusMessage: errorMessage(error) });
+    });
+    if (seeking) {
+      set({ isSeeking: true, seekOriginMs: persistedPosition(get()), coldRestore: null });
+    } else {
+      set({ isSeeking: false, currentTimeMs: get().seekOriginMs ?? get().currentTimeMs, seekOriginMs: null });
+      void api.getPlayerState().then((snapshot) => {
+        if (!get().isSeeking) get().applySnapshot(snapshot);
+      }).catch((error) => set({ statusMessage: errorMessage(error) }));
     }
-    set({ isSeeking: seeking, ...(seeking ? { coldRestore: null } : {}) });
   },
   setPreviewTime: (currentTimeMs) => set({ currentTimeMs }),
   setStatusMessage: (statusMessage) => set({ statusMessage }),
@@ -439,6 +451,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     } : null;
     set({
       coldRestore: restore,
+      isSeeking: false,
+      seekOriginMs: null,
       resumeHandledForPath: null,
       pendingResumePath: null,
       resumeToast: null,
@@ -591,9 +605,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     try {
       get().applySnapshot(await api.seekPlayer(positionMs));
     } catch (error) {
+      if (get().isSeeking) get().setSeeking(false);
       set({ statusMessage: errorMessage(error) });
     } finally {
-      set({ isSeeking: false });
+      set({ isSeeking: false, seekOriginMs: null });
     }
   },
 

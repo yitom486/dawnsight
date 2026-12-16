@@ -14,10 +14,9 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
 };
 
-use dawnsight_core::{tool_contract::*, MediaSource};
+use dawnsight_core::{media_source::FileRevision, tool_contract::*, MediaSource};
 use dawnsight_subtitle::model::Cue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,23 +109,8 @@ pub struct Answer {
     pub omitted: Vec<Omission>,
 }
 
-#[derive(PartialEq, Eq)]
-struct FileRevision {
-    len: u64,
-    modified: SystemTime,
-    canonical: std::path::PathBuf,
-}
-
 fn revision(path: &Path) -> Result<FileRevision, Reason> {
-    let meta = path.metadata().map_err(|_| Reason::MediaChanged)?;
-    if !meta.is_file() || meta.len() == 0 {
-        return Err(Reason::MediaChanged);
-    }
-    Ok(FileRevision {
-        len: meta.len(),
-        modified: meta.modified().map_err(|_| Reason::MediaChanged)?,
-        canonical: path.canonicalize().map_err(|_| Reason::MediaChanged)?,
-    })
+    FileRevision::read(path).map_err(|_| Reason::MediaChanged)
 }
 
 enum Proof {

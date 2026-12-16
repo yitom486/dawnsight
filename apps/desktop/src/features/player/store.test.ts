@@ -7,6 +7,8 @@ const playerApi = vi.hoisted(() => ({
   openPlayer: vi.fn(),
   pausePlayer: vi.fn(),
   seekPlayer: vi.fn(),
+  setSeekPreview: vi.fn().mockResolvedValue(undefined),
+  getPlayerState: vi.fn(),
   listSiblingVideos: vi.fn(),
 }));
 
@@ -85,11 +87,27 @@ describe("paused cold restore", () => {
     expect(persistedPosition(store())).toBe(22_000);
   });
 
+  it("discards a cancelled preview before persistence can see it", async () => {
+    await store().seek(18_000);
+    playerApi.getPlayerState.mockResolvedValue({ ...paused, currentTimeMs: 18_000 });
+    store().setSeeking(true);
+    store().setPreviewTime(31_000);
+    store().setSeeking(false);
+    expect(persistedPosition(store())).toBe(18_000);
+    expect(playerApi.setSeekPreview).toHaveBeenLastCalledWith(store().revision, false);
+    await Promise.resolve();
+    expect(store().currentTimeMs).toBe(18_000);
+  });
+
   it("does not overwrite a drag with an in-flight restore response", async () => {
     store().applyEvent(duration);
     store().setSeeking(true);
     store().setPreviewTime(30_000);
     await Promise.resolve();
+    expect(store().currentTimeMs).toBe(30_000);
+    expect(persistedPosition(store())).toBe(16_000);
+    expect(playerApi.setSeekPreview).toHaveBeenCalledWith(store().revision, true);
+    await store().seek(30_000);
     expect(persistedPosition(store())).toBe(30_000);
   });
 });

@@ -54,6 +54,8 @@ const SCOPE_OPTIONS: readonly {
   shortLabel: string;
 }[] = [
   { value: "up_to_anchor", label: "按当前进度防剧透", shortLabel: "防剧透" },
+  { value: "strict", label: "严格 · 只看进度内已看证据", shortLabel: "严格" },
+  { value: "rewatch", label: "二刷 · 查看全部已看证据", shortLabel: "二刷" },
   { value: "current_episode", label: "看到本集完整内容", shortLabel: "本集" },
   { value: "full_series", label: "查看全剧档案（含剧透）", shortLabel: "全剧" },
 ];
@@ -94,10 +96,12 @@ function entityRichnessScore(
 
 export function StoryArchivePanel() {
   const mediaPath = usePlayerStore((s) => s.currentFile);
-  const currentTimeMs = usePlayerStore((s) => s.currentTimeMs);
+  const currentTimeMs = usePlayerStore((s) => s.seekOriginMs ?? s.replay?.returnMs ?? s.currentTimeMs);
+  const revision = usePlayerStore((s) => s.revision);
   const queryClient = useQueryClient();
 
   const [scopeMode, setScopeMode] = useState<StoryScopeMode>("up_to_anchor");
+  const watchedOnly = scopeMode === "strict" || scopeMode === "rewatch";
   const [activeTab, setActiveTab] = useState<ArchiveTab>("entities");
   const [searchText, setSearchText] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -107,25 +111,27 @@ export function StoryArchivePanel() {
   // Coarse 15s bucket avoids re-querying SQLite on every playback progress tick
   // while unlocking newly revealed moments naturally as the user watches.
   const anchorBucketMs =
-    scopeMode === "up_to_anchor"
+    scopeMode === "up_to_anchor" || watchedOnly
       ? Math.floor(currentTimeMs / ANCHOR_BUCKET_MS) * ANCHOR_BUCKET_MS
       : 0;
 
   const archiveQuery = useQuery({
-    queryKey: [...storyArchiveKey(mediaPath, scopeMode), anchorBucketMs] as const,
+    queryKey: [...storyArchiveKey(mediaPath, scopeMode), anchorBucketMs, watchedOnly ? revision : 0] as const,
     queryFn: () =>
       getStoryArchive({
         mediaPath: mediaPath!,
-        positionMs: usePlayerStore.getState().currentTimeMs,
+        positionMs: currentTimeMs,
         scopeMode,
       }),
     enabled: Boolean(mediaPath),
     retry: false,
-    staleTime: 3_000,
+    staleTime: watchedOnly ? 0 : 3_000,
+    gcTime: watchedOnly ? 0 : undefined,
     refetchOnMount: "always",
     refetchOnWindowFocus: true,
     placeholderData: (previousData, previousQuery) =>
-      previousData && mediaPath && previousQuery?.queryKey[1] === mediaPath
+      !watchedOnly && previousData?.scopeMode === scopeMode && mediaPath &&
+      previousQuery?.queryKey[1] === mediaPath && previousData.positionMs <= currentTimeMs
         ? previousData
         : undefined,
   });
@@ -246,13 +252,19 @@ export function StoryArchivePanel() {
   });
 
   const busy =
+    watchedOnly ||
     claimUpdateMutation.isPending ||
     claimDeleteMutation.isPending ||
     entityUpdateMutation.isPending ||
     entityDeleteMutation.isPending ||
     clearMutation.isPending;
 
-  const archive = archiveQuery.data ?? null;
+  // Never paint a broader result during a scope change or backward seek.
+  const data = archiveQuery.data;
+  const archive = watchedOnly && (
+    archiveQuery.isError || data?.scopeMode !== scopeMode ||
+    (scopeMode === "strict" && data.positionMs > currentTimeMs)
+  ) ? null : data ?? null;
   const needle = searchText.trim().toLowerCase();
 
   const filteredEntities = useMemo(() => {
@@ -366,6 +378,7 @@ export function StoryArchivePanel() {
             currentSeason={currentSeason}
             currentEpisode={currentEpisode}
             busy={busy}
+            readOnly={watchedOnly}
             onUpdate={async (input) => {
               await claimUpdateMutation.mutateAsync(input);
             }}
@@ -389,7 +402,7 @@ export function StoryArchivePanel() {
             </p>
             <p className="text-[11px] text-muted-foreground">
               {archive?.isSeries
-                ? `已观看至 ${formatEpisodeMoment(currentSeason, currentEpisode, currentTimeMs)}`
+                ? `当前位置 ${formatEpisodeMoment(currentSeason, currentEpisode, currentTimeMs)}`
                 : `当前位置 ${formatTime(currentTimeMs)}`}
             </p>
           </div>
@@ -429,7 +442,13 @@ export function StoryArchivePanel() {
         <div className="flex items-center gap-1.5">
           <select
             value={scopeMode}
-            onChange={(e) => setScopeMode(e.target.value as StoryScopeMode)}
+            onChange={(e) => {
+              setScopeMode(e.target.value as StoryScopeMode);
+              setPendingClear(null);
+              setActionError(null);
+              setActionNotice(null);
+              setSearchText("");
+            }}
             aria-label="防剧透范围"
             className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-[11px] text-foreground"
           >
@@ -444,6 +463,20 @@ export function StoryArchivePanel() {
             ))}
           </select>
         </div>
+
+        {watchedOnly ? (
+          <p className="text-[11px] leading-relaxed text-muted-foreground" role="status">
+            {archive && (archive.coverage.watchedMs == null
+              ? "暂时无法核验当前剧集，已隐藏档案。"
+              : archive.coverage.watchedMs === 0
+                ? "本集尚无可确认的正片观看记录。"
+                : `本集已确认观看 ${formatTime(archive.coverage.watchedMs)}。`)}
+            {scopeMode === "strict"
+              ? "仅显示当前进度内有完整观看记录的证据。"
+              : "可查看以前看过的后续剧情，仍排除跳过的片段。"}
+            此范围仅用于档案只读查看，不改变聊天设置。
+          </p>
+        ) : null}
 
         {archive ? (
           <div className="grid grid-cols-4 gap-1 rounded-md bg-muted/40 p-1 text-center">
@@ -559,7 +592,7 @@ export function StoryArchivePanel() {
       ) : null}
 
       {/* Main scrollable body */}
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea key={scopeMode} className="min-h-0 flex-1">
         <div className="space-y-2.5 p-3">
           {archiveQuery.isLoading && !archive ? (
             <p className="py-8 text-center text-xs text-muted-foreground">
@@ -585,6 +618,7 @@ export function StoryArchivePanel() {
                     currentSeason={currentSeason}
                     currentEpisode={currentEpisode}
                     busy={busy}
+                    readOnly={watchedOnly}
                     onUpdate={async (input) => {
                       await entityUpdateMutation.mutateAsync(input);
                     }}
@@ -641,21 +675,30 @@ export function StoryArchivePanel() {
               <section className="space-y-2 rounded-lg border border-border bg-card/70 p-3">
                 <p className="font-medium text-foreground">知识覆盖度</p>
                 <dl className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="text-muted-foreground">字幕全文索引</dt>
-                    <dd className="font-medium text-foreground">
-                      {archive.coverage.indexedSubtitleEpisodes} /{" "}
-                      {archive.coverage.episodesInScope} 集（共{" "}
-                      {archive.coverage.totalEpisodes} 集）
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="text-muted-foreground">章节分析完成</dt>
-                    <dd className="font-medium text-foreground">
-                      {archive.coverage.analyzedChapterEpisodes} /{" "}
-                      {archive.coverage.episodesInScope} 集
-                    </dd>
-                  </div>
+                  {watchedOnly ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">有正片观看记录的集数</dt>
+                      <dd>{archive.coverage.episodesInScope} 集</dd>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <dt className="text-muted-foreground">字幕全文索引</dt>
+                        <dd className="font-medium text-foreground">
+                          {archive.coverage.indexedSubtitleEpisodes} /{" "}
+                          {archive.coverage.episodesInScope} 集（共{" "}
+                          {archive.coverage.totalEpisodes} 集）
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <dt className="text-muted-foreground">章节分析完成</dt>
+                        <dd className="font-medium text-foreground">
+                          {archive.coverage.analyzedChapterEpisodes} /{" "}
+                          {archive.coverage.episodesInScope} 集
+                        </dd>
+                      </div>
+                    </>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-muted-foreground">待核实的 AI 推断</dt>
                     <dd className="font-medium text-foreground">

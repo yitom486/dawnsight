@@ -25,6 +25,7 @@ type StoryEvidenceRowProps = {
   currentSeason: number;
   currentEpisode: number;
   compact?: boolean;
+  readOnly?: boolean;
 };
 
 /**
@@ -39,6 +40,7 @@ export function StoryEvidenceRow({
   currentSeason,
   currentEpisode,
   compact = false,
+  readOnly = false,
 }: StoryEvidenceRowProps) {
   const currentFile = usePlayerStore((s) => s.currentFile);
   const [confirmPath, setConfirmPath] = useState<string | null>(null);
@@ -52,6 +54,14 @@ export function StoryEvidenceRow({
     evidence.episode,
     evidence.startMs,
   );
+
+  if (readOnly) {
+    return (
+      <p className="text-[11px] text-muted-foreground">
+        {label}{!compact && evidence.quote ? ` “${evidence.quote}”` : ""}
+      </p>
+    );
+  }
 
   const handleClick = () => {
     setJumpError(null);

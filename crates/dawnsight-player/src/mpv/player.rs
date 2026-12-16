@@ -382,16 +382,29 @@ impl LibMpvPlayer {
         self.mpv.get_property("avsync").ok()
     }
 
-    /// Drain libmpv's asynchronous event queue and forward diagnostics to tracing.
+    /// Drain diagnostics. Return true when playback continuity is uncertain.
     /// `loadfile` only confirms that the command was accepted; remote extractor and
     /// network failures arrive later through this queue.
-    pub fn drain_diagnostic_events(&self) {
+    pub fn drain_diagnostic_events(&self) -> bool {
+        let mut interrupted = false;
         const MAX_EVENTS_PER_TICK: usize = 256;
 
         for _ in 0..MAX_EVENTS_PER_TICK {
             let Some(event) = self.mpv.wait_event(0.0) else {
-                return;
+                return interrupted;
             };
+            if matches!(
+                event,
+                Ok(Event::StartFile
+                    | Event::FileLoaded
+                    | Event::Seek
+                    | Event::PlaybackRestart
+                    | Event::EndFile(_)
+                    | Event::QueueOverflow)
+                    | Err(_)
+            ) {
+                interrupted = true;
+            }
             match event {
                 Ok(Event::StartFile) => tracing::info!("libmpv start-file"),
                 Ok(Event::FileLoaded) => tracing::info!("libmpv file-loaded"),
@@ -430,6 +443,7 @@ impl LibMpvPlayer {
             limit = MAX_EVENTS_PER_TICK,
             "libmpv event drain limit reached"
         );
+        true
     }
 
     /// Select embedded subtitle by FFmpeg/ffprobe stream index.

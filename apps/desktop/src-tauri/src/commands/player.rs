@@ -269,6 +269,21 @@ pub async fn player_stop(app: AppHandle) -> Result<PlayerSnapshot, PlayerError> 
 }
 
 #[tauri::command]
+pub async fn player_set_seek_preview(
+    app: AppHandle,
+    revision: u64,
+    active: bool,
+) -> Result<(), PlayerError> {
+    on_worker(app, move |state| {
+        state.with_player(|player| {
+            player.set_seek_preview(revision, active);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn player_seek(app: AppHandle, position_ms: u64) -> Result<PlayerSnapshot, PlayerError> {
     on_worker(app, move |state| {
         state.with_player(|player| {
@@ -429,7 +444,14 @@ pub async fn player_control_replay(
 ) -> Result<(), PlayerError> {
     on_worker(app, move |state| {
         state.with_player(|player| {
-            state.emit(player.control_replay(id, action)?);
+            // The WebView hands off on pointer-down. Until release mpv
+            // still plays the old segment. Keep this transition atomic.
+            let dragging = matches!(action, ReplayAction::TakeOver);
+            let event = player.control_replay(id, action)?;
+            if dragging {
+                player.set_seek_preview(player.snapshot().revision, true);
+            }
+            state.emit(event);
             Ok(())
         })
     })
