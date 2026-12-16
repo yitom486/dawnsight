@@ -14,10 +14,12 @@ export function formatEpisodeMoment(
   season: number,
   episode: number,
   ms: number,
+  precise = false,
 ): string {
   const ep = String(episode).padStart(2, "0");
   const prefix = season > 1 ? `第${season}季 第${ep}集` : `第 ${ep} 集`;
-  return `${prefix} · ${formatTime(ms)}`;
+  const fraction = precise && ms % 1000 ? "." + String(ms % 1000).padStart(3, "0") : "";
+  return `${prefix} · ${formatTime(ms)}${fraction}`;
 }
 
 type StoryEvidenceRowProps = {

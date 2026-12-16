@@ -160,7 +160,45 @@
       await report("check strict and rewatch evidence");
       key("Space");
       await wait("pause after drag", async () => (await state()).status === "Paused");
-      const beforeSeek = (await state()).currentTimeMs;
+      const paused = await state();
+      const beforeSeek = paused.currentTimeMs;
+      const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
+      const source = {
+        mediaPath: path, seriesStableId: initial.seriesStableId,
+        choiceId: "sidecar:" + path.replace(/\.mp4$/, ".srt"),
+        revision: paused.revision, positionMs: beforeSeek,
+      };
+      const lines = await invoke("story_knowledge_cues", { source });
+      check(lines.map(c => c.startMs).join() === "31000,14000", "candidate scope");
+      const seeded = await archive("strict");
+      const fact = seeded.claims.find(c => c.title === "early");
+      const mark = (name, line) => invoke("story_knowledge_record", {
+        input: {
+          source, claimId: fact.id, title: fact.title, summary: fact.summary,
+          predicate: fact.predicate, entityId: seeded.entities.find(e => e.displayName === name).id,
+          name, line,
+        },
+      });
+      const witnesses = async scope => (await archive(scope)).claims.find(c => c.id === fact.id).knownBy;
+      await mark("小何", lines[0]);
+      await mark("小林", lines[1]);
+      let rejected = false;
+      try {
+        await mark("小林", { startMs: 20000, endMs: 20500, quote: "跳过的秘密。" });
+      } catch (e) { rejected = e.code === "InvalidInput"; }
+      check(rejected, "unwatched knowledge accepted");
+      const knownAt = async scope => (await witnesses(scope)).map(m => m.name + m.knownByMs).join();
+      check(await knownAt("strict") === "小林14650", "later knowledge leaked");
+      check(await knownAt("up_to_anchor") === "小林14650", "knowledge used lookahead");
+      check(await knownAt("rewatch") === "小林14650,小何31650", "wrong rewatch knowledge");
+      await report("change witness");
+      check(await knownAt("full_series") === "小林14650", "changed subtitle survived");
+      await report("restore");
+      const restored = await witnesses("rewatch");
+      check(restored.length === 2 && restored[1].quote === "有人开门。", "lost annotation after restoring source");
+      await invoke("story_knowledge_remove", { mediaPath: path, seriesStableId: source.seriesStableId, id: restored[1].id });
+      check(await knownAt("rewatch") === "小林14650", "removal affected another character");
+      await report("check character knowledge, skipped scene, source edits and removal");
       key("ArrowLeft");
       await atRest(beforeSeek - 5000);
       const questionAt = (await state()).currentTimeMs;

@@ -65,6 +65,12 @@ def seed_story(home, series):
     connection = sqlite3.connect((home / "data/dawnsight/dawnsight.sqlite3").as_uri() + "?mode=rw", uri=True)
     try:
         with connection:
+            for name in ["小林", "小何"]:
+                connection.execute(
+                    """INSERT INTO story_entities(series_stable_id,kind,canonical_key,display_name,
+                       first_seen_season,first_seen_episode,first_seen_ms,source,created_at_ms,updated_at_ms)
+                       VALUES (?,'character',?,?,1,1,14000,'user',1,1)""",
+                    (series, name, name))
             for title, at in [("early", 14000), ("later", 31000), ("skipped", 20000), ("replay", 8200)]:
                 claim = connection.execute(
                     """INSERT INTO story_claims(series_stable_id,kind,epistemic,status,title,summary,
@@ -124,6 +130,8 @@ class Handler(SimpleHTTPRequestHandler):
             seed_story(self.server.video.parent, message.removeprefix("seed "))
         if message == "expire":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
+        if message == "change witness":
+            self.server.video.with_suffix(".srt").write_text(TRACK.replace("有人开门", "字幕被更改"))
         if message == "restore":
             self.server.video.with_suffix(".srt").write_text(TRACK)
         if message == "pass":
@@ -139,6 +147,12 @@ def verify_history(home, phase):
         rows = connection.execute(
             "SELECT media_key, replay, start_ms, end_ms FROM watched_ranges"
         ).fetchall()
+        if phase == "reopen":
+            marks = connection.execute(
+                """SELECT e.display_name,k.end_ms FROM story_character_knowledge k
+                   JOIN story_entities e ON e.id=k.entity_id""").fetchall()
+            if marks != [("小林", 14650)]:
+                raise RuntimeError(f"Incorrect persisted knowledge after removal: {marks}")
     finally:
         connection.close()
     # Only the first file has played any replay segments. Do not conflate

@@ -62,7 +62,29 @@ export type StoryEvidence = {
   mediaType: string;
 };
 
+export type KnowledgeLine = { startMs: number; endMs: number; quote: string };
+
+export type KnowledgeSource = {
+  mediaPath: string;
+  seriesStableId: string;
+  choiceId: string;
+  revision: number;
+  positionMs: number;
+};
+
+export type KnownBy = {
+  id: number;
+  entityId: number;
+  name: string;
+  season: number;
+  episode: number;
+  startMs: number;
+  knownByMs: number;
+  quote: string;
+};
+
 export type StoryClaim = {
+  knownBy?: KnownBy[];
   id: number;
   kind: StoryClaimKind | (string & {});
   epistemic: StoryEpistemic | (string & {});

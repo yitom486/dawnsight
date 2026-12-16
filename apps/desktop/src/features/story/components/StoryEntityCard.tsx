@@ -76,6 +76,10 @@ export function StoryEntityCard({
       .map((value) => value.trim().toLowerCase())
       .filter((value) => value.length > 0),
   );
+  const knowledge = expanded ? claims.flatMap((claim) =>
+    (claim.knownBy ?? []).filter((item) => item.entityId === entity.id)
+      .map((item) => ({ ...item, title: claim.title })),
+  ).sort((a, b) => a.season - b.season || a.episode - b.episode || a.knownByMs - b.knownByMs) : [];
   const relatedClaims = claims.filter((claim) => {
     const subject = claim.subjectName?.trim().toLowerCase() ?? "";
     const object = claim.objectName?.trim().toLowerCase() ?? "";
@@ -260,6 +264,21 @@ export function StoryEntityCard({
                 </p>
               </div>
 
+              {knowledge.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-medium">已知事实 · 手动标记</p>
+                  {knowledge.map((item) => (
+                    <div key={item.id} className="rounded bg-muted/40 px-2 py-1 text-[11px]">
+                      <p>{item.title}</p>
+                      <p className="text-muted-foreground">
+                        至 {formatEpisodeMoment(item.season, item.episode, item.knownByMs, true)} 已知
+                      </p>
+                      <p className="break-words">“{item.quote}”</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {relationClaims.length > 0 ? (
                 <div className="space-y-1">
                   <p className="text-[11px] font-medium text-foreground">
@@ -349,7 +368,7 @@ export function StoryEntityCard({
                 </Button>
                 {confirmingDelete ? (
                   <span className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/5 px-1.5 py-0.5 text-[11px]">
-                    <span className="text-destructive">确认删除档案？</span>
+                    <span className="text-destructive">确认删除档案及关联的获知标记？</span>
                     <Button
                       type="button"
                       size="sm"

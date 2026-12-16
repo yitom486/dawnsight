@@ -13,7 +13,8 @@ import { Input } from "@dawnsight/ui/input";
 import { Textarea } from "@dawnsight/ui/textarea";
 import { cn } from "@dawnsight/ui/utils";
 
-import type { StoryClaim, StoryClaimStatus } from "../types";
+import { CharacterKnowledge } from "./CharacterKnowledge";
+import type { StoryClaim, StoryClaimStatus, StoryEntity } from "../types";
 import { formatEpisodeMoment, StoryEvidenceRow } from "./StoryEvidenceRow";
 
 const CLAIM_KIND_LABEL: Record<string, string> = {
@@ -45,6 +46,8 @@ const CLAIM_STATUS_OPTIONS: readonly {
 
 type StoryClaimCardProps = {
   claim: StoryClaim;
+  actors: StoryEntity[];
+  seriesStableId: string;
   currentSeason: number;
   currentEpisode: number;
   busy: boolean;
@@ -61,6 +64,8 @@ type StoryClaimCardProps = {
 
 export function StoryClaimCard({
   claim,
+  actors,
+  seriesStableId,
   currentSeason,
   currentEpisode,
   busy,
@@ -298,6 +303,12 @@ export function StoryClaimCard({
         </div>
       ) : null}
 
+      <CharacterKnowledge
+        key={JSON.stringify([claim.id, claim.title, claim.summary, claim.predicate])}
+        claim={claim} actors={actors} seriesStableId={seriesStableId}
+        readOnly={readOnly} busy={busy}
+      />
+
       <div className="flex flex-wrap items-center justify-end gap-1 pt-0.5">
         {isForeshadowOpen ? (
           <Button
@@ -337,7 +348,7 @@ export function StoryClaimCard({
         </Button>
         {confirmingDelete ? (
           <span className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/5 px-1.5 py-0.5 text-[11px]">
-            <span className="text-destructive">确认删除？</span>
+            <span className="text-destructive">{claim.knownBy?.length ? "同时删除角色获知标记？" : "确认删除？"}</span>
             <Button
               type="button"
               size="sm"

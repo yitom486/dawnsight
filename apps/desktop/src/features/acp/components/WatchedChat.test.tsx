@@ -22,7 +22,7 @@ function submit() {
 }
 
 beforeEach(() => {
-  usePlayerStore.setState({ currentFile: "/clip.mp4", currentTimeMs: 9000, status: "Paused", revision: 3, isSeeking: false, replay: null });
+  usePlayerStore.setState({ currentFile: "/clip.mp4", currentTimeMs: 9000, status: "Paused", revision: 3, isSeeking: false, seekOriginMs: null, replay: null });
   cancel.mockResolvedValue(undefined);
 });
 
@@ -49,6 +49,21 @@ it("sends only a local question, hides quotes on rewind and clears them on mode 
   expect(ask.mock.calls[1][0].mode).toEqual("rewatch");
   fireEvent.click(screen.getByText("严格"));
   expect(screen.queryByText("门铃响了。")).toBeNull();
+});
+
+it("keeps a late strict answer hidden through a forward seek preview until the anchor is reached", async () => {
+  let finish!: (preview: typeof replay) => void;
+  ask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  submit();
+  await waitFor(() => expect(ask).toHaveBeenCalledOnce());
+  act(() => usePlayerStore.setState({ currentTimeMs: 4000 }));
+  await act(async () => finish(replay));
+  expect(screen.getByText(/已隐藏上次回答/)).toBeTruthy();
+  act(() => usePlayerStore.setState({ currentTimeMs: 10000, isSeeking: true, seekOriginMs: 4000 }));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+  act(() => usePlayerStore.setState({ currentTimeMs: 9000, isSeeking: false, seekOriginMs: null }));
+  expect(screen.getByText("门铃响了。")).toBeTruthy();
 });
 
 it("cancels the original request on mode change and drops a late completion", async () => {

@@ -53,9 +53,12 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
   const request = useRef<{ id: string; cancelled: boolean } | null>(null);
   const { handleDraftChange, consumeAnchorPositionMs } = useTypingPlaybackAnchor();
   const blocked = usePlayerStore((s) => s.isSeeking || !!s.replay || !["Playing", "Paused"].includes(s.status));
-  const hidden = usePlayerStore((s) =>
-    mode === "strict" && !!answer && (s.seekOriginMs ?? s.replay?.returnMs ?? s.currentTimeMs) < answer.anchor,
+  // Subscribe before the answer arrives so an immediate rewind cannot be
+  // missed by a selector still closing over the previous (empty) answer.
+  const position = usePlayerStore((s) =>
+    mode === "strict" ? (s.seekOriginMs ?? s.replay?.returnMs ?? s.currentTimeMs) : null,
   );
+  const hidden = position !== null && !!answer && position < answer.anchor;
   const missing = !mediaPath || !subtitleChoiceId || !/^(sidecar|embedded):/.test(subtitleChoiceId);
 
   useEffect(() => () => {

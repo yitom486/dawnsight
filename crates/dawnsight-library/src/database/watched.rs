@@ -103,15 +103,18 @@ mod tests {
     #[test]
     fn migrate_v8_preserves_episode_resume_and_creates_no_watch_credit() {
         let mut db = Database::open_in_memory().unwrap();
-        db.connection.execute_batch("DROP TABLE watched_ranges;
-            DELETE FROM schema_migrations WHERE version=9;
+        db.connection.execute_batch("DROP TABLE story_character_knowledge; DROP TABLE watched_ranges;
+            DELETE FROM schema_migrations WHERE version>=9;
             INSERT INTO series(id,stable_id,title,source,created_at_ms,updated_at_ms)
             VALUES (1,'series','title','local',1,1);
             INSERT INTO episodes(series_id,stable_id,title,source,watch_position_ms,created_at_ms,updated_at_ms)
             VALUES (1,'episode','ep','local',9000,1,1);").unwrap();
         db.migrate().unwrap();
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 9);
+        assert_eq!(
+            db.schema_version().unwrap(),
+            super::super::CURRENT_SCHEMA_VERSION
+        );
         assert!(db.watched("episode").unwrap().intervals().is_empty());
         assert_eq!(
             db.repository()

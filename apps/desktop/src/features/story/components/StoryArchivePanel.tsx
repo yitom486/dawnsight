@@ -116,7 +116,7 @@ export function StoryArchivePanel() {
       : 0;
 
   const archiveQuery = useQuery({
-    queryKey: [...storyArchiveKey(mediaPath, scopeMode), anchorBucketMs, watchedOnly ? revision : 0] as const,
+    queryKey: [...storyArchiveKey(mediaPath, scopeMode), anchorBucketMs, revision] as const,
     queryFn: () =>
       getStoryArchive({
         mediaPath: mediaPath!,
@@ -126,7 +126,7 @@ export function StoryArchivePanel() {
     enabled: Boolean(mediaPath),
     retry: false,
     staleTime: watchedOnly ? 0 : 3_000,
-    gcTime: watchedOnly ? 0 : undefined,
+    gcTime: 0,
     refetchOnMount: "always",
     refetchOnWindowFocus: true,
     placeholderData: (previousData, previousQuery) =>
@@ -261,16 +261,20 @@ export function StoryArchivePanel() {
 
   // Never paint a broader result during a scope change or backward seek.
   const data = archiveQuery.data;
-  const archive = watchedOnly && (
+  const archive = (
     archiveQuery.isError || data?.scopeMode !== scopeMode ||
-    (scopeMode === "strict" && data.positionMs > currentTimeMs)
+    ((scopeMode === "strict" || scopeMode === "up_to_anchor") && data.positionMs > currentTimeMs)
   ) ? null : data ?? null;
   const needle = searchText.trim().toLowerCase();
 
   const filteredEntities = useMemo(() => {
     if (!archive) return [];
     const claimCountByName = new Map<string, number>();
+    const knownMatches = new Set<number>();
     for (const claim of archive.claims) {
+      for (const mark of claim.knownBy ?? []) {
+        if (matchesSearch(needle, [claim.title, claim.summary, mark.quote])) knownMatches.add(mark.entityId);
+      }
       for (const raw of [claim.subjectName, claim.objectName]) {
         const key = raw?.trim().toLowerCase() ?? "";
         if (key) {
@@ -280,7 +284,7 @@ export function StoryArchivePanel() {
     }
     return archive.entities
       .filter((entity) =>
-        matchesSearch(needle, [
+        knownMatches.has(entity.id) || matchesSearch(needle, [
           entity.displayName,
           entity.summary,
           ...entity.aliases,
@@ -304,6 +308,7 @@ export function StoryArchivePanel() {
         claim.subjectName,
         claim.objectName,
         claim.predicate,
+        ...(claim.knownBy ?? []).flatMap((item) => [item.name, item.quote]),
       ]),
     );
   }, [archive, needle]);
@@ -361,6 +366,7 @@ export function StoryArchivePanel() {
   const currentSeason = archive?.currentSeason ?? 1;
   const currentEpisode = archive?.currentEpisode ?? 1;
 
+  const actors = archive?.entities.filter((entity) => entity.kind === "character") ?? [];
   const renderClaimList = (items: StoryClaim[], emptyText: string) => {
     if (items.length === 0) {
       return (
@@ -373,8 +379,10 @@ export function StoryArchivePanel() {
       <div className="space-y-2">
         {items.map((claim) => (
           <StoryClaimCard
-            key={claim.id}
+            key={JSON.stringify([mediaPath, scopeMode, claim.id])}
             claim={claim}
+            actors={actors}
+            seriesStableId={archive?.seriesStableId ?? ""}
             currentSeason={currentSeason}
             currentEpisode={currentEpisode}
             busy={busy}
@@ -752,8 +760,8 @@ export function StoryArchivePanel() {
                   <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-[11px]">
                     <p className="font-medium text-destructive">
                       {pendingClear === "episode"
-                        ? `确认清理第 ${String(currentEpisode).padStart(2, "0")} 集的 AI 剧情记忆？`
-                        : `确认清空《${archive.seriesTitle}》的全部 AI 剧情记忆与人物档案？`}
+                        ? `确认清理第 ${String(currentEpisode).padStart(2, "0")} 集的剧情记忆及关联的角色获知标记？`
+                        : `确认清空《${archive.seriesTitle}》的全部剧情记忆、角色获知标记与人物档案？`}
                     </p>
                     <div className="flex items-center gap-1.5">
                       <Button

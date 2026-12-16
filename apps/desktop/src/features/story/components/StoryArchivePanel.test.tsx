@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invoke } from "@tauri-apps/api/core";
 
-import { usePlayerStore } from "@/features/player";
+import { usePlayerStore, useTrackStore } from "@/features/player";
 import { useProgressStore } from "@dawnsight/player-ui";
 
 import type { StoryArchive } from "../types";
@@ -156,6 +156,7 @@ function renderPanel() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useTrackStore.setState({ subtitleChoiceId: "embedded:1" });
   usePlayerStore.setState({
     currentFile: "/videos/show/S01E05.mkv",
     currentTimeMs: 320_000,
@@ -169,6 +170,8 @@ beforeEach(() => {
     switch (cmd) {
       case "story_archive_get":
         return makeArchive();
+      case "story_knowledge_cues":
+        return [{ startMs: 309000, endMs: 311000, quote: "我也收到信了。" }];
       case "story_claim_update":
         return {
           ...makeArchive().claims[0]!,
@@ -374,4 +377,67 @@ describe("StoryArchivePanel", () => {
       await screen.findByText("已从本地数据库同步最新剧情档案。"),
     ).toBeInTheDocument();
   });
+});
+
+it("requires an explicit actor and a complete line before marking knowledge", async () => {
+  const user = userEvent.setup();
+  renderPanel();
+  await user.click(await screen.findByRole("tab", { name: "时间线" }));
+  await user.click(screen.getByRole("button", { name: "标记角色获知" }));
+  const save = screen.getByRole("button", { name: "保存标记" });
+  expect(save).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "苏晴" }));
+  expect(save).toBeDisabled();
+  await user.click(await screen.findByText("我也收到信了。"));
+  expect(save).toBeEnabled();
+  await user.click(save);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("story_knowledge_record", {
+    input: {
+      claimId: 11, name: "苏晴", entityId: 2, title: "发现神秘信件",
+      summary: "林远在书房抽屉夹层找到匿名信。", predicate: null,
+      source: {
+        mediaPath: "/videos/show/S01E05.mkv", seriesStableId: "tmdb:tv:999",
+        choiceId: "embedded:1", revision: expect.any(Number), positionMs: 320000,
+      },
+      line: { startMs: 309000, endMs: 311000, quote: "我也收到信了。" },
+    },
+  }));
+  await waitFor(() => expect(screen.queryByText("保存标记")).toBeNull());
+});
+
+it("keeps the witness separate from the subject and hides it immediately in strict mode", async () => {
+  const user = userEvent.setup();
+  const archive = makeArchive();
+  archive.claims[1]!.knownBy = [{
+    id: 77, entityId: 2, name: "苏晴", season: 1, episode: 5, startMs: 309000, knownByMs: 311000,
+    quote: "我也收到信了。",
+  }];
+  vi.mocked(invoke).mockResolvedValueOnce(archive);
+  renderPanel();
+  await user.click(await screen.findByText("苏晴"));
+  expect(screen.getByText("已知事实 · 手动标记")).toBeInTheDocument();
+  expect(screen.getByText(/我也收到信了/)).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "时间线" }));
+  await user.click(screen.getByText("移除标记"));
+  expect(invoke).not.toHaveBeenCalledWith("story_knowledge_remove", expect.anything());
+  await user.click(screen.getByText("取消"));
+  vi.mocked(invoke).mockResolvedValueOnce(makeArchive({ scopeMode: "strict" }));
+  await user.selectOptions(screen.getByLabelText("防剧透范围"), "strict");
+  expect(screen.queryByText(/我也收到信了/)).toBeNull();
+  expect(await screen.findByText("发现神秘信件")).toBeInTheDocument();
+  expect(screen.queryByText("标记角色获知")).toBeNull();
+});
+
+it("refuses to render diagnostics or to accept a rejected mark as saved", async () => {
+  const user = userEvent.setup();
+  renderPanel();
+  await user.click(await screen.findByRole("tab", { name: "时间线" }));
+  await user.click(screen.getByText("标记角色获知"));
+  await user.click(screen.getByRole("button", { name: "林远" }));
+  await user.click(await screen.findByText("我也收到信了。"));
+  vi.mocked(invoke).mockRejectedValueOnce({ code: "InvalidInput", message: "台词已变化", details: "/private.srt" });
+  await user.click(screen.getByText("保存标记"));
+  expect((await screen.findByRole("alert")).textContent).toBe("台词已变化");
+  expect(screen.getByText("保存标记")).toBeInTheDocument();
+  expect(screen.queryByText("移除标记")).toBeNull();
 });

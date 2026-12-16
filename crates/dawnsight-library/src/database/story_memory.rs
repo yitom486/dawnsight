@@ -2269,6 +2269,13 @@ impl Repository<'_> {
         if let Some((season, ep)) = episode {
             self.connection
                 .execute(
+                    "DELETE FROM story_character_knowledge WHERE season=?2 AND episode=?3
+                 AND claim_id IN (SELECT id FROM story_claims WHERE series_stable_id=?1)",
+                    params![series_stable_id, season, ep],
+                )
+                .map_err(|e| map_write_error("clear episode knowledge", e))?;
+            self.connection
+                .execute(
                     "DELETE FROM story_evidence
                      WHERE claim_id IN (
                          SELECT id FROM story_claims
@@ -2758,7 +2765,10 @@ mod tests {
 
         let mut db = Database { connection: conn };
         db.migrate().expect("migrate v7");
-        assert_eq!(db.schema_version().expect("version"), 9);
+        assert_eq!(
+            db.schema_version().expect("version"),
+            super::super::CURRENT_SCHEMA_VERSION
+        );
         let fk_errors: i64 = db
             .connection
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {

@@ -5,6 +5,7 @@
 //! corrections (`source = "user"` / `source_agent = "user"`) against future
 //! automated agent overwrites.
 
+pub(crate) mod knowledge;
 mod watched;
 use std::collections::HashSet;
 use std::path::Path;
@@ -99,6 +100,7 @@ pub struct StoryClaimDto {
     pub source_agent: String,
     pub user_locked: bool,
     pub evidence: Vec<StoryEvidenceDto>,
+    pub known_by: Vec<knowledge::KnownBy>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -489,6 +491,7 @@ fn map_claim_dto(claim: StoryClaimRecord, scope: Option<StorySpoilerScope>) -> S
         confidence: claim.confidence,
         source_agent: claim.source_agent,
         user_locked,
+        known_by: Vec::new(),
         evidence: claim.evidence.into_iter().map(map_evidence_dto).collect(),
     }
 }
@@ -619,13 +622,26 @@ pub async fn story_archive_get(
             .repository()
             .load_story_archive(&resolved.series_stable_id, scope)
             .map_err(|error| map_db_error("story_archive_get", error))?;
-        Ok(build_archive_dto(
+        let mut dto = build_archive_dto(&resolved, position_ms, scope, normalized_mode, snapshot);
+        // No look-ahead grace for a character's knowledge.
+        let limit = match scope {
+            StorySpoilerScope::UpToAnchor {
+                season, episode, ..
+            } => StorySpoilerScope::UpToAnchor {
+                season,
+                episode,
+                position_ms,
+            },
+            other => other,
+        };
+        knowledge::attach(
+            &database,
             &resolved,
-            position_ms,
-            scope,
-            normalized_mode,
-            snapshot,
-        ))
+            &mut dto,
+            limit,
+            knowledge::Sources::Current(Path::new(&media_path)),
+        )?;
+        Ok(dto)
     })
     .await
     .map_err(|error| LibraryError::internal(Some(&format!("story archive get join: {error}"))))?
@@ -858,6 +874,78 @@ mod tests {
             (key(&file).as_str(), false, 700, 800),
         ])
         .unwrap();
+        // The fact and the person are visible in E06. Only the proof of
+        // what they knew belongs to E05 and must disappear on ambiguity.
+        let sub = ep5.with_extension("srt");
+        std::fs::write(&sub, "1\n00:00:00,300 --> 00:00:00,500\n原句\n").unwrap();
+        db.record_story_memory(
+            "tmdb:tv:777",
+            &[StoryEntityInput {
+                name: "林".into(),
+                kind: "character".into(),
+                summary: None,
+                aliases: vec![],
+                first_seen_season: Some(1),
+                first_seen_episode: Some(6),
+                first_seen_ms: Some(705),
+                source: "chat".into(),
+            }],
+            &[dawnsight_library::StoryClaimInput {
+                kind: "fact".into(),
+                epistemic: "observed".into(),
+                status: "active".into(),
+                subject_name: None,
+                object_name: None,
+                predicate: None,
+                title: "信件".into(),
+                summary: "信件被寄出".into(),
+                revealed_season: 1,
+                revealed_episode: 6,
+                revealed_ms: 770,
+                occurred_season: None,
+                occurred_episode: None,
+                occurred_ms: None,
+                confidence: 1.,
+                source_agent: "chat".into(),
+                evidence: vec![dawnsight_library::StoryEvidenceInput {
+                    season: 1,
+                    episode: 6,
+                    start_ms: 710,
+                    end_ms: Some(750),
+                    quote: None,
+                    media_type: "video".into(),
+                }],
+            }],
+        )
+        .unwrap();
+        let initial = watched::archive(&db, &resolved, &file, 780, "strict").unwrap();
+        db.add_character_knowledge(
+            "tmdb:tv:777",
+            dawnsight_library::NewCharacterKnowledge {
+                claim_id: initial.claims[0].id,
+                entity_id: initial.entities[0].id,
+                title: "信件",
+                summary: "信件被寄出",
+                predicate: None,
+                name: "林",
+                season: 1,
+                episode: 5,
+                start_ms: 300,
+                end_ms: 500,
+                media_key: &key(&rev(&ep5)),
+                choice_id: &format!("sidecar:{}", sub.display()),
+                quote: "原句",
+            },
+        )
+        .unwrap();
+        let witnesses = |series: &ResolvedMediaSeries| {
+            watched::archive(&db, series, &file, 780, "strict")
+                .unwrap()
+                .claims[0]
+                .known_by
+                .len()
+        };
+        assert_eq!(witnesses(&resolved), 1);
         let read = |series: &ResolvedMediaSeries| {
             watched::archive(&db, series, &file, 780, "strict")
                 .unwrap()
@@ -870,10 +958,12 @@ mod tests {
         let idx = &mut ambiguous.index.as_mut().unwrap().1;
         idx.files.push(idx.files[0].clone());
         assert_eq!(read(&ambiguous).episodes_in_scope, 1);
+        assert_eq!(witnesses(&ambiguous), 0);
         let idx = &mut ambiguous.index.as_mut().unwrap().1;
         idx.files.pop();
         std::fs::write(&ep5, b"replaced").unwrap();
         assert_eq!(read(&ambiguous).episodes_in_scope, 1);
+        assert_eq!(witnesses(&ambiguous), 0);
         ambiguous.series_stable_id = "tmdb:tv:999".into();
         assert_eq!(read(&ambiguous).watched_ms, None);
         let _ = std::fs::remove_dir_all(&dir);

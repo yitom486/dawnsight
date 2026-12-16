@@ -188,6 +188,26 @@ impl Visibility {
     }
 }
 
+pub(super) fn verified_files(
+    db: &Database,
+    resolved: &ResolvedMediaSeries,
+    file: &FileRevision,
+) -> Result<HashMap<Episode, FileRevision>, LibraryError> {
+    let current = (resolved.current_season, resolved.current_episode);
+    let result = match &resolved.index {
+        Some((root, index)) if resolved.is_series => {
+            bindings(db, root, index, &resolved.series_stable_id, current, file)?
+        }
+        _ if resolved.series_stable_id.starts_with("local:file:")
+            || resolved.series_stable_id.starts_with("tmdb:movie:") =>
+        {
+            HashMap::from([(current, file.clone())])
+        }
+        _ => HashMap::new(),
+    };
+    Ok(result)
+}
+
 pub(super) fn archive(
     db: &Database,
     resolved: &ResolvedMediaSeries,
@@ -206,24 +226,14 @@ pub(super) fn archive(
         }
     };
     let mut episodes = HashMap::new();
-    let revisions = match &resolved.index {
-        Some((root, index)) if resolved.is_series => {
-            bindings(db, root, index, &resolved.series_stable_id, current, file)?
-        }
-        _ if resolved.series_stable_id.starts_with("local:file:")
-            || resolved.series_stable_id.starts_with("tmdb:movie:") =>
-        {
-            HashMap::from([(current, file.clone())])
-        }
-        _ => HashMap::new(),
-    };
+    let revisions = verified_files(db, resolved, file)?;
     let identified = revisions.contains_key(&current);
-    for (ep, rev) in revisions {
+    for (&ep, rev) in &revisions {
         if !scope.includes_episode(ep.0, ep.1) {
             continue;
         }
         let coverage = db
-            .watched(&media_key(&rev))
+            .watched(&media_key(rev))
             .map_err(|e| map_db_error("watch coverage", e))?;
         if !coverage.intervals().is_empty() {
             episodes.insert(ep, coverage);
@@ -243,6 +253,13 @@ pub(super) fn archive(
     let count = episodes.len();
     Visibility { scope, episodes }.filter(&mut snapshot);
     let mut dto = super::build_archive_dto(resolved, anchor, scope, mode, snapshot);
+    super::knowledge::attach(
+        db,
+        resolved,
+        &mut dto,
+        scope,
+        super::knowledge::Sources::Verified(&revisions),
+    )?;
     dto.coverage.episodes_in_scope = count;
     dto.coverage.watched_ms = identified.then_some(watched_ms);
     Ok(dto)

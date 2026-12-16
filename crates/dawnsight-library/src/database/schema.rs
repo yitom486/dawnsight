@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -466,4 +466,26 @@ CREATE TABLE IF NOT EXISTS watched_ranges (
 ) WITHOUT ROWID;
 INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
 VALUES (9, CAST(strftime('%s','now') AS INTEGER) * 1000);
+"#;
+
+// No automatic attribution from reveal, first appearance or speaker metadata.
+// The cue end is an upper bound on when the character learned the fact.
+pub(super) const MIGRATION_10_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS story_character_knowledge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id INTEGER NOT NULL REFERENCES story_claims(id) ON DELETE CASCADE,
+    entity_id INTEGER NOT NULL REFERENCES story_entities(id) ON DELETE CASCADE,
+    fact TEXT NOT NULL,
+    season INTEGER NOT NULL CHECK(season >= 0),
+    episode INTEGER NOT NULL CHECK(episode >= 0),
+    start_ms INTEGER NOT NULL CHECK(start_ms >= 0),
+    end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
+    media_key TEXT NOT NULL,
+    choice_id TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    UNIQUE(claim_id, entity_id, fact, media_key, choice_id, start_ms, end_ms, quote)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_actor ON story_character_knowledge(entity_id);
+INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+VALUES (10, CAST(strftime('%s','now') AS INTEGER) * 1000);
 "#;

@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type {
+  KnowledgeLine,
+  KnowledgeSource,
   StoryArchive,
   StoryClaim,
   StoryClaimUpdateInput,
@@ -75,4 +77,23 @@ export function clearStoryMemory(input: {
     season: input.season ?? null,
     episode: input.episode ?? null,
   });
+}
+
+export function getKnowledgeLines(source: KnowledgeSource) {
+  return invoke<KnowledgeLine[]>("story_knowledge_cues", { source });
+}
+
+export function recordKnowledge(
+  source: KnowledgeSource, claim: StoryClaim, actor: StoryEntity, line: KnowledgeLine,
+) {
+  return invoke<void>("story_knowledge_record", {
+    input: {
+      source, claimId: claim.id, title: claim.title, summary: claim.summary,
+      predicate: claim.predicate, entityId: actor.id, name: actor.displayName, line,
+    },
+  });
+}
+
+export function removeKnowledge(mediaPath: string, seriesStableId: string, id: number) {
+  return invoke<void>("story_knowledge_remove", { mediaPath, seriesStableId, id });
 }
