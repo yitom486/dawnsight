@@ -53,3 +53,14 @@ it("renders interpretations as inert prose and binds each source to the host que
   await waitFor(() => expect(sources[0].hasAttribute("disabled")).toBe(false));
   expect(startReplay).toHaveBeenCalledExactlyOnceWith("plan", 1);
 });
+
+it("labels sampled frames independently of subtitles and waits for a click", async () => {
+  render(<ReplayAnswer replay={{ id: "visual", totalMs: 4000, omissions: [], segments: [
+    { startMs: 1000, endMs: 5000, visual: true, quote: "本次发送的 4 张画面" },
+  ] }} />);
+  expect(screen.queryByText(/本集字幕/)).toBeNull();
+  expect(startReplay).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(/本集画面/));
+  expect(startReplay).toHaveBeenCalledWith("visual", 0);
+  await waitFor(() => expect(screen.getByText(/本集画面/).closest("button")).toBeEnabled());
+});

@@ -109,6 +109,8 @@ pub struct AppState {
     pub asr: Arc<AsrService>,
     pub acp: Arc<AcpService>,
     pub(crate) watched_chat: Arc<crate::acp::watched::Turns>,
+    pub(crate) subtitle_search: crate::commands::story::backfill::shelf::Cache,
+    pub(crate) story_import: Arc<crate::acp::watched::Turns>,
     /// Warm chat-snapshot state (M5: owned by app; ACP transport removed, kept for MCP snapshot IO).
     #[allow(dead_code)]
     pub prompt_snapshots: Arc<Mutex<PromptSnapshotState>>,
@@ -146,6 +148,8 @@ impl AppState {
             asr: Arc::new(AsrService::new()),
             acp: Arc::new(AcpService::new()),
             watched_chat: Default::default(),
+            subtitle_search: Default::default(),
+            story_import: Default::default(),
             prompt_snapshots: Arc::new(Mutex::new(PromptSnapshotState::default())),
             library: Arc::new(MediaLibraryService::new()),
             notes: Arc::new(NoteService::new()),
@@ -363,6 +367,7 @@ impl AppState {
     pub fn mark_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.watched_chat.shutdown();
+        self.story_import.shutdown();
         if let Ok(mut slot) = self.events.lock() {
             *slot = None;
         }

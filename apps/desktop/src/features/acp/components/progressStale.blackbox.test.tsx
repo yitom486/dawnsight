@@ -245,3 +245,47 @@ it("only a completed host offer can start replay, and only after a user click", 
   fireEvent.click(play);
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("player_start_replay", { id: "host-plan", index: null }));
 });
+
+it("sends a visual question only on click, anchored at that click and never queued", async () => {
+  usePlayerStore.setState({
+    currentFile: "/film.mkv", status: "Paused", durationMs: 9000, currentTimeMs: 1500, revision: 7,
+  });
+  renderPanel();
+  await screen.findByText("已连接");
+  const action = screen.getByRole("button", { name: /分析刚才画面/ });
+  act(() => usePlayerStore.setState({ isSeeking: true }));
+  expect(action).toBeDisabled();
+  act(() => usePlayerStore.setState({ isSeeking: false }));
+  fireEvent.change(screen.getByPlaceholderText(/输入问题/), { target: { value: "他拿了什么？" } });
+  act(() => usePlayerStore.setState({ currentTimeMs: 5300, revision: 8 }));
+  const prompts = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_prompt");
+  expect(prompts()).toHaveLength(0);
+  fireEvent.click(action);
+  await waitFor(() => expect(prompts()).toHaveLength(1));
+  expect(prompts()[0][1]).toMatchObject({
+    text: "他拿了什么？", visualRevision: 8, images: [],
+    context: { mediaPath: "/film.mkv", positionMs: 5300 },
+  });
+  expect(prompts()[0][1]).not.toHaveProperty("visualRecall");
+  expect(action).toBeDisabled();
+  fireEvent.click(action);
+  expect(prompts()).toHaveLength(1);
+});
+
+it("requests earlier watched frames explicitly and locks both actions for the turn", async () => {
+  usePlayerStore.setState({
+    currentFile: "/film.mkv", status: "Paused", durationMs: 140000, currentTimeMs: 138000, revision: 9,
+  });
+  renderPanel();
+  await screen.findByText("已连接");
+  const recall = screen.getByRole("button", { name: /找相似画面/ });
+  const recent = screen.getByRole("button", { name: /分析刚才画面/ });
+  fireEvent.change(screen.getByPlaceholderText(/输入问题/), { target: { value: "还是同一辆车吗？" } });
+  fireEvent.click(recall);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("acp_prompt", expect.objectContaining({
+    text: "还是同一辆车吗？", visualRevision: 9, visualRecall: true, images: [],
+    context: expect.objectContaining({ mediaPath: "/film.mkv", positionMs: 138000 }),
+  })));
+  expect(recall).toBeDisabled();
+  expect(recent).toBeDisabled();
+});

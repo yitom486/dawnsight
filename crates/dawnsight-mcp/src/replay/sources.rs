@@ -6,6 +6,7 @@ use crate::{
     tools::{load_tool_transcript, media, transcript},
 };
 use dawnsight_library::{Database, LibraryIndex, StorySpoilerScope};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy)]
 pub struct StorySource<'a> {
@@ -34,11 +35,7 @@ pub(super) struct StoryKey {
 impl ReplayTurn {
     pub(super) fn authorize(&self, tool: &str) -> Result<(), Reason> {
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unauthorized)?;
-        if !self.allowed.contains(&tool)
-            || ToolPolicy::new(McpToolProfile::Chat)
-                .check(&self.snapshot, tool)
-                .is_err()
-        {
+        if !self.allowed.contains(&tool) || self.policy.check(&self.snapshot, tool).is_err() {
             return Err(Reason::Unauthorized);
         }
         if revision(Path::new(&anchor.media_path))? != self.revision {
@@ -111,11 +108,23 @@ impl ReplayTurn {
         start_ms: u64,
         end_ms: u64,
     ) -> Result<(Citation, Value), Reason> {
+        self.capture_video_cancellable(start_ms, end_ms, &AtomicBool::new(false))
+    }
+
+    pub(super) fn capture_video_cancellable(
+        &mut self,
+        start_ms: u64,
+        end_ms: u64,
+        cancel: &AtomicBool,
+    ) -> Result<(Citation, Value), Reason> {
         self.authorize(TOOL_CAPTURE_VIDEO_CLIP)?;
         self.range(start_ms, end_ms)?;
         let args = serde_json::json!({"startMs": start_ms, "endMs": end_ms});
-        let result = media::capture_video_clip_tool(&self.snapshot, &args)
-            .map_err(|_| Reason::Unavailable)?;
+        let result = media::capture_video_clip_cancellable(&self.snapshot, &args, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Reason::VisualSearchCancelled);
+        }
+        let result = result.map_err(|_| Reason::Unavailable)?;
         let resource = &result["content"][1]["resource"];
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
         if resource["mimeType"] != "video/mp4"

@@ -2290,6 +2290,14 @@ impl Repository<'_> {
         series_stable_id: &str,
         episode: Option<(u32, u32)>,
     ) -> DatabaseResult<StoryClearReport> {
+        let (season, number) = episode.unzip();
+        self.connection
+            .execute(
+                "UPDATE subtitle_assets SET analyzed_ms=NULL WHERE series_stable_id=?1
+             AND (?2 IS NULL OR (season_number=?2 AND episode_number=?3))",
+                params![series_stable_id, season, number],
+            )
+            .map_err(|e| map_write_error("invalidate subtitle analysis", e))?;
         if let Some((season, ep)) = episode {
             self.connection
                 .execute(

@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -488,4 +488,22 @@ CREATE TABLE IF NOT EXISTS story_character_knowledge (
 CREATE INDEX IF NOT EXISTS idx_knowledge_actor ON story_character_knowledge(entity_id);
 INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
 VALUES (10, CAST(strftime('%s','now') AS INTEGER) * 1000);
+"#;
+
+/// A full transcript version survives changes to the active search projection.
+pub(super) const MIGRATION_11_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS subtitle_assets (
+    series_stable_id TEXT NOT NULL,
+    season_number INTEGER NOT NULL,
+    episode_number INTEGER NOT NULL,
+    version_key TEXT NOT NULL,
+    choice_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    cues_json TEXT NOT NULL,
+    model TEXT NOT NULL,
+    analyzed_ms INTEGER,
+    PRIMARY KEY(series_stable_id,season_number,episode_number,version_key)
+);
+INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+VALUES (11, CAST(strftime('%s','now') AS INTEGER) * 1000);
 "#;

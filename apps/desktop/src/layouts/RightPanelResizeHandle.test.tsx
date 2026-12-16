@@ -9,20 +9,27 @@ import {
 } from "@dawnsight/chat-ui/chatUiStore";
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
+import { useRightPanelSize } from "./useRightPanelSize";
+
+function PanelHandle({ fullscreen = false }: { fullscreen?: boolean }) {
+  const size = useRightPanelSize(fullscreen);
+  return <RightPanelResizeHandle {...size} />;
+}
 
 beforeEach(() => {
-  useChatUiStore.setState({ dockWidth: DEFAULT_DOCK_WIDTH });
+  useChatUiStore.setState({ dockWidth: DEFAULT_DOCK_WIDTH, fullscreenDockWidth: null });
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
 });
 
 describe("RightPanelResizeHandle", () => {
   it("exposes the current width as a vertical separator", () => {
-    render(<RightPanelResizeHandle />);
+    render(<PanelHandle />);
 
     const handle = screen.getByRole("separator", { name: "调整右侧面板宽度" });
     expect(handle).toHaveAttribute("aria-orientation", "vertical");
@@ -32,7 +39,7 @@ describe("RightPanelResizeHandle", () => {
   });
 
   it("widens the panel when dragged left and narrows when dragged right", async () => {
-    render(<RightPanelResizeHandle />);
+    render(<PanelHandle />);
     const handle = screen.getByRole("separator", { name: "调整右侧面板宽度" });
 
     fireEvent.pointerDown(handle, { button: 0, clientX: 500, pointerId: 1 });
@@ -53,7 +60,7 @@ describe("RightPanelResizeHandle", () => {
   });
 
   it("clamps drags to the min/max bounds", async () => {
-    render(<RightPanelResizeHandle />);
+    render(<PanelHandle />);
     const handle = screen.getByRole("separator", { name: "调整右侧面板宽度" });
 
     fireEvent.pointerDown(handle, { button: 0, clientX: 500, pointerId: 1 });
@@ -73,9 +80,28 @@ describe("RightPanelResizeHandle", () => {
     });
   });
 
+  it("uses fullscreen space beyond 600px and restores the preference after a smaller display", () => {
+    vi.stubGlobal("innerWidth", 1600);
+    render(<PanelHandle fullscreen />);
+    const handle = screen.getByRole("separator");
+    fireEvent.keyDown(handle, { key: "End" });
+    const wide = Number(handle.getAttribute("aria-valuenow"));
+    expect(wide).toBeGreaterThan(MAX_DOCK_WIDTH);
+    expect(wide).toBeLessThanOrEqual(1600 - 500);
+    expect(useChatUiStore.getState().dockWidth).toBe(DEFAULT_DOCK_WIDTH);
+    vi.stubGlobal("innerWidth", 960);
+    fireEvent(window, new Event("resize"));
+    expect(Number(handle.getAttribute("aria-valuenow"))).toBeLessThanOrEqual(960 - 500);
+    vi.stubGlobal("innerWidth", 1600);
+    fireEvent(window, new Event("resize"));
+    expect(handle).toHaveAttribute("aria-valuenow", String(wide));
+    fireEvent.doubleClick(handle);
+    expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_DOCK_WIDTH));
+  });
+
   it("resets to default on double click and supports arrow keys", () => {
     useChatUiStore.setState({ dockWidth: 500 });
-    render(<RightPanelResizeHandle />);
+    render(<PanelHandle />);
     const handle = screen.getByRole("separator", { name: "调整右侧面板宽度" });
 
     fireEvent.doubleClick(handle);

@@ -1,6 +1,8 @@
 //! Turn-local dialogue selection. Prose and playback proof stay separate.
 pub(crate) mod catalog;
 pub use catalog::WatchedCatalog;
+mod frames;
+pub use frames::{FrameInbox, FrameRequest};
 mod pages;
 mod query;
 mod rank;
@@ -31,6 +33,7 @@ pub struct WatchedOffer {
     turn: ReplayTurn,
     query: WatchedQuery,
     has_visible: bool,
+    sampled: HashSet<String>,
     hint_ids: Vec<i64>,
     local: Vec<Cue>,
     // Only AI turns can publish a filtered, private lookup catalog.
@@ -84,6 +87,7 @@ impl WatchedOffer {
             refs,
             query: query.clone(),
             has_visible,
+            sampled: HashSet::new(),
             hint_ids,
             local,
             visible,
@@ -106,6 +110,10 @@ impl WatchedOffer {
     }
 
     pub fn prompt(&self) -> String {
+        self.question_prompt(false)
+    }
+
+    pub fn question_prompt(&self, frames: bool) -> String {
         let cues: Vec<_> = self
             .chronological()
             .into_iter()
@@ -119,7 +127,7 @@ impl WatchedOffer {
             })
             .collect();
         let input = json!({"question":self.query.question,"cues":cues});
-        response::prompt(input)
+        response::prompt(input, frames)
     }
 
     pub fn select(
@@ -142,6 +150,7 @@ impl WatchedOffer {
         if refs.is_empty() {
             return Ok(None);
         }
+        let sampled: Vec<_> = refs.iter().map(|k| self.sampled.contains(k)).collect();
         let mut candidates = Vec::new();
         for key in refs {
             // Register only selected supplemental proof, never the entire catalog.
@@ -170,12 +179,15 @@ impl WatchedOffer {
                 "endMs":c.end_ms,"claim":"dialogue","explanation":c.quote}),
             );
         }
-        let (preview, plan) = self
+        let (mut preview, plan) = self
             .turn
             .finish(active, candidates)
             .ok_or(Reason::Unavailable)?;
         if !preview.omissions.is_empty() {
             return Err(Reason::Unavailable);
+        }
+        for (segment, seen) in preview.segments.iter_mut().zip(sampled) {
+            segment.visual = seen.then_some(true);
         }
         Ok(Some((preview, plan.ok_or(Reason::Unavailable)?)))
     }

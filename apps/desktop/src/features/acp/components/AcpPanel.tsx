@@ -22,6 +22,7 @@ import {
   seedProposalBindingsFromTurns,
   type ProposalBindings,
 } from "@/features/notes/annotationTurnState";
+import { Button } from "@dawnsight/ui/button";
 import { usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
 import { notesKey, storyArchiveRootKey } from "@dawnsight/query-keys";
@@ -203,6 +204,10 @@ function isStoryWriteToolTitle(title: string | null | undefined): boolean {
 export function AcpPanel() {
   const queryClient = useQueryClient();
   const currentFile = usePlayerStore((s) => s.currentFile);
+  const visualEnabled = useAcpSettingsStore((s) => s.visionCapable && s.allowVideoClips !== false);
+  const canSample = usePlayerStore((s) =>
+    !s.isSeeking && !s.replay && (s.status === "Playing" || s.status === "Paused") && s.durationMs > 0,
+  );
   const activeProfileId = useAcpProfilesStore((s) => s.activeProfileId);
   const profilesSig = useAcpProfilesStore((s) => profilesSignature(s.profiles));
   // 会话 hint 按 agent 分键：当前 profile 只读自家键。切到 claude/cursor
@@ -917,11 +922,15 @@ export function AcpPanel() {
     anchorPositionMs,
     images,
     taskId,
+    visualRevision,
+    visualRecall,
   }: {
     text: string;
     anchorPositionMs: number;
     images: ChatImageAttachment[];
     taskId?: AcpTaskId;
+    visualRevision?: number;
+    visualRecall?: boolean;
   }) => {
     let preparedTurnId: string | null = null;
     void session.turnController
@@ -997,6 +1006,8 @@ export function AcpPanel() {
               cwd: sessionCwd,
               context: target.frozenContext,
               images: target.promptImages,
+              visualRevision,
+              visualRecall,
               savedSession: target.savedSessionHint,
               clientSettings: target.clientSettings,
               taskId: target.taskId,
@@ -1148,6 +1159,28 @@ export function AcpPanel() {
     setDraft("");
     setAttachments([]);
     launchTurn({ text, anchorPositionMs, images });
+  };
+
+  const visualReady = visualEnabled && canSample && available &&
+    connection.connectionState === "connected" && !composerBusy &&
+    !attachments.length && !promptQueue.length && !pendingPermission;
+  const sendVisual = (recall = false) => {
+    const player = usePlayerStore.getState();
+    if (!visualReady || busyRef.current || promptQueueRef.current.length || player.isSeeking || player.replay ||
+        player.currentFile !== videoContext?.mediaPath || !localEvidenceSource(player.currentFile)) {
+      return;
+    }
+    const text = draft.trim() || (recall
+      ? "较早和刚才的画面有哪些相似和不同？哪些细节可以核对？"
+      : "刚才画面里发生了什么？请结合动作和细节，区分看到的变化与推测。");
+    clearTypingAnchor();
+    history.setStickToEnd(true);
+    scrollViewportToBottom();
+    setDraft("");
+    launchTurn({
+      text, images: [], anchorPositionMs: player.currentTimeMs, visualRevision: player.revision,
+      visualRecall: recall,
+    });
   };
 
   const send = () => {
@@ -1405,6 +1438,30 @@ export function AcpPanel() {
           {connection.progress}
         </p>
       ) : null}
+      {visualEnabled && localEvidenceSource(videoContext?.mediaPath) && (
+        <div className="flex flex-wrap gap-1">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            disabled={!visualReady}
+            title="将最近连续看过的最多 4 秒画面按顺序抽成 4 张图片，连同输入框里的问题发给当前 Agent"
+            onClick={() => sendVisual()}
+          >
+            分析刚才画面 · 发送 4 帧
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            disabled={!visualReady}
+            title="在本集前两分钟的已看画面中查找相似片段。找到后，较早和刚才各取 2 张，连同问题发给当前 Agent"
+            onClick={() => sendVisual(true)}
+          >
+            找相似画面 · 发送 4 帧
+          </Button>
+        </div>
+      )}
       <AssistantComposer
         ref={composerRef}
         value={draft}

@@ -228,9 +228,90 @@ pub fn capture(
     Ok(frames)
 }
 
+/// First presented frame at or after a requested point, strictly before
+/// the cue ends. A gap in a variable-frame-rate video must not reveal the
+/// next line. Do not duplicate a later frame to satisfy a missing sample.
+pub fn watched_frame(
+    media: &Path,
+    at: u64,
+    end: u64,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+    let remaining = end.checked_sub(at)?.min(2000);
+    if remaining == 0 || cancelled() {
+        return None;
+    }
+    let ffmpeg = resolve_ffmpeg().ok()?;
+    let dir = tempfile::tempdir().ok()?;
+    let output = dir.path().join("still.jpg");
+    let filter = format!(
+        "settb=1/1000,trim=start_pts=0:end_pts={remaining},scale=min(iw\\,768):-2:flags=area"
+    );
+    let mut child = command(&ffmpeg)
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+        ])
+        .args([
+            "-ss",
+            &format!("{at}ms"),
+            "-t",
+            &format!("{remaining}ms"),
+            "-i",
+        ])
+        .arg(media)
+        .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1"])
+        .args(["-vf", &filter, "-frames:v", "1", "-fps_mode", "passthrough"])
+        .args(["-threads:v", "1", "-q:v", "3", "-pix_fmt", "yuvj420p"])
+        .arg(&output)
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .ok()?;
+    if !super::wait_for_capture(&mut child, CAPTURE_TIMEOUT, &cancelled)
+        || cancelled()
+        || fs::metadata(&output).ok()?.len() > 1024 * 1024
+    {
+        return None;
+    }
+    let data = fs::read(output).ok()?;
+    (data.starts_with(&[0xff, 0xd8]) && data.ends_with(&[0xff, 0xd9])).then_some(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires ffmpeg with lavfi and libx264"]
+    fn watched_frame_never_observes_the_next_presentation_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("slow.mp4");
+        assert!(command(resolve_ffmpeg().unwrap())
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=2:duration=2",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+        assert!(watched_frame(&source, 100, 500, || false).is_none());
+        assert!(watched_frame(&source, 100, 480, || false).is_none());
+        assert!(watched_frame(&source, 100, 600, || false).is_some());
+        assert!(watched_frame(&source, 500, 1000, || true).is_none());
+    }
+
     #[test]
     fn crop_before_scale_and_extract_multiple_positions() {
         let Ok(ffmpeg) = resolve_ffmpeg() else { return };

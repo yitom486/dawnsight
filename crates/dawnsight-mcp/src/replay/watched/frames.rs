@@ -1,0 +1,208 @@
+//! Private, single-question frame requests. The MCP process only knows a
+//! dialogue reference. Paths, timestamps and live authorization stay in the host.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::{
+    fs, io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const UNAVAILABLE: &str = "无法核实或读取这句台词的画面";
+const EXPIRED: &str = "本轮画面查询已结束";
+const LIMIT: &[u8] = b"limit";
+const MAX_BYTES: u64 = 1024 * 1024;
+
+#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Position {
+    Early,
+    #[default]
+    Middle,
+    Late,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameRequest {
+    #[serde(rename = "ref")]
+    pub(super) key: String,
+    #[serde(default)]
+    position: Position,
+}
+
+impl FrameRequest {
+    pub fn reference(&self) -> &str {
+        &self.key
+    }
+}
+
+struct Exchange {
+    pending: PathBuf,
+    result: PathBuf,
+    staging: PathBuf,
+}
+
+impl Exchange {
+    fn new(dir: &Path, id: &str) -> Self {
+        Self {
+            pending: dir.join(format!("ask-{id}")),
+            result: dir.join(format!("answer-{id}")),
+            staging: dir.join(format!("writing-{id}")),
+        }
+    }
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        for path in [&self.pending, &self.result, &self.staging] {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+// Use the existing private evidence directory and atomic publication. The
+// per-call nonce is generated here, never constructed from model arguments.
+pub(super) fn request(frame: FrameRequest) -> Result<Value, String> {
+    let catalog = PathBuf::from(std::env::var_os(crate::CONTEXT_FILE_ENV).ok_or(EXPIRED)?);
+    let dir = catalog.parent().ok_or(EXPIRED)?;
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| UNAVAILABLE)?;
+    let paths = Exchange::new(dir, &format!("{:032x}", u128::from_le_bytes(bytes)));
+    fs::write(
+        &paths.staging,
+        serde_json::to_vec(&frame).map_err(|_| UNAVAILABLE)?,
+    )
+    .and_then(|_| fs::rename(&paths.staging, &paths.pending))
+    .map_err(|_| EXPIRED)?;
+    let started = Instant::now();
+    loop {
+        if !catalog.is_file() || started.elapsed() >= Duration::from_secs(30) {
+            return Err(EXPIRED.into());
+        }
+        if paths.result.is_file() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if fs::metadata(&paths.result).map_err(|_| EXPIRED)?.len() > MAX_BYTES {
+        return Err(UNAVAILABLE.into());
+    }
+    let jpeg = fs::read(&paths.result).map_err(|_| EXPIRED)?;
+    if jpeg == LIMIT {
+        return Err("本轮已达到 6 次画面查询上限".into());
+    }
+    if !jpeg.starts_with(&[0xff, 0xd8]) || !jpeg.ends_with(&[0xff, 0xd9]) || !catalog.is_file() {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(
+        json!({"content":[{"type":"text","text":json!(frame).to_string()},
+        {"type":"image","mimeType":"image/jpeg","data":STANDARD.encode(jpeg)}]}),
+    )
+}
+
+/// One host-owned budget shared by all MCP children in this turn.
+#[derive(Default)]
+pub struct FrameInbox {
+    count: usize,
+}
+
+impl FrameInbox {
+    /// Process at most one request per pump so turn cancellation, deadline
+    /// checks and ACP notifications are not starved by concurrent tool calls.
+    pub fn poll(
+        &mut self,
+        catalog: &Path,
+        mut capture: impl FnMut(&FrameRequest) -> Option<Vec<u8>>,
+    ) -> io::Result<()> {
+        if !catalog.is_file() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let dir = catalog.parent().ok_or(io::ErrorKind::NotFound)?;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_prefix("ask-")) else {
+                continue;
+            };
+            if id.len() != 32
+                || !id.bytes().all(|b| b.is_ascii_hexdigit())
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            if entry.metadata()?.len() > 1024 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let data = fs::read(entry.path())?;
+            fs::remove_file(entry.path())?;
+            let answer = if self.count >= 6 {
+                LIMIT.to_vec()
+            } else {
+                let frame: FrameRequest = serde_json::from_slice(&data)?;
+                self.count += 1;
+                capture(&frame)
+                    .filter(|v| v.len() as u64 <= MAX_BYTES)
+                    .unwrap_or_default()
+            };
+            let staging = dir.join(format!("writing-{id}"));
+            fs::write(&staging, answer)?;
+            fs::rename(&staging, dir.join(format!("answer-{id}")))?;
+            break;
+        }
+        Ok(())
+    }
+}
+
+impl WatchedOffer {
+    pub fn frame(
+        &mut self,
+        request: &FrameRequest,
+        live: impl Fn(&FileRevision, u64, u64) -> bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<u8>> {
+        if self.query.is_local() || cancelled() {
+            return None;
+        }
+        let turn = &self.turn;
+        let cue = if let Some(cue) = self.extra.get(&request.key) {
+            cue
+        } else {
+            let Proof::Dialogue(cue) = &turn.entries.get(&request.key)?.proof else {
+                return None;
+            };
+            cue
+        };
+        let (start, end) = (cue.start_ms, cue.end_ms);
+        let validate = || {
+            !cancelled()
+                && turn.authorize(TOOL_TRANSCRIPT_WINDOW).is_ok()
+                && turn.range(start, end).is_ok()
+                && live(&turn.revision, start, end)
+                && turn.cues().is_ok_and(|cues| {
+                    cues.iter()
+                        .any(|c| c.start_ms == start && c.end_ms == end && c.text == cue.text)
+                })
+        };
+        if !validate() {
+            return None;
+        }
+        let length = end - start;
+        let offset = match request.position {
+            Position::Early => length / 8,
+            Position::Middle => length / 2,
+            Position::Late => length - 1 - length / 8,
+        };
+        let jpeg = dawnsight_media::frame_capture::stills::watched_frame(
+            &turn.revision.canonical,
+            start + offset,
+            end,
+            &cancelled,
+        )?;
+        if !validate() || cancelled() {
+            return None;
+        }
+        self.sampled.insert(request.key.clone());
+        Some(jpeg)
+    }
+}

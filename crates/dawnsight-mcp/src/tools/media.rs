@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -124,6 +125,7 @@ fn clip_bytes(media: &std::path::Path, start: u64, end: u64) -> Option<Vec<u8>> 
         end,
         VideoClipQuality::Low,
         DEFAULT_AUDIO_TRACK_INDEX,
+        &AtomicBool::new(false),
     )
 }
 
@@ -133,6 +135,7 @@ fn clip_bytes_with_options(
     end: u64,
     quality: VideoClipQuality,
     audio_track_index: u32,
+    cancel: &AtomicBool,
 ) -> Option<Vec<u8>> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
@@ -146,7 +149,7 @@ fn clip_bytes_with_options(
         VideoClipQuality::Standard => VideoClipPreset::Standard,
         VideoClipQuality::High => VideoClipPreset::High,
     };
-    dawnsight_media::frame_capture::capture_video_clip_with_options(
+    dawnsight_media::frame_capture::capture_video_clip_cancellable(
         media,
         start,
         end,
@@ -154,6 +157,7 @@ fn clip_bytes_with_options(
             preset,
             audio_track_index,
         },
+        cancel,
     )
 }
 
@@ -281,6 +285,14 @@ pub(crate) fn capture_video_clip_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
 ) -> Result<Value, String> {
+    capture_video_clip_cancellable(snapshot, args, &AtomicBool::new(false))
+}
+
+pub(crate) fn capture_video_clip_cancellable(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
     if snapshot.online.is_some() {
         return Err("在线视频暂不支持截取本地原生视频片段，请改用字幕或截图".to_string());
     }
@@ -316,10 +328,11 @@ pub(crate) fn capture_video_clip_tool(
     )
     .map_err(|error| map_clip_interval_error(error, quality.max_duration_sec()))?;
 
-    let bytes = clip_bytes_with_options(media, start_ms, end_ms, quality, audio_track_index)
-        .ok_or_else(|| {
-            "无法截取当前原生视频片段，请改用 dawnsight_capture_frames 截图保底".to_string()
-        })?;
+    let bytes =
+        clip_bytes_with_options(media, start_ms, end_ms, quality, audio_track_index, cancel)
+            .ok_or_else(|| {
+                "无法截取当前原生视频片段，请改用 dawnsight_capture_frames 截图保底".to_string()
+            })?;
     let byte_len = bytes.len();
     Ok(json!({
         "isError": false,

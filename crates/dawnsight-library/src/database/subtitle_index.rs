@@ -152,7 +152,7 @@ impl StorySpoilerScope {
 }
 
 /// One normalized cue passed into the incremental subtitle indexer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SubtitleCueInput {
     pub cue_index: u32,
     pub start_ms: u64,

@@ -60,6 +60,8 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
   local: boolean;
   onLocalChange: (local: boolean) => void;
 }) {
+  const canView = useAcpSettingsStore((s) => s.visionCapable && s.allowVideoClips !== false);
+  const [allowFrames, setAllowFrames] = useState(false);
   const [sources, setSources] = useState<Selection[]>([]);
   const granted = useRef<string | null>(null);
   const [questionDraft, setQuestionDraft] = useState("");
@@ -99,6 +101,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
     if (request.current || local === next) return;
     revoke();
     // Never place an offline query in the AI composer.
+    setAllowFrames(false);
     setSearchDraft("");
     searchAnchor.clearTypingAnchor();
     setAnswer(undefined);
@@ -141,6 +144,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
     try {
       const question = {
         requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
+        ...(!local && allowFrames && canView ? { allowFrames: true as const } : {}),
         ...(sources.length ? { sources: sources.map(({ season, episode, token }) => ({ season, episode, token })) } : {}),
       };
       const replay: (WatchedPreview & { page?: SearchPage }) | null = local
@@ -160,6 +164,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
       if (request.current === turn) setError(errorMessage(cause));
     } finally {
       if (request.current === turn) {
+        setAllowFrames(false);
         if (previous && granted.current !== id) revoke();
         request.current = null;
         setCancelling(false);
@@ -182,7 +187,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
           {mode === "strict" ? "只查当前位置前完整看过的台词，可添加前集。" : "也查当前位置后看过的台词，可添加后续剧集。"}
           {local
             ? "只在本机查找原文，不调用 AI。用 | 分隔最多 8 个词，匹配任意一个，每页最多 6 段。"
-            : "在本地检索所选各集的已看台词，参考人物知情标记，首批最多发给 AI 96 句。AI 可按需补查本次范围内的其他已看台词。用「」优先找原话。以“第2章：”开头只查各集第 2 个内嵌章节。不发送剧情档案、聊天历史或画面。"}
+            : "在本地检索所选各集的已看台词，参考人物知情标记，首批最多发给 AI 96 句。AI 可按需补查本次范围内的其他已看台词。用「」优先找原话。以“第2章：”开头只查各集第 2 个内嵌章节。不发送剧情档案和聊天历史。默认只查台词。"}
         </p>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-sm">
@@ -192,12 +197,23 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
               revoke();
               setAnswer(undefined);
               setError("");
+              setAllowFrames(false);
               setSources(next);
             }}
           />
         )}
+        {!local && !missing && canView && (
+          <div className="space-y-1">
+            <Button type="button" size="sm" variant={allowFrames ? "secondary" : "outline"}
+              aria-pressed={allowFrames} disabled={pending || blocked}
+              onClick={() => setAllowFrames(!allowFrames)}>
+              {allowFrames ? "本次已允许 AI 查画面" : "本次允许 AI 查画面"}
+            </Button>
+            <p className="text-xs text-muted-foreground">开启后，AI 可按需获取所选各集已看台词期间的画面，最多 6 张。仅限本次提问。</p>
+          </div>
+        )}
         {missing ? <p>请打开本地视频并选择本集的文本字幕。</p> : null}
-        {pending && <p role="status">{cancelling ? "正在取消…" : "正在核对已看台词…"}</p>}
+        {pending && <p role="status">{cancelling ? "正在取消…" : allowFrames ? "正在核对已看内容…" : "正在核对已看台词…"}</p>}
         {answer && (hidden ? <p>{local ? "当前进度早于搜索位置，已隐藏结果。" : "当前进度早于提问位置，已隐藏上次回答。"}</p> : (
           <>
             <div className="ml-auto w-fit max-w-full rounded-lg bg-muted px-3 py-2 break-words">

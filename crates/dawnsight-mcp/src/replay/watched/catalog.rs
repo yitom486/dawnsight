@@ -128,6 +128,17 @@ impl WatchedCatalog {
 
     pub(crate) fn call(name: &str, args: Value) -> Result<Value, String> {
         let catalog = Self::load()?;
+        if name == TOOL_WATCHED_FRAME {
+            let request: super::frames::FrameRequest =
+                serde_json::from_value(args).map_err(|_| INVALID)?;
+            if request.key.is_empty()
+                || request.key.len() > 128
+                || !catalog.lines.iter().any(|l| l.cue.key == request.key)
+            {
+                return Err(INVALID.into());
+            }
+            return super::frames::request(request);
+        }
         let result = catalog.lookup(name, args)?;
         crate::tools::text_result(&result)
     }
@@ -219,6 +230,12 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
                 "query":{"type":"string","maxLength":120},"season":{"type":"integer","minimum":0},
                 "episode":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},
                 "limit":{"type":"integer","minimum":1,"maximum":24,"default":12}
+            }
+        })),
+        TOOL_WATCHED_FRAME => ("按本轮已看台词 ref 查看该句期间的一张画面。按需选 early、middle 或 late，可跨所选剧集补查，本轮最多查询 6 次，失败也计入。图片与原句使用相同 ref。",json!({
+            "type":"object","additionalProperties":false,"required":["ref"],"properties":{
+                "ref":{"type":"string","minLength":1,"maxLength":128},
+                "position":{"type":"string","enum":["early","middle","late"],"default":"middle"}
             }
         })),
         TOOL_WATCHED_CONTEXT => ("按本轮初始或补查的 ref 查看同集同一连续已看区间的前后台词，radius 为每侧句数。",json!({

@@ -42,6 +42,7 @@ pub const TOOL_UPDATE_CHAPTER_DRAFT: &str = "dawnsight_update_chapter_draft";
 pub const TOOL_FINALIZE_CHAPTER_TASK: &str = "dawnsight_finalize_chapter_task";
 
 pub const TOOL_SEARCH_WATCHED: &str = "dawnsight_search_watched";
+pub const TOOL_WATCHED_FRAME: &str = "dawnsight_watched_frame";
 pub const TOOL_WATCHED_CONTEXT: &str = "dawnsight_watched_context";
 
 /// Every known tool, in `tools/list` declaration order.
@@ -70,10 +71,11 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_FINALIZE_CHAPTER_TASK,
     TOOL_SEARCH_WATCHED,
     TOOL_WATCHED_CONTEXT,
+    TOOL_WATCHED_FRAME,
 ];
 
 /// Number of known tools (locked: adding a tool is a contract change).
-pub const TOOL_COUNT: usize = 24;
+pub const TOOL_COUNT: usize = 25;
 
 /// True for the canonical names, false for anything else (including the
 /// historical `Unknown tool` path, which MCP preserves verbatim).
@@ -103,6 +105,7 @@ pub fn is_known_tool(name: &str) -> bool {
             | TOOL_UPDATE_CHAPTER_DRAFT
             | TOOL_SEARCH_WATCHED
             | TOOL_WATCHED_CONTEXT
+            | TOOL_WATCHED_FRAME
             | TOOL_FINALIZE_CHAPTER_TASK
     )
 }
@@ -145,6 +148,7 @@ pub fn tool_tier(name: &str) -> Option<ToolTier> {
         | TOOL_UPDATE_CHAPTER_DRAFT
         | TOOL_SEARCH_WATCHED
         | TOOL_WATCHED_CONTEXT
+        | TOOL_WATCHED_FRAME
         | TOOL_FINALIZE_CHAPTER_TASK => Some(ToolTier::Scoped),
         _ => None,
     }

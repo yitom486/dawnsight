@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
   RefreshCw,
@@ -34,6 +34,8 @@ import type {
   StoryEntityKind,
   StoryScopeMode,
 } from "../types";
+import { SubtitleShelf } from "./SubtitleShelf";
+import { StoryBackfill } from "./StoryBackfill";
 import { StoryClaimCard } from "./StoryClaimCard";
 import { StoryEntityCard } from "./StoryEntityCard";
 import { formatEpisodeMoment } from "./StoryEvidenceRow";
@@ -100,6 +102,10 @@ export function StoryArchivePanel() {
   const revision = usePlayerStore((s) => s.replay?.id ?? s.revision);
   const queryClient = useQueryClient();
 
+  const [backfill, setBackfill] = useState<{ view: "local" | "analysis" | "shelf"; path: string; season: number; episode: number } | null>(null);
+  useEffect(() => {
+    setBackfill((current) => current?.path === mediaPath ? current : null);
+  }, [mediaPath]);
   const [scopeMode, setScopeMode] = useState<StoryScopeMode>("up_to_anchor");
   const watchedOnly = scopeMode === "strict" || scopeMode === "rewatch";
   const [activeTab, setActiveTab] = useState<ArchiveTab>("entities");
@@ -366,6 +372,27 @@ export function StoryArchivePanel() {
   const currentSeason = archive?.currentSeason ?? 1;
   const currentEpisode = archive?.currentEpisode ?? 1;
 
+  if (backfill?.path === mediaPath && !watchedOnly) {
+    if (backfill.view === "shelf") {
+      return <SubtitleShelf key={mediaPath} mediaPath={mediaPath}
+        onClose={() => setBackfill(null)}
+        onImport={(view) => setBackfill({ ...backfill, view })} />;
+    }
+    return <StoryBackfill localOnly={backfill.view === "local"} key={mediaPath} season={backfill.season} episode={backfill.episode} mediaPath={mediaPath}
+      refresh={invalidateArchive} onClose={(timeline) => {
+        if (backfill.view === "local") {
+          setBackfill({ ...backfill, view: "shelf" });
+          return;
+        }
+        setBackfill(null);
+        if (timeline) {
+          setSearchText("");
+          setActiveTab("timeline");
+        }
+      }} />;
+  }
+
+  const openShelf = () => setBackfill({ path: mediaPath, season: currentSeason, episode: currentEpisode, view: "shelf" });
   const actors = archive?.entities.filter((entity) => entity.kind === "character") ?? [];
   const renderClaimList = (items: StoryClaim[], emptyText: string) => {
     if (items.length === 0) {
@@ -472,6 +499,14 @@ export function StoryArchivePanel() {
               </option>
             ))}
           </select>
+          {archive?.isSeries && !watchedOnly && (
+            <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" disabled={busy}
+              onClick={openShelf}>字幕库</Button>
+          )}
+          {archive?.isSeries && !watchedOnly && (
+            <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" disabled={busy}
+              onClick={() => setBackfill({ path: mediaPath, season: currentSeason, episode: currentEpisode, view: "analysis" })}>AI 补录前集</Button>
+          )}
         </div>
 
         {watchedOnly ? (
@@ -684,6 +719,11 @@ export function StoryArchivePanel() {
             <div className="space-y-3 text-xs">
               <section className="space-y-2 rounded-lg border border-border bg-card/70 p-3">
                 <p className="font-medium text-foreground">知识覆盖度</p>
+                {archive.isSeries && !watchedOnly && (
+                  <Button size="sm" variant="outline" className="w-full text-xs" disabled={busy} onClick={openShelf}>
+                    <Search className="size-3.5" /> 导入或搜索前集字幕
+                  </Button>
+                )}
                 <dl className="space-y-1.5 text-[11px]">
                   {watchedOnly ? (
                     <div className="flex items-center justify-between gap-2">

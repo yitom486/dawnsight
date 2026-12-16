@@ -8,8 +8,8 @@ mod watched;
 pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
 pub(crate) use watched::catalog;
 pub use watched::{
-    DialogueHints, SeriesOffer, SeriesPlan, WatchMode, WatchedCatalog, WatchedOffer,
-    WatchedPreview, WatchedQuery, LOCAL_PAGE_SIZE, MAX_WATCHED_RESPONSE_BYTES,
+    DialogueHints, FrameInbox, FrameRequest, SeriesOffer, SeriesPlan, WatchMode, WatchedCatalog,
+    WatchedOffer, WatchedPreview, WatchedQuery, LOCAL_PAGE_SIZE, MAX_WATCHED_RESPONSE_BYTES,
 };
 mod sources;
 #[cfg(test)]
@@ -34,6 +34,12 @@ pub use sources::StorySource;
 #[serde(rename_all = "camelCase")]
 pub enum Reason {
     Unauthorized,
+    InsufficientViewing,
+    CaptureFailed,
+    NoEarlierViewing,
+    NoVisualMatch,
+    VisualSearchTimeout,
+    VisualSearchCancelled,
     MediaChanged,
     Unavailable,
     InvalidRange,
@@ -47,6 +53,12 @@ pub enum Reason {
 impl Reason {
     pub fn message(self) -> &'static str {
         match self {
+            Self::InsufficientViewing => "请先连续播放几秒正片，再分析刚才的画面",
+            Self::NoEarlierViewing => "前两分钟内没有足够的较早已看画面，请多播放一段正片再试",
+            Self::NoVisualMatch => "在前两分钟的已看取样中没有找到可核实的相似画面",
+            Self::VisualSearchTimeout => "查找较早画面超时，请稍后重试",
+            Self::VisualSearchCancelled => "已取消画面查找",
+            Self::CaptureFailed => "无法完整提取四张画面，请换个位置重试",
             Self::Unauthorized => "当前未获准使用这段证据",
             Self::MediaChanged => "视频已切换或文件已变化",
             Self::Unavailable => "原始证据已失效或无法核实",
@@ -131,6 +143,7 @@ struct Entry {
 }
 
 pub struct ReplayTurn {
+    policy: ToolPolicy,
     snapshot: DawnsightMcpSnapshot,
     allowed: Vec<&'static str>,
     revision: FileRevision,
@@ -181,6 +194,7 @@ impl ReplayTurn {
         Ok(Self {
             revision: revision(path)?,
             snapshot: snapshot.clone(),
+            policy,
             allowed: policy.tools(snapshot),
             media_id: format!(
                 "{}-{}",

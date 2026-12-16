@@ -96,6 +96,10 @@ impl SeriesOffer {
     }
 
     pub fn prompt(&self) -> String {
+        self.question_prompt(false)
+    }
+
+    pub fn question_prompt(&self, frames: bool) -> String {
         let question = &self.parts[0].1.query.question;
         let mut cues = Vec::new();
         for (ep, offer) in &self.parts {
@@ -106,7 +110,7 @@ impl SeriesOffer {
             }
         }
         let input = json!({"question":question,"current":self.current,"cues":cues});
-        response::prompt(input)
+        response::prompt(input, frames)
     }
 
     pub fn select(self, response: &str) -> Result<Option<(WatchedPreview, SeriesPlan)>, Reason> {
@@ -213,5 +217,19 @@ impl SeriesPlan {
                 Ok((self.parts[i].0, start, end))
             })
             .collect()
+    }
+}
+
+impl SeriesOffer {
+    pub fn frame(
+        &mut self,
+        request: &FrameRequest,
+        live: impl Fn(&FileRevision, u64, u64) -> bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<u8>> {
+        let (_, part) = self.parts.iter_mut().find(|(_, part)| {
+            part.refs.contains(&request.key) || part.extra.contains_key(&request.key)
+        })?;
+        part.frame(request, live, cancelled)
     }
 }

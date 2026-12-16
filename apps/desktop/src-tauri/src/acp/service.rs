@@ -1074,16 +1074,47 @@ impl AcpService {
         client_settings: AcpClientSettings,
         profiles: AgentProfilesHint,
         kind: PromptKind,
+        on_event: F,
+    ) -> Result<String, AcpError>
+    where
+        F: FnMut(AcpEvent),
+    {
+        if text.trim().is_empty() && images.is_empty() {
+            return Err(AcpError::bad_request("消息不能为空"));
+        }
+        super::model::validate_prompt_images(&images)?;
+        self.prompt_prepared(
+            cwd,
+            profile_id,
+            saved_session,
+            client_settings,
+            profiles,
+            kind,
+            |_, _| Ok((text, images)),
+            on_event,
+        )
+    }
+
+    /// Prepare live media under the same busy/cancel guard as the prompt,
+    /// after any slow connection setup and just before dispatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prompt_prepared<F>(
+        &self,
+        cwd: Option<String>,
+        profile_id: Option<String>,
+        saved_session: Option<SavedSessionHint>,
+        client_settings: AcpClientSettings,
+        profiles: AgentProfilesHint,
+        kind: PromptKind,
+        prepare: impl FnOnce(
+            &AcpClientSettings,
+            &AtomicBool,
+        ) -> Result<(String, Vec<PromptImage>), AcpError>,
         mut on_event: F,
     ) -> Result<String, AcpError>
     where
         F: FnMut(AcpEvent),
     {
-        use super::model::validate_prompt_images;
-        if text.trim().is_empty() && images.is_empty() {
-            return Err(AcpError::bad_request("消息不能为空"));
-        }
-        validate_prompt_images(&images)?;
         let _guard = self.lock_busy()?;
         let _exclusive = self.lock_exclusive()?;
         self.cancel.store(false, Ordering::SeqCst);
@@ -1134,6 +1165,15 @@ impl AcpService {
             }
         };
 
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(AcpError::cancelled());
+        }
+        let input = prepare(&client_settings, &self.cancel);
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(AcpError::cancelled());
+        }
+        let (text, images) = input?;
+        super::model::validate_prompt_images(&images)?;
         let (text, display_revision) = kind.prepare(text, &self.registry, &session);
         let images_param: Vec<Value> = images
             .iter()

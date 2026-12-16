@@ -129,6 +129,8 @@ export async function acpPrompt(
     images?: PromptImageInput[];
     savedSession?: SavedSessionHint | null;
     clientSettings?: AcpClientSettings;
+    visualRevision?: number;
+    visualRecall?: boolean;
     taskId?: AcpTaskId;
     profiles: AgentProfilesHint;
   },
@@ -145,6 +147,8 @@ export async function acpPrompt(
     images: options?.images ?? null,
     savedSession: options?.savedSession ?? null,
     clientSettings: options?.clientSettings ?? null,
+    ...(options?.visualRecall ? { visualRecall: true } : {}),
+    ...(options?.visualRevision !== undefined ? { visualRevision: options.visualRevision } : {}),
     taskId: options?.taskId ?? null,
     profiles: options?.profiles,
     onEvent: channel,
@@ -348,6 +352,7 @@ export type WatchedRequest = {
   text: string;
   mode: WatchedMode;
   sources?: WatchedSource[];
+  allowFrames?: true;
 };
 
 export type SearchPage = {

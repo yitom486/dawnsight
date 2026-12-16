@@ -728,3 +728,106 @@ fn interpretation_rejects_unbound_parts_and_bad_proof_as_a_unit() {
     let response = json!({"interpretation":[{"text":"解读","refs":[key]}]});
     assert!(turn.select(&f.active, &response.to_string()).is_err());
 }
+
+#[test]
+#[ignore = "requires ffmpeg with lavfi and libx264"]
+fn visual_watched_agent_can_follow_supplemental_refs_across_episodes_only_while_live() {
+    let a = episode("agent-frame-a", 1, 110, |i| format!("背景台词{i}"));
+    let mut b = episode("agent-frame-b", 2, 5, |i| format!("当前台词{i}"));
+    b.snapshot.anchor.as_mut().unwrap().position_ms = 3000;
+    for (fixture, color) in [(&a, "red"), (&b, "blue")] {
+        assert!(std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color={color}:size=160x90:rate=10"),
+                "-t",
+                "110",
+                "-g",
+                "10",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1"
+            ])
+            .arg(fixture.dir.join("episode.mkv"))
+            .status()
+            .unwrap()
+            .success());
+    }
+    let first = offer(&a, "问", WatchMode::Strict, &[(0, 110000)]);
+    let second = offer(&b, "问", WatchMode::Strict, &[(0, 800), (2000, 5000)]);
+    let mut turn = SeriesOffer::new((1, 2), vec![((1, 1), first), ((1, 2), second)]).unwrap();
+    assert!(!turn.prompt().contains("dawnsight_watched_frame"));
+    let prompt = turn.question_prompt(true);
+    assert!(prompt.contains("dawnsight_watched_frame"));
+    let catalog = turn.catalog().unwrap();
+    let mut all = Vec::new();
+    for offset in (0..110).step_by(24) {
+        let result = catalog
+            .lookup(
+                TOOL_SEARCH_WATCHED,
+                json!({"episode":1,"limit":24,"offset":offset}),
+            )
+            .unwrap();
+        all.extend(result["cues"].as_array().unwrap().clone());
+    }
+    let old = &all
+        .iter()
+        .find(|c| !prompt.contains(c["ref"].as_str().unwrap()))
+        .unwrap()["ref"];
+    let visible = catalog
+        .lookup(TOOL_SEARCH_WATCHED, json!({"episode":2}))
+        .unwrap();
+    let cues = visible["cues"].as_array().unwrap();
+    assert_eq!(cues.len(), 2);
+    assert_eq!(cues[1]["quote"], "当前台词2");
+    let here = &cues[1]["ref"];
+    let read = |key: &Value, position: &str| {
+        serde_json::from_value::<FrameRequest>(json!({"ref":key,"position":position})).unwrap()
+    };
+    let before = read(old, "early");
+    let after = read(here, "late");
+    assert!(turn
+        .frame(&read(&json!("forged"), "middle"), |_, _, _| true, || false)
+        .is_none());
+    assert!(turn.frame(&before, |_, _, _| false, || false).is_none());
+    assert!(turn.frame(&after, |_, _, _| true, || true).is_none());
+    let calls = std::cell::Cell::new(0);
+    assert!(turn
+        .frame(
+            &before,
+            |_, _, _| {
+                calls.set(calls.get() + 1);
+                calls.get() == 1
+            },
+            || false
+        )
+        .is_none());
+    assert_eq!(calls.get(), 2);
+    let red = turn
+        .frame(&before, |file, _, _| file == &a.turn().revision, || false)
+        .unwrap();
+    let blue = turn
+        .frame(
+            &after,
+            |file, x, y| file == &b.turn().revision && (x, y) == (2000, 2800),
+            || false,
+        )
+        .unwrap();
+    assert_ne!(red, blue);
+    let response = json!({"refs":[here,old,cues[0]["ref"]]}).to_string();
+    let (answer, plan) = turn.select(&response).unwrap().unwrap();
+    let preview = serde_json::to_value(answer).unwrap();
+    assert_eq!(preview["segments"][0]["visual"], true);
+    assert_eq!(preview["segments"][1]["visual"], true);
+    assert!(preview["segments"][2].get("visual").is_none());
+    assert_eq!(plan.recheck(Some(0)).unwrap(), [((1, 2), 2000, 2800)]);
+    assert_eq!(plan.recheck(Some(1)).unwrap()[0].0, (1, 1));
+    fs::write(a.dir.join("episode.srt"), "changed").unwrap();
+    assert!(plan.recheck(None).is_err());
+}

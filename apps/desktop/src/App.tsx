@@ -33,6 +33,7 @@ import {
 } from "@/layouts/SettingsWorkspaceFrame";
 import { ChatDock } from "@/features/acp/components/ChatDock";
 import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
+import { useRightPanelSize } from "@/layouts/useRightPanelSize";
 import { RightPanelResizeHandle } from "@/layouts/RightPanelResizeHandle";
 import { ChaptersPanel, useChapterProgressEvents } from "@/features/chapters";
 import { MediaInfoPanel } from "@/features/media";
@@ -159,11 +160,11 @@ export default function App() {
   const setSidebarTab = useUiStore((s) => s.setSidebarTab);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
   const closeChat = useChatUiStore((s) => s.closeChat);
-  const dockWidth = useChatUiStore((s) => s.dockWidth);
+  const panelSize = useRightPanelSize(fullscreen);
   const [settingsCategory, setSettingsCategory] =
     useState<SettingsCategoryId>("playback");
   const settingsWorkspace = isSettingsWorkspace(fullscreen, sidebarTab);
-  const hideChat = fullscreen || settingsWorkspace;
+  const showRightPanel = !settingsWorkspace && (!fullscreen || chatOpen);
   const playerWorkspace = shouldRenderPlayerWorkspace(fullscreen, sidebarTab);
   const activeTab = WORKSPACE_RAIL_ITEMS.find((tab) => tab.id === sidebarTab);
 
@@ -231,8 +232,8 @@ export default function App() {
               />
             ) : null}
 
-            {!fullscreen && !settingsWorkspace ? (
-              <RightPanelResizeHandle />
+            {showRightPanel ? (
+              <RightPanelResizeHandle {...panelSize} />
             ) : null}
 
             {!fullscreen && !chatOpen && !settingsWorkspace ? (
@@ -241,7 +242,7 @@ export default function App() {
                 subtitle="与播放器并行的阅读面板"
                 icon={ActiveTabIcon ? <ActiveTabIcon className="size-3.5" /> : null}
                 className="max-w-[100vw] shrink-0"
-                style={{ width: dockWidth }}
+                style={{ width: panelSize.width }}
               >
                 <PanelErrorBoundary
                   scope={`sidebar:${sidebarTab}`}
@@ -258,10 +259,10 @@ export default function App() {
             ) : null}
 
             <div
-              className={hideChat ? "hidden" : "contents"}
-              aria-hidden={hideChat || undefined}
+              className={showRightPanel ? "contents" : "hidden"}
+              aria-hidden={!showRightPanel || undefined}
             >
-              <ChatDock hidden={hideChat} />
+              <ChatDock hidden={!showRightPanel} width={panelSize.width} />
             </div>
           </div>
         </div>

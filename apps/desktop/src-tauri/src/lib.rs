@@ -87,6 +87,9 @@ use commands::player::{
     player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_surface_bounds,
     player_set_surface_mode, player_set_volume, player_start_replay, player_stop, player_subscribe,
 };
+use commands::story::backfill::{
+    story_backfill_cancel, story_backfill_preview, story_backfill_run,
+};
 use commands::story::{
     story_archive_get, story_claim_delete, story_claim_update, story_entity_delete,
     story_entity_update, story_memory_clear,
@@ -260,6 +263,11 @@ pub fn run() {
             notes_export_markdown_to_file,
             notes_export_recap_card,
             story_archive_get,
+            commands::story::backfill::shelf::story_subtitle_search,
+            commands::story::backfill::shelf::story_subtitle_replay,
+            story_backfill_preview,
+            story_backfill_run,
+            story_backfill_cancel,
             commands::story::knowledge::story_knowledge_cues,
             commands::story::knowledge::story_knowledge_record,
             commands::story::knowledge::story_knowledge_remove,

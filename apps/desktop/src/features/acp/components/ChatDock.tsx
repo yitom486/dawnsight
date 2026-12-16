@@ -13,9 +13,9 @@ import { AcpPanel } from "./AcpPanel";
  *
  * 无标题栏：标题栏只剩静态“AI 对话”四个字（X 已删），纯占高。
  * 收起走标题栏的 AI 对话开关和 Esc；读屏用 aside 的 label。
- * 宽度由 App 行里的 RightPanelResizeHandle 统一调节（与章节等侧栏共用）。
+ * 宽度由 App 行里的 RightPanelResizeHandle 统一调节（全屏单独记忆宽度）。
  */
-export function ChatDock({ hidden = false }: { hidden?: boolean }) {
+export function ChatDock({ hidden = false, width }: { hidden?: boolean; width?: number }) {
   const chatMounted = useChatUiStore((s) => s.chatMounted);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
   const closeChat = useChatUiStore((s) => s.closeChat);
@@ -25,7 +25,10 @@ export function ChatDock({ hidden = false }: { hidden?: boolean }) {
     if (!chatOpen || hidden) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape") closeChat();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeChat();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -41,10 +44,10 @@ export function ChatDock({ hidden = false }: { hidden?: boolean }) {
       inert={!chatOpen}
       className={cn(
         "relative z-10 flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-border bg-card",
-        "transition-[width,border-color] duration-200 ease-out",
+        "transition-colors duration-200",
         chatOpen ? "max-w-[100vw]" : "w-0 pointer-events-none border-l-0",
       )}
-      style={chatOpen ? { width: dockWidth } : undefined}
+      style={chatOpen ? { width: width ?? dockWidth } : undefined}
     >
       <PanelErrorBoundary
         scope="chat-dock"

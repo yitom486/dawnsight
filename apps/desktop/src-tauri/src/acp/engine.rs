@@ -528,6 +528,9 @@ impl SidecarEngine {
         params: Value,
         cancel: &AtomicBool,
     ) -> Result<Value, AcpError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AcpError::cancelled());
+        }
         self.ensure_running()?;
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
@@ -541,6 +544,13 @@ impl SidecarEngine {
             "params": params,
         })
         .to_string();
+        // Encoding an image prompt can take long enough for a user to cancel.
+        if cancel.load(Ordering::SeqCst) {
+            if let Ok(mut guard) = self.shared.slots.lock() {
+                guard.remove(&id);
+            }
+            return Err(AcpError::cancelled());
+        }
         if let Err(error) = self.send_line(&line, None) {
             if let Ok(mut guard) = self.shared.slots.lock() {
                 guard.remove(&id);
@@ -600,6 +610,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         dir
+    }
+
+    #[test]
+    fn cancelled_prompt_never_starts_the_sidecar() {
+        let engine = SidecarEngine::new();
+        let cancel = AtomicBool::new(true);
+        let error = engine
+            .request_cancellable("session/prompt", Value::Null, &cancel)
+            .unwrap_err();
+        assert_eq!(error.code, crate::acp::AcpErrorCode::Cancelled);
+        assert_eq!(engine.generation(), 0);
+        assert!(engine.shared.slots.lock().unwrap().is_empty());
     }
 
     #[test]

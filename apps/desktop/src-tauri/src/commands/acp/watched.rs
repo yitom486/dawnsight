@@ -4,7 +4,7 @@ mod chapter;
 mod search;
 pub(crate) use search::SearchCursor;
 pub(crate) mod series;
-use crate::commands::story::watched::StoryRecall;
+use crate::commands::story::{knowledge::replay::track, watched::StoryRecall};
 use crate::state::replay::{WatchedAnswer, WatchedPlan};
 use crate::{
     acp::{AcpClientSettings, AcpError, AgentProfilesHint},
@@ -35,6 +35,8 @@ pub(crate) struct Question {
     text: String,
     #[serde(default)]
     sources: Vec<series::Source>,
+    #[serde(default)]
+    allow_frames: bool,
     #[serde(default)]
     page: Option<search::Step>,
 }
@@ -72,6 +74,11 @@ impl Retrieval {
             .ok_or_else(search::expired)?
             .index(count)
     }
+}
+
+fn covers(db: &dawnsight_library::Database, file: &FileRevision, start: u64, end: u64) -> bool {
+    db.watched(&media_key(file))
+        .is_ok_and(|coverage| coverage.covers(start, end))
 }
 
 fn stale() -> AcpError {
@@ -136,6 +143,12 @@ async fn run(
     }
     if q.sources.len() > 3 {
         return Err(AcpError::bad_request("最多同时添加三集"));
+    }
+    if q.allow_frames {
+        let (_, settings) = agent
+            .as_ref()
+            .ok_or_else(|| AcpError::bad_request("本地搜索不能请求画面"))?;
+        super::visual::authorize(settings)?;
     }
     let mut chapter = None;
     let query = if agent.is_some() {
@@ -274,6 +287,11 @@ async fn run(
                 )
                 .map_err(|_| rejected())?
             };
+            let visual_track = if q.allow_frames {
+                Some(track(&q.subtitle_choice_id).ok_or_else(rejected)?)
+            } else {
+                None
+            };
             let mut offer = WatchedOffer::prepare(
                 &snapshot,
                 &media,
@@ -289,6 +307,9 @@ async fn run(
             }
             story = recall.and_then(|r| r.used(offer.hint_ids()));
             let verify = || {
+                if visual_track.is_some() && track(&q.subtitle_choice_id) != visual_track {
+                    return Err(rejected());
+                }
                 if let Some(r) = &story {
                     r.verify_single(&state, &db, &q.media_path, &file)
                         .map_err(|_| rejected())?;
@@ -297,11 +318,26 @@ async fn run(
             };
             verify()?;
             let selected = if let Some((profiles, settings)) = &agent {
+                let prompt = offer.question_prompt(q.allow_frames);
+                let catalog = offer.catalog().map_err(|_| rejected())?;
+                let mut capture = |req: &crate::mcp::replay::FrameRequest,
+                                   cancelled: &dyn Fn() -> bool| {
+                    offer.frame(
+                        req,
+                        |file, start, end| verify().is_ok() && covers(&db, file, start, end),
+                        cancelled,
+                    )
+                };
                 let output = lease.ask(
                     profiles,
                     settings,
-                    offer.prompt(),
-                    offer.catalog().map_err(|_| rejected())?,
+                    prompt,
+                    catalog,
+                    if q.allow_frames {
+                        Some(&mut capture)
+                    } else {
+                        None
+                    },
                 )?;
                 verify()?;
                 offer.select(&media, &output)
@@ -321,11 +357,30 @@ async fn run(
             series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             check()?;
             let selected = if let Some((profiles, settings)) = &agent {
+                let prompt = offer.question_prompt(q.allow_frames);
+                let catalog = offer.catalog().map_err(|_| rejected())?;
+                let mut capture = |req: &crate::mcp::replay::FrameRequest,
+                                   cancelled: &dyn Fn() -> bool| {
+                    offer.frame(
+                        req,
+                        |file, start, end| {
+                            check().is_ok()
+                                && series::verify(&state, &scope, &q.media_path, story.as_ref())
+                                    .is_ok_and(|db| covers(&db, file, start, end))
+                        },
+                        cancelled,
+                    )
+                };
                 let output = lease.ask(
                     profiles,
                     settings,
-                    offer.prompt(),
-                    offer.catalog().map_err(|_| rejected())?,
+                    prompt,
+                    catalog,
+                    if q.allow_frames {
+                        Some(&mut capture)
+                    } else {
+                        None
+                    },
                 )?;
                 check()?;
                 offer.select(&output)

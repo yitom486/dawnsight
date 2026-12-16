@@ -4,9 +4,11 @@ use super::{
     config, isolated::IsolatedSession, updates::project_session_update, AcpClientSettings,
     AcpError, AcpEvent, AcpService, AgentProfilesHint, SidecarEngine,
 };
-use dawnsight_core::tool_contract::{TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT};
+use dawnsight_core::tool_contract::{
+    TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT, TOOL_WATCHED_FRAME,
+};
 use dawnsight_mcp::{
-    replay::{WatchedCatalog, MAX_WATCHED_RESPONSE_BYTES},
+    replay::{FrameInbox, FrameRequest, WatchedCatalog, MAX_WATCHED_RESPONSE_BYTES},
     McpToolProfile, CONTEXT_FILE_ENV, MCP_SUBCOMMAND, TOOL_PROFILE_ENV,
 };
 use serde_json::{json, Value};
@@ -21,7 +23,13 @@ use std::{
 
 const SERVER: &str = "dawnsight-watched";
 
-fn private_server(catalog: WatchedCatalog) -> std::io::Result<(tempfile::TempDir, Value)> {
+pub(crate) type FrameReader<'a> =
+    dyn FnMut(&FrameRequest, &dyn Fn() -> bool) -> Option<Vec<u8>> + 'a;
+
+fn private_server(
+    catalog: WatchedCatalog,
+    visual: bool,
+) -> std::io::Result<(tempfile::TempDir, Value)> {
     // The ACP working directory must not contain a browsable transcript.
     let mut builder = tempfile::Builder::new();
     builder.prefix("dawnsight-evidence-");
@@ -37,12 +45,17 @@ fn private_server(catalog: WatchedCatalog) -> std::io::Result<(tempfile::TempDir
     // A libtest binary cannot dispatch --dawnsight-mcp.
     #[cfg(test)]
     let executable = evaluation::desktop_binary()?;
+    let profile = if visual {
+        McpToolProfile::WatchedVisual
+    } else {
+        McpToolProfile::Watched
+    };
     let server = json!({"name":SERVER,
         "command":executable.to_str().ok_or_else(||std::io::Error::other("invalid executable path"))?,
         "args":[MCP_SUBCOMMAND],
         "env":[
             {"name":CONTEXT_FILE_ENV,"value":path.to_str().ok_or_else(||std::io::Error::other("invalid catalog path"))?},
-            {"name":TOOL_PROFILE_ENV,"value":McpToolProfile::Watched.env_value()}
+            {"name":TOOL_PROFILE_ENV,"value":profile.env_value()}
         ]
     });
     Ok((dir, server))
@@ -51,7 +64,10 @@ fn private_server(catalog: WatchedCatalog) -> std::io::Result<(tempfile::TempDir
 // Notifications are not permission requests. Accept only calls that can be
 // attributed to this turn's server, including interleaved progress updates.
 #[derive(Default)]
-struct Calls(HashMap<String, String>);
+struct Calls {
+    active: HashMap<String, String>,
+    frames: bool,
+}
 impl Calls {
     fn observe(&mut self, u: &Value) -> Result<(), AcpError> {
         let denied = || AcpError::bad_request("无法核验本次已看台词查询");
@@ -63,14 +79,20 @@ impl Calls {
         if u["sessionUpdate"] == "tool_call" {
             let tool = raw["tool"]
                 .as_str()
-                .filter(|s| matches!(*s, TOOL_SEARCH_WATCHED | TOOL_WATCHED_CONTEXT))
+                .filter(|s| {
+                    matches!(*s, TOOL_SEARCH_WATCHED | TOOL_WATCHED_CONTEXT)
+                        || (self.frames && *s == TOOL_WATCHED_FRAME)
+                })
                 .ok_or_else(denied)?;
-            if raw["type"] != "mcpToolCall" || raw["server"] != SERVER || self.0.contains_key(id) {
+            if raw["type"] != "mcpToolCall"
+                || raw["server"] != SERVER
+                || self.active.contains_key(id)
+            {
                 return Err(denied());
             }
-            self.0.insert(id.into(), tool.into());
+            self.active.insert(id.into(), tool.into());
         } else {
-            let name = self.0.get(id).ok_or_else(denied)?;
+            let name = self.active.get(id).ok_or_else(denied)?;
             if !raw.is_null()
                 && (raw["type"] != "mcpToolCall"
                     || raw["server"] != SERVER
@@ -80,7 +102,7 @@ impl Calls {
             }
         }
         if matches!(u["status"].as_str(), Some("completed" | "failed")) {
-            self.0.remove(id);
+            self.active.remove(id);
         }
         Ok(())
     }
@@ -165,6 +187,34 @@ impl Lease {
         settings: &AcpClientSettings,
         prompt: String,
         catalog: WatchedCatalog,
+        frames: Option<&mut FrameReader<'_>>,
+    ) -> Result<String, AcpError> {
+        self.private_prompt(profiles, settings, prompt, Some(catalog), frames)
+    }
+
+    /// A fresh tool-free session per transcript block. The owner uses a
+    /// dedicated Turns instance, independent of watched questions and chat.
+    pub(crate) fn analyze_subtitles(
+        &self,
+        profiles: &AgentProfilesHint,
+        model: Option<&str>,
+        prompt: String,
+    ) -> Result<String, AcpError> {
+        let settings = AcpClientSettings {
+            model_id: model.map(str::to_owned),
+            reasoning_effort: None,
+            ..Default::default()
+        };
+        self.private_prompt(profiles, &settings, prompt, None, None)
+    }
+
+    fn private_prompt(
+        &self,
+        profiles: &AgentProfilesHint,
+        settings: &AcpClientSettings,
+        prompt: String,
+        catalog: Option<WatchedCatalog>,
+        frames: Option<&mut FrameReader<'_>>,
     ) -> Result<String, AcpError> {
         self.check()?;
         let profile = AcpService::resolve_profile(profiles, Some(&profiles.active_profile_id))?;
@@ -172,8 +222,15 @@ impl Lease {
             .prefix("dawnsight-question-")
             .tempdir()
             .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
-        let (evidence, server) = private_server(catalog)
-            .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
+        let analysis = catalog.is_none();
+        let (evidence, server) = match catalog {
+            Some(catalog) => {
+                let (dir, server) = private_server(catalog, frames.is_some())
+                    .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
+                (Some(dir), Some(server))
+            }
+            None => (None, None),
+        };
         self.check()?;
         let engine = &self.1.engine;
         let (tx, rx) = mpsc::channel();
@@ -190,14 +247,19 @@ impl Lease {
                     &session,
                 )
             });
+            let catalog_path = evidence
+                .as_ref()
+                .map(|dir| dawnsight_mcp::snapshot_path_for_cwd(dir.path()));
             let output = self.collect(
                 &rx,
                 &session,
                 || worker.is_finished(),
                 Duration::from_secs(90),
+                catalog_path.as_deref().zip(frames),
+                analysis,
             );
             // Revoke new lookups before waiting for cancellation or teardown.
-            let cleanup = evidence.close();
+            let cleanup = evidence.map(tempfile::TempDir::close).transpose();
             if output.is_err() {
                 self.1.cancelled.store(true, Ordering::SeqCst);
                 if let Some(id) = session.lock().ok().and_then(|slot| slot.clone()) {
@@ -264,7 +326,7 @@ impl Lease {
         profile: &super::AgentProfileInput,
         settings: &AcpClientSettings,
         prompt: String,
-        server: Value,
+        server: Option<Value>,
         session: &Mutex<Option<String>>,
     ) -> Result<(), AcpError> {
         self.check()?;
@@ -278,8 +340,9 @@ impl Lease {
             engine.request_on_generation(method, params, Duration::from_secs(90), generation)
         };
         request("client/connect", params)?;
+        let analysis = server.is_none();
         let mut options = json!({
-            "resumeSessionId":null, "mcpServers":[server], "trustedMcpTools":[],
+            "resumeSessionId":null, "mcpServers":server.into_iter().collect::<Vec<_>>(), "trustedMcpTools":[],
             "codeMode":"off", "suppressReplayUpdates":true
         });
         if profile.kind == super::AgentKind::Codex {
@@ -292,10 +355,11 @@ impl Lease {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| AcpError::protocol(None))?;
         *session.lock().map_err(|_| AcpError::internal(None))? = Some(id.to_owned());
-        if opened
-            .pointer("/openReport/mcpStatus")
-            .and_then(Value::as_str)
-            != Some("accepted")
+        if !analysis
+            && opened
+                .pointer("/openReport/mcpStatus")
+                .and_then(Value::as_str)
+                != Some("accepted")
         {
             return Err(AcpError::bad_request(
                 "当前助手未接入已看台词查询，请检查助手配置",
@@ -304,8 +368,19 @@ impl Lease {
         let mut advertised = config::response_options(&opened)?;
         if let Some(selection) = settings.model_selection() {
             if !selection.model_id.is_empty() {
-                let params = json!({"sessionId":id,"configId":config::model_config_id(&advertised),"value":selection.model_id});
-                advertised = config::response_options(&request("session/set_config", params)?)?;
+                if !analysis
+                    || advertised.current_model_id.as_deref() != Some(selection.model_id.as_str())
+                {
+                    let params = json!({"sessionId":id,"configId":config::model_config_id(&advertised),"value":selection.model_id});
+                    advertised = config::response_options(&request("session/set_config", params)?)?;
+                }
+                if analysis
+                    && advertised.current_model_id.as_deref() != Some(selection.model_id.as_str())
+                {
+                    return Err(AcpError::bad_request(
+                        "未能确认所选补录模型，已停止发送字幕",
+                    ));
+                }
             }
             if let Some(effort) = selection.reasoning_effort {
                 if let Some(key) = config::effort_config_id(&advertised, &effort) {
@@ -336,16 +411,37 @@ impl Lease {
         session: &Mutex<Option<String>>,
         finished: impl Fn() -> bool,
         timeout: Duration,
+        mut frames: Option<(&std::path::Path, &mut FrameReader<'_>)>,
+        analysis: bool,
     ) -> Result<String, AcpError> {
         let deadline = Instant::now() + timeout;
         let mut text = String::new();
-        let mut calls = Calls::default();
+        let mut calls = Calls {
+            frames: frames.is_some(),
+            ..Default::default()
+        };
+        let mut inbox = FrameInbox::default();
         loop {
             self.check()?;
             if Instant::now() >= deadline {
-                return Err(AcpError::bad_request("已看问答超时，请稍后重试"));
+                return Err(AcpError::bad_request(if analysis {
+                    "补录分析超时，请稍后重试"
+                } else {
+                    "已看问答超时，请稍后重试"
+                }));
             }
             let done = finished();
+            if !done {
+                if let Some((path, handler)) = &mut frames {
+                    inbox
+                        .poll(path, |req| {
+                            handler(req, &|| {
+                                self.check().is_err() || Instant::now() >= deadline || finished()
+                            })
+                        })
+                        .map_err(|_| AcpError::visual_unavailable("本轮画面查询已中断"))?;
+                }
+            }
             let note = match rx.recv_timeout(if done {
                 Duration::ZERO
             } else {
@@ -357,7 +453,7 @@ impl Lease {
             };
             let params = &note["params"];
             if note["notification"] != "session/update" {
-                return Err(AcpError::bad_request("已看问答不允许请求额外权限"));
+                return Err(AcpError::bad_request("本次任务不允许请求额外权限"));
             }
             let id = session.lock().map_err(|_| AcpError::internal(None))?;
             if id.is_none()
@@ -372,6 +468,9 @@ impl Lease {
                 update["sessionUpdate"].as_str(),
                 Some("tool_call" | "tool_call_update")
             ) {
+                if analysis {
+                    return Err(AcpError::bad_request("字幕补录不允许调用额外工具"));
+                }
                 calls.observe(update)?;
                 #[cfg(test)]
                 if update["sessionUpdate"] == "tool_call" {
@@ -385,14 +484,20 @@ impl Lease {
             }
             for event in project_session_update(params) {
                 if let AcpEvent::AgentMessage { text: chunk } = event {
-                    if text.len() + chunk.len() > MAX_WATCHED_RESPONSE_BYTES {
+                    if text.len() + chunk.len()
+                        > if analysis {
+                            32768
+                        } else {
+                            MAX_WATCHED_RESPONSE_BYTES
+                        }
+                    {
                         return Err(AcpError::no_output(None));
                     }
                     text.push_str(&chunk);
                 }
             }
         }
-        if !calls.0.is_empty() {
+        if !calls.active.is_empty() {
             return Err(AcpError::no_output(None));
         }
         Ok(text)
@@ -417,6 +522,14 @@ mod tests {
         let end = |id: &str| json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"});
         assert!(calls.observe(&end("unknown")).is_err());
         assert!(calls
+            .observe(&start("frame", SERVER, TOOL_WATCHED_FRAME))
+            .is_err());
+        calls.frames = true;
+        calls
+            .observe(&start("frame", SERVER, TOOL_WATCHED_FRAME))
+            .unwrap();
+        calls.observe(&end("frame")).unwrap();
+        assert!(calls
             .observe(&start("id", "other", TOOL_SEARCH_WATCHED))
             .is_err());
         assert!(calls
@@ -433,7 +546,7 @@ mod tests {
         assert!(calls.observe(&switched).is_err());
         calls.observe(&end("second")).unwrap();
         calls.observe(&end("first")).unwrap();
-        assert!(calls.0.is_empty());
+        assert!(calls.active.is_empty());
     }
 
     #[test]
@@ -468,13 +581,13 @@ mod tests {
         ] {
             tx.send(json!({"notification":"session/update","params":{"sessionId":id,"isReplay":replay,"update":{"sessionUpdate":"agent_message_chunk","content":[{"type":"text","text":text}]}}})).unwrap();
         }
-        let read = || lease.collect(&rx, &session, || true, Duration::from_secs(1));
+        let read = || lease.collect(&rx, &session, || true, Duration::from_secs(1), None, false);
         assert_eq!(read().unwrap(), "ok");
         tx.send(json!({"notification":"permission/request"}))
             .unwrap();
         assert!(read().is_err());
         assert!(lease
-            .collect(&rx, &session, || false, Duration::ZERO)
+            .collect(&rx, &session, || false, Duration::ZERO, None, false)
             .is_err());
     }
 }

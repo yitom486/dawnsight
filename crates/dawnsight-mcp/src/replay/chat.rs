@@ -1,10 +1,12 @@
 //! One live answer owns one set of references. Chat history is display only.
+mod visual;
 use super::*;
 use serde_json::json;
 
 pub struct ReplayOffer {
     turn: ReplayTurn,
     pub hint: String,
+    visual: Vec<Citation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +26,8 @@ pub struct DialoguePreview {
     start_ms: u64,
     end_ms: u64,
     quote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) visual: Option<bool>,
 }
 
 pub struct ReplayPlan {
@@ -33,6 +37,51 @@ pub struct ReplayPlan {
 
 fn policy() -> ToolPolicy {
     ToolPolicy::new(McpToolProfile::Chat)
+}
+
+fn visual_hint(
+    start: u64,
+    end: u64,
+    frames: &[dawnsight_media::frame_capture::ClipFrame; 4],
+) -> String {
+    let times = frames
+        .each_ref()
+        .map(|frame| (start + frame.offset_ms).to_string())
+        .join("、");
+    let changes = frames
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, frame)| frame.abrupt_change)
+        .map(|(i, _)| format!("第{i}和第{}张", i + 1))
+        .collect::<Vec<_>>();
+    let mut hint = format!("｜附图按时间顺序取自本集 {start}–{end} 毫秒的同一片段，4 张图的取样位置约为 {times} 毫秒。");
+    if !changes.is_empty() {
+        hint.push_str(&format!("{}之间检测到大范围画面变化，可能是切镜、遮挡或光照变化，人物或物件是否相同需另行核对。",changes.join("、")));
+    }
+    let comparisons = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, frame)| {
+            let cue = frame.comparison?;
+            let [x, y] = cue.earlier_xy;
+            let [u, v] = cue.later_xy;
+            Some(format!(
+                "第{}张（{x}%,{y}%）与第{}张（{u}%,{v}%）",
+                cue.earlier_index + 1,
+                i + 1
+            ))
+        })
+        .collect::<Vec<_>>();
+    if !comparisons.is_empty() {
+        hint.push_str("可对照这些局部纹理（从左上角量起，横向、纵向百分比）");
+        hint.push_str(&comparisons.join("、"));
+        hint.push_str("。相似处也可能是背景或重复图案，不能单凭相似认定身份或连续动作。");
+    }
+    hint.push_str(
+        "请区分可见细节和推测，取样间隔不固定，帧间的动作未必完整。若无法读取图片，请明确说明。",
+    );
+    hint
 }
 
 impl ReplayOffer {
@@ -57,7 +106,11 @@ impl ReplayOffer {
         }
         refs.reverse();
         let hint = format!("｜本轮台词引用(startMs=sourceRef) {}", refs.join(" "));
-        Ok(Self { turn, hint })
+        Ok(Self {
+            turn,
+            hint,
+            visual: vec![],
+        })
     }
 
     pub fn bind(
@@ -65,6 +118,30 @@ impl ReplayOffer {
         active: &MediaSource,
         text: &str,
     ) -> Option<(ReplayPreview, Option<ReplayPlan>)> {
+        if !self.visual.is_empty() {
+            if text.trim().is_empty() {
+                return None;
+            }
+            // Only the exported clips may be replayed, in their original order.
+            let candidates = self
+                .visual
+                .iter()
+                .enumerate()
+                .map(|(i, source)| {
+                    let label = match (self.visual.len(), i) {
+                        (1, _) => "本次发送的 4 张画面",
+                        (_, 0) => "较早画面 · 第 1、2 张",
+                        _ => "刚才画面 · 第 3、4 张",
+                    };
+                    json!({
+                        "mediaId":source.media_id, "sourceRef":source.source_ref,
+                        "startMs":source.start_ms, "endMs":source.end_ms,
+                        "claim":"visual", "explanation":label
+                    })
+                })
+                .collect();
+            return self.turn.finish(active, candidates);
+        }
         let mut candidates = Vec::new();
         for item in references(text) {
             let Some(key) = item["sourceRef"].as_str() else {
@@ -104,7 +181,7 @@ impl ReplayTurn {
         if candidates.is_empty() {
             return None;
         }
-        let answer = self.resolve(active, policy(), None, "", &candidates);
+        let answer = self.resolve(active, self.policy, None, "", &candidates);
         let preview = ReplayPreview {
             id: self.media_id.clone(),
             total_ms: answer.total_ms,
@@ -113,6 +190,7 @@ impl ReplayTurn {
                 .into_iter()
                 .map(|segment| DialoguePreview {
                     episode: None,
+                    visual: (segment.source.claim == Claim::Visual).then_some(true),
                     start_ms: segment.source.start_ms,
                     end_ms: segment.source.end_ms,
                     quote: segment.explanation,
@@ -144,6 +222,14 @@ impl ReplayTurn {
 }
 
 impl ReplayPlan {
+    pub fn visual_file(&self) -> Option<&FileRevision> {
+        self.turn
+            .entries
+            .values()
+            .any(|entry| matches!(entry.proof, Proof::Video))
+            .then_some(&self.turn.revision)
+    }
+
     pub fn watch_scope(&self) -> Option<(WatchMode, &FileRevision)> {
         self.turn
             .watched
@@ -168,7 +254,9 @@ impl ReplayPlan {
             Some(i) => std::slice::from_ref(self.candidates.get(i).ok_or(Reason::InvalidRange)?),
             None => self.candidates.as_slice(),
         };
-        let answer = self.turn.resolve(active, policy(), None, "", selected);
+        let answer = self
+            .turn
+            .resolve(active, self.turn.policy, None, "", selected);
         if let Some(o) = answer.omitted.first() {
             return Err(o.reason);
         }
@@ -234,4 +322,51 @@ fn references(text: &str) -> Vec<Value> {
         }
     }
     refs
+}
+
+// Allow a small delay for the latest player tick, never fill holes in coverage.
+pub(super) fn recent_interval(
+    coverage: &dawnsight_library::WatchCoverage,
+    anchor: u64,
+) -> Result<(u64, u64), Reason> {
+    let &(left, right) = coverage
+        .intervals()
+        .iter()
+        .rev()
+        .find(|&&(a, _)| a < anchor)
+        .ok_or(Reason::InsufficientViewing)?;
+    let end = right.min(anchor);
+    let start = left.max(end.saturating_sub(4000));
+    if anchor - end > 750 || end - start < 1000 {
+        return Err(Reason::InsufficientViewing);
+    }
+    Ok((start, end))
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::visual_hint;
+    use dawnsight_media::frame_capture::{ClipFrame, VisualLink};
+
+    #[test]
+    fn visual_hint_labels_actual_image_ordinals_and_never_invents_missing_matches() {
+        let mut frames = std::array::from_fn(|i| ClipFrame {
+            offset_ms: i as u64 * 500,
+            jpeg: Vec::new(),
+            abrupt_change: i == 1 || i == 3,
+            comparison: None,
+        });
+        let no_match = visual_hint(2000, 4000, &frames);
+        assert!(no_match.contains("大范围画面变化"));
+        assert!(!no_match.contains("局部纹理"));
+        frames[3].comparison = Some(VisualLink {
+            earlier_index: 0,
+            earlier_xy: [25, 31],
+            later_xy: [69, 52],
+        });
+        let hint = visual_hint(2000, 4000, &frames);
+        assert!(hint.contains("第1张（25%,31%）与第4张（69%,52%）"));
+        assert!(hint.contains("不能单凭相似认定身份或连续动作"));
+        assert!(hint.contains("2000、2500、3000、3500"));
+    }
 }

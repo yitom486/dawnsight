@@ -280,3 +280,26 @@ it("keeps the interpretation and its sources under the same watch and search sco
   expect(screen.queryByText("原句 1")).toBeNull();
   expect(ask).toHaveBeenCalledOnce();
 });
+
+it("grants frames for one AI question only and never for local search", async () => {
+  ask.mockResolvedValue(replay);
+  search.mockResolvedValue(null);
+  mount();
+  const toggle = () => screen.getByRole("button", { name: "本次允许 AI 查画面" });
+  fireEvent.click(toggle());
+  submit();
+  await screen.findByText("门铃响了。");
+  expect(ask.mock.calls[0][0].allowFrames).toBe(true);
+  expect(toggle()).toHaveAttribute("aria-pressed", "false");
+  submit();
+  await waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  expect(ask.mock.calls[1][0]).not.toHaveProperty("allowFrames");
+  await screen.findByText("门铃响了。");
+  fireEvent.click(toggle());
+  fireEvent.click(screen.getByText("本地搜索"));
+  expect(screen.queryByText(/允许 AI 查画面/)).toBeNull();
+  fireEvent.change(screen.getByLabelText("搜索已看台词"), { target: { value: "门铃" } });
+  fireEvent.click(screen.getByText("搜索"));
+  await waitFor(() => expect(search).toHaveBeenCalledOnce());
+  expect(search.mock.calls[0][0]).not.toHaveProperty("allowFrames");
+});

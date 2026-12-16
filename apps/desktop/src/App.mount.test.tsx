@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -165,5 +165,42 @@ describe("App online media mount", () => {
     expect(
       await screen.findByText("尚未打开在线媒体。"),
     ).toBeInTheDocument();
+  });
+
+  it("opens and resizes fullscreen AI without seeking, replacing the session or changing windowed width", async () => {
+    const user = userEvent.setup();
+    const surface = screen.getByLabelText("Native video surface");
+    const width = screen.getByRole("separator", { name: "调整右侧面板宽度" }).getAttribute("aria-valuenow");
+    act(() => useUiStore.setState({ fullscreen: true }));
+    expect(screen.queryByRole("separator", { name: "调整右侧面板宽度" })).toBeNull();
+    const chrome = screen.getByLabelText("全屏顶部控制区");
+    const toggle = within(chrome).getByRole("button", { name: "打开 AI 对话" });
+    await user.click(toggle);
+    const dock = screen.getByRole("complementary", { name: "AI 对话" });
+    const handle = screen.getByRole("separator", { name: "调整右侧面板宽度" });
+    fireEvent.pointerDown(handle, { button: 0, clientX: 700, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientX: 620, pointerId: 1 });
+    const wider = Number(width) + 80;
+    expect(dock.style.width).toBe(`${wider}px`);
+    const seek = vi.spyOn(usePlayerStore.getState(), "seek");
+    act(() => usePlayerStore.setState({ status: "Paused" }));
+    fireEvent.keyDown(handle, { key: "ArrowRight", code: "ArrowRight" });
+    expect(dock.style.width).toBe(`${wider - 12}px`);
+    expect(seek).not.toHaveBeenCalled();
+    seek.mockRestore();
+    act(() => useUiStore.setState({ fullscreen: false }));
+    expect(dock.style.width).toBe(`${width}px`);
+    act(() => useUiStore.setState({ fullscreen: true }));
+    expect(screen.getByRole("complementary", { name: "AI 对话" })).toBe(dock);
+    expect(dock.style.width).toBe(`${wider - 12}px`);
+    expect(screen.getByLabelText("Native video surface")).toBe(surface);
+    const exit = vi.spyOn(useUiStore.getState(), "setFullscreen").mockResolvedValue(undefined);
+    await user.keyboard("{Escape}");
+    expect(dock).toHaveAttribute("inert");
+    expect(exit).not.toHaveBeenCalled();
+    expect(screen.queryByRole("separator", { name: "调整右侧面板宽度" })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(exit).toHaveBeenCalledWith(false);
+    exit.mockRestore();
   });
 });

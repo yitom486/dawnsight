@@ -27,7 +27,7 @@ export function ReplayAnswer({ replay, interpretation }: {
     <div className="flex min-w-0 flex-col items-start gap-1 text-xs">
       {interpretation?.length ? (
         <section aria-label="AI 解读" className="mb-2 w-full space-y-3">
-          <p className="font-medium text-muted-foreground">AI 解读 · 推断请对照原句</p>
+          <p className="font-medium text-muted-foreground">AI 解读 · 推断请对照{replay.segments.some((s) => s.visual) ? "原片" : "原句"}</p>
           {interpretation.map(({ text, sources }, i) => (
             <div key={i} className="space-y-1">
               <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
@@ -65,7 +65,7 @@ export function ReplayAnswer({ replay, interpretation }: {
         >
           <span className="shrink-0 tabular-nums text-muted-foreground">
             {interpretation?.length ? `${index + 1} · ` : ""}
-            {item.episode ? `第${item.episode[0]}季 第${item.episode[1]}集` : "本集字幕"} {formatTime(item.startMs)}–{formatTime(item.endMs)}
+            {item.episode ? `第${item.episode[0]}季 第${item.episode[1]}集${item.visual ? " · 已取帧" : ""}` : item.visual ? "本集画面" : "本集字幕"} {formatTime(item.startMs)}–{formatTime(item.endMs)}
           </span>
           <span className="line-clamp-2">{item.quote}</span>
         </Button>

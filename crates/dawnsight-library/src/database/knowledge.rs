@@ -159,7 +159,7 @@ mod tests {
         let mut db = Database::open_in_memory().unwrap();
         db.connection.execute_batch("
         DROP TABLE story_character_knowledge;
-        DELETE FROM schema_migrations WHERE version=10;
+        DELETE FROM schema_migrations WHERE version>=10;
         INSERT INTO story_entities(id,series_stable_id,kind,canonical_key,display_name,source,created_at_ms,updated_at_ms)
         VALUES(1,'s','character','one','甲','user',1,1),(2,'s','character','two','乙','user',1,1),
               (3,'other','character','one','甲','user',1,1),(4,'s','place','three','家','user',1,1);
@@ -174,7 +174,7 @@ mod tests {
         .unwrap();
         db.migrate().unwrap();
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 10);
+        assert_eq!(db.schema_version().unwrap(), crate::CURRENT_SCHEMA_VERSION);
         assert!(db.character_knowledge("s", FullSeries).unwrap().is_empty());
         db
     }

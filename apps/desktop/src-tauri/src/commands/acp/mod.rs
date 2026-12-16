@@ -3,6 +3,7 @@ pub(crate) mod watched;
 
 #[cfg(test)]
 mod tests;
+mod visual;
 mod watch_feed;
 
 use std::str::FromStr;
@@ -269,6 +270,8 @@ pub async fn acp_prompt(
     client_settings: Option<AcpClientSettings>,
     profiles: AgentProfilesHint,
     on_event: Channel<AcpEvent>,
+    visual_revision: Option<u64>,
+    visual_recall: Option<bool>,
     task_id: Option<String>,
 ) -> Result<String, AcpError> {
     let acp = state.acp.clone();
@@ -276,6 +279,22 @@ pub async fn acp_prompt(
     let snapshots = state.prompt_snapshots.clone();
     let ytdl = state.ytdl.clone();
     let settings = client_settings.unwrap_or_default();
+    let recall = visual_recall.unwrap_or(false);
+    if visual_revision.is_some() || recall {
+        if visual_revision.is_none()
+            || task_id.is_some()
+            || images.as_ref().is_some_and(|v| !v.is_empty())
+            || !context
+                .as_ref()
+                .and_then(|c| c.media_path.as_deref())
+                .is_some_and(|path| std::path::Path::new(path).is_absolute())
+        {
+            return Err(AcpError::visual_unavailable(
+                "请在本地视频普通对话中单独发送画面",
+            ));
+        }
+        visual::authorize(&settings)?;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let session_cwd = resolve_agent_workspace(cwd.as_deref())?;
         let (mut snapshot, media_changed) = adapter::build_prompt_snapshot(
@@ -398,29 +417,50 @@ pub async fn acp_prompt(
             }
         } else {
             let host = app.state::<AppState>();
-            let mut offer = host
-                .with_player(|p| Ok(p.local_media()))
-                .ok()
-                .flatten()
-                .and_then(|(epoch, media)| {
-                    crate::mcp::replay::ReplayOffer::prepare(&snapshot, &media)
-                        .ok()
-                        .map(|offer| (epoch, offer))
-                });
-            let mut prompt_text = fold_context_text(&context, text);
-            if let Some((_, offer)) = &offer {
-                let at = prompt_text.find('\n').unwrap_or(prompt_text.len());
-                prompt_text.insert_str(at, &offer.hint);
-            }
-            acp.prompt(
-                prompt_text,
+            let offer = std::cell::Cell::new(None);
+            // Keep the visual question free of local paths, track IDs and
+            // episode synopses. The agent can still use normal chat tools.
+            let mut prompt_text = if visual_revision.is_some() {
+                format!("【当前媒体】本集画面\n{text}")
+            } else {
+                let prompt = fold_context_text(&context, text);
+                if prompt.trim().is_empty() && images.is_empty() {
+                    return Err(AcpError::bad_request("消息不能为空"));
+                }
+                crate::acp::model::validate_prompt_images(&images)?;
+                prompt
+            };
+            acp.prompt_prepared(
                 cwd,
                 profile_id,
-                images,
                 saved_session,
                 settings,
                 profiles,
                 PromptKind::FreeChat,
+                |settings, cancel| {
+                    let (prepared, images) = if let Some(revision) = visual_revision {
+                        let (epoch, prepared, frames) =
+                            visual::prepare(&host, &snapshot, revision, settings, recall, cancel)?;
+                        (Some((epoch, prepared)), frames)
+                    } else {
+                        let dialogue = host
+                            .with_player(|p| Ok(p.local_media()))
+                            .ok()
+                            .flatten()
+                            .and_then(|(epoch, media)| {
+                                crate::mcp::replay::ReplayOffer::prepare(&snapshot, &media)
+                                    .ok()
+                                    .map(|offer| (epoch, offer))
+                            });
+                        (dialogue, images)
+                    };
+                    if let Some((_, source)) = &prepared {
+                        let at = prompt_text.find('\n').unwrap_or(prompt_text.len());
+                        prompt_text.insert_str(at, &source.hint);
+                    }
+                    offer.set(prepared);
+                    Ok((prompt_text, images))
+                },
                 |mut event| {
                     if let AcpEvent::Finished {
                         text,

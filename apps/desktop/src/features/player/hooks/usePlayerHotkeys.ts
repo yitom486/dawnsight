@@ -20,6 +20,7 @@ export function usePlayerHotkeys() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (isTypingTarget(event.target)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
@@ -28,14 +29,12 @@ export function usePlayerHotkeys() {
       const chat = useChatUiStore.getState();
 
       if (event.key === "Escape") {
+        // ChatDock owns Escape while open, including when typing. One key
+        // must never both close the dock and leave fullscreen.
+        if (chat.chatOpen) return;
         if (ui.fullscreen) {
           event.preventDefault();
           void ui.setFullscreen(false);
-          return;
-        }
-        if (chat.chatOpen) {
-          event.preventDefault();
-          chat.closeChat();
           return;
         }
         if (chat.acpResponding) {

@@ -1,9 +1,12 @@
 // Loaded only by the isolated test server, before React hydrates its stores.
 (() => {
-  const { path, phase } = window.fixture;
+  const { path, phase, recall } = window.fixture;
   // Never seed a normal browser profile or overwrite existing desktop data.
-  if (!window.__TAURI_INTERNALS__ || (phase === "play" && localStorage.length > 0)) return;
+  if (!window.__TAURI_INTERNALS__ || (phase !== "reopen" && localStorage.length > 0)) return;
   const report = (body) => fetch("/", { method: "POST", headers: { "X-Replay-Test": window.fixture.token }, body });
+  const marked = async name => (await fetch("/" + name, {
+    headers: { "X-Replay-Test": window.fixture.token },
+  })).status === 204;
   const state = () => window.__TAURI_INTERNALS__.invoke("player_get_state");
   const button = (label) => document.querySelector('button[aria-label="' + label + '"]');
   const byText = (text) => [...document.querySelectorAll("button")].find(b => b.textContent.includes(text));
@@ -21,7 +24,7 @@
     }
     throw Error("Timeout waiting for " + name);
   }
-  if (phase === "play") {
+  if (phase !== "reopen") {
     localStorage.setItem("dawnsight-session", JSON.stringify({
       state: { lastPath: path, lastPositionMs: 16000, updatedAt: Date.now() }, version: 0,
     }));
@@ -54,6 +57,304 @@
       const s = await state();
       return s.currentFile === path && s.status === "Paused" && s.durationMs > 30000;
     });
+    if (phase === "backfill") {
+      await atRest(16000);
+      (await wait("archive", () => button("剧情档案") || byText("剧情档案"))).click();
+      const local = async (text) => {
+        const field = await wait("shelf input", () => document.querySelector('input[aria-label="搜索已存字幕"]'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, text);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        (await wait("search saved", () => field.form.querySelector('button[type="submit"]:not(:disabled)'))).click();
+      };
+      const contains = (text) => document.body.innerText.includes(text);
+      (await wait("shelf", () => byText("字幕库"))).click();
+      (await wait("local import", () => byText("本地导入字幕"))).click();
+      (await wait("local six", () => byText("仅本地入库 · 6 集"))).click();
+      (await wait("browse", () => byText("浏览已存字幕"))).click();
+      await wait("all saved lines", () => contains("1–20 / 252 处"));
+      await report("verify local subtitles");
+      byText("下一页").click();
+      await wait("next page", () => contains("21–40 / 252 处") && contains("第1集证词21。"));
+      byText("上一页").click();
+      await wait("previous page", () => contains("1–20 / 252 处") && contains("第1集证词1。"));
+      const tracks = document.querySelector('select[aria-label="选择已存字幕轨道"]');
+      check(tracks.options.length === 7 && tracks.options[1].textContent.includes("242 句"), "wrong saved track count");
+      tracks.value = tracks.options[6].value;
+      tracks.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait("only sixth track", () => contains("1–2 / 2 处") && contains("第6集证词1。") && !contains("第1集证词1。"));
+      const restore = document.querySelector('select[aria-label="选择已存字幕轨道"]');
+      restore.value = "";
+      restore.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait("all six tracks", () => contains("1–20 / 252 处"));
+      await local("证词241 第1集证词242");
+      await wait("wrapped phrase", () => contains("1–1 / 1 处") && contains("第1集证词242。"));
+      byText("看上下文").click();
+      await wait("earlier context", () => contains("第1集证词239。"));
+      check(!contains("第2集证词1。") && !byText("回看原句"), "context leak or false watched credit");
+      await local("第7集");
+      await wait("exclude current", () => contains("没找到匹配的台词"));
+      check(!await marked("agent-calls"), "offline subtitle shelf contacted agent");
+      await report("check local-only import, pagination, split cues and boundaries");
+      (await wait("backfill", () => byText("AI 补录前集"))).click();
+      const models = await wait("small model", () => document.querySelector('select[aria-label="补录模型"] option[value="small"]')?.parentElement);
+      models.value = "small";
+      models.dispatchEvent(new Event("change", { bubbles: true }));
+      const start = await wait("six earlier episodes", () => byText("分析并入库 · 6 集"));
+      check(!document.body.innerText.includes("第 8 集"), "future episode offered");
+      start.click();
+      await wait("episode 2 in progress", () => marked("waiting"));
+      byText("停止补录").click();
+      await wait("backfill interrupted", () => marked("interrupted"));
+      const retry = await wait("five remaining episodes", () => byText("分析并入库 · 5 集"));
+      check(document.body.innerText.includes("已入库 1 集"), "missing partial result");
+      await report("check interruption while processing episode 2 and retry without episode 1");
+      retry.click();
+      (await wait("completed import", () => byText("查看剧情时间线"), 30000)).click();
+      await wait("imported story", () => document.body.innerText.includes("第6集线索"));
+      await atRest(16000);
+      await report("check episode 7 imports earlier episodes using small model");
+      await report("verify analysis");
+      await report("seed shelf aliases");
+      const calls = async () => (await fetch("/agent-calls", {
+        headers: { "X-Replay-Test": window.fixture.token },
+      })).headers.get("X-Agent-Calls");
+      const beforeLinks = await calls();
+      (await wait("search analysis", () => byText("字幕库"))).click();
+      await local("周禾 车票");
+      await wait("literal only", () => contains("1 集 · 1 处") && contains("周禾收好车票。"));
+      check(!contains("阿禾收好车票。"), "implicit alias");
+      byText("联查别名与剧情").click();
+      await wait("alias and original", () => contains("2 集 · 2 处") && contains("周禾 → 阿禾") && contains("阿禾收好车票。"));
+      check(!contains("未来身份") && !byText("回看原句"), "future alias or unexpected viewing credit");
+      (await wait("open title", () => button("跨集查找剧情「第4集线索1」"))).click();
+      await wait("exact title evidence", () => contains("1 集 · 2 处") && contains("第4集证词1。") && contains("标题命中"));
+      await local("线索");
+      await wait("title matches across series", () => contains("6 集 · 14 处"));
+      const linkQuery = { mediaPath: path, text: "线索", related: true, source: null, offset: 0, snapshot: null };
+      const searchLinks = input => window.__TAURI_INTERNALS__.invoke("story_subtitle_search", { input });
+      const previous = await searchLinks(linkQuery);
+      await report("dispute fourth");
+      const changed = await searchLinks({ ...linkQuery, snapshot: previous.snapshot }).then(() => null, e => e);
+      check(changed?.message?.includes("剧集或字幕已变化"), "old claim snapshot accepted");
+      await local("线索");
+      await wait("disputed claim removed", () => contains("5 集 · 12 处") && !contains("第4集线索1"));
+      await local("未来身份");
+      await wait("hidden alias", () => contains("没找到匹配的台词"));
+      check(await calls() === beforeLinks, "shelf search contacted agent");
+      await report("restore fourth");
+      await report("check opt-in aliases, title citations, disputes and unchanged agent calls");
+      byText("返回档案").click();
+      const player = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
+      const invoke = (command, input) => player(command, { input });
+      const query = { mediaPath: path, text: "第6集", source: null, offset: 0, snapshot: null };
+      const returnToShelf = async () => {
+        button("下一个").click();
+        await wait("episode seven", async () => (await state()).currentFile === path && (await state()).durationMs > 30000);
+        // A resume seek can already expose the saved time while mpv is still
+        // waiting. Let the playhead advance, then pause via the normal UI.
+        await wait("episode seven resumed", async () => (await state()).currentTimeMs >= 16000);
+        if ((await state()).status === "Paused") await player("player_play");
+        const resumedAt = (await state()).currentTimeMs;
+        await wait("resume landing", async () => (await state()).currentTimeMs >= resumedAt + 500);
+        key("Space");
+        await wait("paused again", async () => (await state()).status === "Paused");
+        (await wait("return to shelf", () => byText("字幕库"))).click();
+        await local("第6集");
+        await wait("sixth episode results", () => contains("1–2 / 2 处"));
+      };
+      const sixth = async () => {
+        button("上一个").click();
+        await wait("episode six", async () => {
+          const s = await state();
+          return s.currentFile?.endsWith("episode-6.mp4") && s.durationMs > 30000 &&
+            ["Playing","Paused"].includes(s.status);
+        });
+      };
+      // Deliberately interrupt the line midway. No continuous proof yet.
+      await sixth();
+      await player("player_play");
+      await wait("mid cue", async () => (await state()).currentTimeMs >= 1500);
+      await player("player_pause");
+      check((await state()).currentTimeMs < 2500, "first viewing reached the end of the cue");
+      await returnToShelf();
+      const partial = (await invoke("story_subtitle_search", query)).hits[0];
+      check(!partial.playable && !byText("回看原句"), "partial viewing enabled replay");
+      const denied = await invoke("story_subtitle_replay", { mediaPath: path, revision: (await state()).revision,
+        source: partial.source, ordinal: partial.ordinal, span: partial.span }).then(() => null, e => e);
+      check(denied?.message === "本机没有这段原片的完整观看记录", "replayed partial cue");
+      await report("check partial cue rejected by UI and host");
+      byText("返回档案").click();
+      await sixth();
+      await player("player_pause");
+      await player("player_set_rate", { rate: 0.5 });
+      await player("player_seek", { positionMs: 0 });
+      await atRest(0);
+      await player("player_play");
+      await wait("watched first cue", async () => (await state()).currentTimeMs >= 3800);
+      await player("player_set_rate", { rate: 1 });
+      await returnToShelf();
+      const anchor = (await state()).currentTimeMs;
+      await report("check sixth coverage");
+      const play = await wait("playable line", () => byText("回看原句"));
+      check(contains("1–2 / 2 处") && document.querySelectorAll("article").length >= 2 &&
+        [...document.querySelectorAll("button")].filter(b => b.textContent.includes("回看原句")).length === 1, "incorrect watch scope");
+      const page = await invoke("story_subtitle_search", query);
+      const hidden = page.hits[1];
+      const rejected = await invoke("story_subtitle_replay", { mediaPath: path, revision: (await state()).revision,
+        source: hidden.source, ordinal: hidden.ordinal, span: hidden.span }).then(() => null, e => e);
+      check(rejected?.message === "本机没有这段原片的完整观看记录", "accepted unobserved line");
+      play.click();
+      await wait("sixth episode clip", async () => (await state()).replay?.episodeLabel === "第1季 第6集");
+      await atRest(anchor);
+      await report("change sixth");
+      const stale = await invoke("story_subtitle_search", { ...query, offset: 20, snapshot: page.snapshot })
+        .then(() => null, e => e);
+      check(stale?.message?.includes("剧集或字幕已变化"), "accepted changed pagination snapshot");
+      (await wait("recheck", () => byText("回看原句")?.disabled === false && byText("回看原句"))).click();
+      await wait("reject stale source", () => contains("剧集或字幕已变化"));
+      button("刷新字幕库").click();
+      await wait("hide stale version", () => contains("1 个版本因文件缺失或变更已隐藏") && contains("1–20 / 250 处"));
+      await atRest(anchor);
+      await report("check watched-only replay, return and stale subtitle rejection");
+      return;
+    }
+    if (phase === "watched-visual") {
+      await atRest(16000);
+      button("文稿").click();
+      await wait("first subtitle", () => byText("first.srt"));
+      key("Space");
+      await wait("first normal playback", async () => (await state()).currentTimeMs >= 22000);
+      button("下一个").click();
+      await wait("second file", async () => (await state()).currentFile?.endsWith("second.mp4"));
+      if ((await state()).status === "Paused") key("Space");
+      await wait("second normal playback", async () => (await state()).currentTimeMs >= 6000);
+      key("Space");
+      await wait("paused", async () => (await state()).status === "Paused");
+      const anchor = (await state()).currentTimeMs;
+      await wait("second subtitle", () => byText("second.srt"));
+      button("打开 AI 对话").click();
+      (await wait("watched entry", () => button("已看问答"))).click();
+      (await wait("episode picker", () => byText("添加剧集"))).click();
+      (await wait("earlier episode", () => byText("第1季 第1集"))).click();
+      (await wait("earlier track", () => byText("字幕 1 · 外挂"))).click();
+      await wait("episode selected", () => button("移除第1季 第1集"));
+      const current = await state();
+      const denied = {
+        mediaPath: current.currentFile, mode: "strict", requestId: crypto.randomUUID(),
+        positionMs: anchor, revision: current.revision, text: "本轮不应发送",
+        subtitleChoiceId: "sidecar:" + current.currentFile.replace(/\.mp4$/, ".srt"), allowFrames: true,
+      };
+      const invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+      for (const settings of [{ visionCapable: false, allowVideoClips: true }, { visionCapable: true, allowVideoClips: false }]) {
+        const refusal = await invoke("acp_watched_prompt", {
+          question: denied, profiles: { activeProfileId: "fixture", profiles: [] }, clientSettings: settings,
+        }).then(() => null, e => e);
+        check(refusal?.code === "VisualUnavailable", "frame settings ignored " + JSON.stringify(refusal));
+      }
+      const localError = await invoke("search_watched_dialogue", { question: denied }).then(() => null, e => e);
+      check(localError?.message === "本地搜索不能请求画面", "local search allowed frames");
+      await report("check disabled vision, clip consent and local-only rejection");
+      const consent = await wait("frame consent", () => byText("本次允许 AI 查画面"));
+      check(consent.getAttribute("aria-pressed") === "false", "unexpected consent");
+      consent.click();
+      const input = await wait("question", () => document.querySelector("textarea:not(:disabled)"));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "对照背包和行李的画面");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await delay(150);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+      const play = await wait("cross-episode frame answer", () => byText("看原片 · 2 段"));
+      check(quote("背包")?.textContent.includes("第1季 第1集 · 已取帧") &&
+        quote("行李")?.textContent.includes("第1季 第2集 · 已取帧"), "frame origin mismatch");
+      check(byText("本次允许 AI 查画面")?.getAttribute("aria-pressed") === "false", "consent carried over");
+      await atRest(anchor);
+      await report("check scoped MCP images and one-turn consent");
+      play.click();
+      for (const index of [0, 1]) {
+        await wait("cross-episode frame " + index, async () => {
+          const s = await state();
+          return s.replay?.index === index && !s.replay.returning &&
+            s.replay.episodeLabel === "第1季 第" + (index + 1) + "集";
+        });
+      }
+      await atRest(anchor);
+      check((await state()).currentFile.endsWith("second.mp4"), "did not return to second episode");
+      await report("check cross-episode frame replay and return");
+      return;
+    }
+    if (phase === "visual") {
+      await atRest(16000);
+      button("打开 AI 对话").click();
+      await wait("agent connection", () => document.body.innerText.includes("已连接"));
+      const analyze = () => wait("visual action", () => {
+        const action = byText(recall ? "找相似画面" : "分析刚才画面");
+        return action && !action.disabled && action;
+      });
+      (await analyze()).click();
+      await wait("insufficient viewing", () => document.body.innerText.includes("请先连续播放几秒正片"));
+      check(!byText("看原片"), "offered replay before watching");
+      await report("check no prior viewing refused");
+      async function watch(route) {
+        key("Space");
+        // Software rendering can drop ticks. Wait for a real persisted interval
+        // before pausing instead of assuming a wall-clock delay proves coverage.
+        const observedEnd = await wait("continuous viewing", async () => {
+          const result = await fetch(route, { headers: { "X-Replay-Test": window.fixture.token } });
+          const [start, end] = await result.json();
+          return end - start >= 1400 && end;
+        }, 20000);
+        key("Space");
+        await wait("pause after watching", async () => (await state()).status === "Paused");
+        await delay(400);
+        return observedEnd;
+      }
+      async function seek(target) {
+        const track = await wait("seek track", () =>
+          document.querySelector('[data-slot="seek-track"] [data-slot="slider-track"]'));
+        const rect = track.getBoundingClientRect();
+        const ratio = target / (await state()).durationMs;
+        for (const type of ["pointerdown", "pointerup"]) {
+          track.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, pointerId: 0, pointerType: "mouse",
+            buttons: type === "pointerup" ? 0 : 1, isPrimary: true,
+            clientX: rect.left + rect.width * ratio, clientY: rect.top + rect.height / 2,
+          }));
+          await delay(150);
+        }
+        await atRest(target);
+        await delay(400);
+      }
+      let observedEnd = await watch("/visual-coverage");
+      if (recall) {
+        await seek(30000);
+        observedEnd = await watch("/visual-recent");
+      }
+      // Rewind inside the last verified interval, even if the last tick was dropped.
+      await seek(observedEnd - 120);
+      const anchor = (await state()).currentTimeMs;
+      (await analyze()).click();
+      await wait("four frames delivered", () => document.body.innerText.includes("收到四张有序画面"));
+      const replay = await wait("visual replay", () => byText(recall ? "看原片 · 2 段" : "本集画面"));
+      if (recall) check(quote("较早画面 · 第 1、2 张") && quote("刚才画面 · 第 3、4 张"), "missing frame labels");
+      await atRest(anchor);
+      await report("check visual answer did not play");
+      replay.click();
+      if (recall) {
+        await wait("earlier sampled interval", async () => {
+          const s = await state();
+          return s.replay?.index === 0 && near(s.replay.returnMs, anchor) &&
+            s.currentTimeMs >= 16000 && s.currentTimeMs < 24000;
+        });
+        await report("check earlier visual replay before gap");
+      }
+      await wait("playing sampled interval", async () => {
+        const s = await state();
+        return s.replay?.index === (recall ? 1 : 0) && near(s.replay.returnMs, anchor) &&
+          s.currentTimeMs >= anchor - 4900 && s.currentTimeMs < anchor;
+      });
+      await atRest(anchor);
+      await report("check visual replay and return");
+      return;
+    }
     const anchor = phase === "play" ? 16000 : 21000;
     await atRest(anchor);
     await report("check paused restore " + anchor);
@@ -169,8 +470,36 @@
       await delay(2400);
       check((await state()).currentTimeMs >= 29000, "late return after drag");
       await wait("played past E01 later cue", async () => (await state()).currentTimeMs >= 32000);
+      const dock = document.querySelector('aside[aria-label="AI 对话"]');
+      const video = document.querySelector('[aria-label="Native video surface"]');
+      const grip = document.querySelector('[aria-label="调整右侧面板宽度"]');
+      check(dock?.offsetWidth > 0 && grip && video, "fullscreen lost AI dock");
+      const oldWidth = dock.offsetWidth;
+      const oldVideoWidth = video.offsetWidth;
+      const edge = grip.getBoundingClientRect().left;
+      const delta = oldWidth + 60 <= Number(grip.getAttribute("aria-valuemax")) ? 60 : -60;
+      for (const [type, x] of [["pointerdown", edge], ["pointermove", edge - delta], ["pointerup", edge - delta]]) {
+        grip.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, pointerId: 1, pointerType: "mouse", button: 0, clientX: x,
+        }));
+      }
+      await wait("fullscreen side-by-side resize", () =>
+        dock.offsetWidth === oldWidth + delta && video.offsetWidth === oldVideoWidth - delta &&
+        video.getBoundingClientRect().right <= dock.getBoundingClientRect().left);
+      key("Escape");
+      await wait("collapse AI before exiting fullscreen", () => !dock.offsetWidth && video.offsetWidth > oldVideoWidth);
+      check(await fullscreen(), "first Escape exited fullscreen");
+      button("打开 AI 对话").click();
+      await wait("restore fullscreen AI width", () => dock.offsetWidth === oldWidth + delta);
+      check(composer.isConnected && dock.contains(composer), "fullscreen replaced chat session");
+      button("收起 AI 对话").click();
+      await wait("close fullscreen AI", () => !dock.offsetWidth);
       key("Escape");
       await wait("leave fullscreen", async () => !(await fullscreen()));
+      await wait("windowed title bar", () => document.querySelector('header[aria-label="应用标题栏"]'));
+      button("打开 AI 对话").click();
+      await wait("windowed AI width", () => dock.offsetWidth === oldWidth);
+      await report("check fullscreen AI toggle, resize, session and Escape");
       await report("check fullscreen drag");
       const archive = (scopeMode) => window.__TAURI_INTERNALS__.invoke("story_archive_get", {
         mediaPath: path, positionMs: 15000, scopeMode,
@@ -253,9 +582,6 @@
       await report("restore story");
       await report("check same-text single-episode witness revocation");
       await ask("中断测试");
-      const marked = async name => (await fetch("/" + name, {
-        headers: { "X-Replay-Test": window.fixture.token },
-      })).status === 204;
       await wait("pending ACP turn", () => marked("waiting"));
       byText("取消提问").click();
       await wait("peer received interrupt", () => marked("interrupted"));

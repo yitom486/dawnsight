@@ -2914,3 +2914,100 @@ fn story_corrections_reject_agent_evidence_and_retire_only_from_retrieval() {
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
+
+#[test]
+fn watched_frame_requires_visual_scope_live_reference_and_host_response() {
+    use dawnsight_core::tool_contract::TOOL_WATCHED_FRAME as FRAME;
+    use dawnsight_mcp::replay::FrameInbox;
+    let f = fixture("watched-frame");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "watched-frame",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let catalog=json!({"lines":[{"span":1,"cue":{"season":1,"episode":1,"ref":"a","quote":"Ticket","afterAnchor":false}}]}).to_string();
+    fs::write(&f.snapshot_path, &catalog).unwrap();
+    for profile in ["watched", "chat", "subtitle-workshop"] {
+        let mut driver = McpDriver::spawn_with_profile(&f, &mut log, profile);
+        if profile != "watched" {
+            dawnsight_mcp::write_snapshot(
+                &f.snapshot_path,
+                &dawnsight_mcp::DawnsightMcpSnapshot::empty(),
+            )
+            .unwrap();
+        }
+        let list = driver.initialize(&mut log);
+        assert!(!list.to_string().contains(FRAME));
+        assert!(is_tool_error(&driver.call(
+            FRAME,
+            json!({"ref":"a"}),
+            "outside",
+            &mut log
+        )));
+    }
+    fs::write(&f.snapshot_path, &catalog).unwrap();
+    let mut driver = McpDriver::spawn_with_profile(&f, &mut log, "watched-visual");
+    let list = driver.initialize(&mut log);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[2]["name"], FRAME);
+    assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
+    for args in [
+        json!({}),
+        json!({"ref":"other"}),
+        json!({"ref":"a","startMs":1000}),
+        json!({"ref":"a","position":"future"}),
+        json!({"ref":"a","path":"/private"}),
+    ] {
+        let result = driver.call(FRAME, args, "invalid", &mut log);
+        assert!(is_tool_error(&result));
+        assert!(!result.to_string().contains("/private"));
+    }
+    let mut inbox = FrameInbox::default();
+    for i in 0..7 {
+        let output = std::thread::scope(|s| {
+            let call = s.spawn(|| {
+                driver.call(
+                    FRAME,
+                    json!({"ref":"a","position":"early"}),
+                    "read",
+                    &mut log,
+                )
+            });
+            while !call.is_finished() {
+                inbox
+                    .poll(&f.snapshot_path, |q| {
+                        assert_eq!(q.reference(), "a");
+                        if i == 0 {
+                            None
+                        } else {
+                            Some(vec![255, 216, 255, 217])
+                        }
+                    })
+                    .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            call.join().unwrap()
+        });
+        if i == 0 || i == 6 {
+            assert!(is_tool_error(&output));
+            continue;
+        }
+        assert_eq!(text_payload(&output), json!({"ref":"a","position":"early"}));
+        let image = &output["content"][1];
+        assert_eq!(image["type"], "image");
+        assert_eq!(image["mimeType"], "image/jpeg");
+        assert_eq!(image["data"], "/9j/2Q==");
+    }
+    assert_eq!(fs::read_to_string(&f.snapshot_path).unwrap(), catalog);
+    fs::remove_file(&f.snapshot_path).unwrap();
+    assert!(is_tool_error(&driver.call(
+        FRAME,
+        json!({"ref":"a"}),
+        "expired",
+        &mut log
+    )));
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}

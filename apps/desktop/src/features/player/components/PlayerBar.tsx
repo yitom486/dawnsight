@@ -54,7 +54,7 @@ export function PlayerBar() {
     return (
       <div
         className={cn(
-          "relative z-20 shrink-0 transition-all duration-300 ease-out",
+          "@container relative z-20 shrink-0 transition-all duration-300 ease-out",
           visible
             ? "max-h-48 overflow-visible opacity-100"
             : "max-h-0 overflow-hidden opacity-0 pointer-events-none",
@@ -72,9 +72,9 @@ export function PlayerBar() {
           )}
         >
           <ReplayControls />
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 @max-[760px]:flex-wrap @max-[760px]:justify-between">
             <TransportControls />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 @max-[760px]:order-first @max-[760px]:flex-[1_0_100%]">
               <SeekBar />
             </div>
             <TrackControlButtons

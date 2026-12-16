@@ -5,6 +5,7 @@
 //! corrections (`source = "user"` / `source_agent = "user"`) against future
 //! automated agent overwrites.
 
+pub(crate) mod backfill;
 pub(crate) mod knowledge;
 pub(crate) mod watched;
 use std::collections::HashSet;

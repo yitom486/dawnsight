@@ -13,7 +13,11 @@ mod models;
 mod schema;
 pub use knowledge::{CharacterKnowledge, NewCharacterKnowledge};
 mod story_memory;
+mod subtitle_assets;
+mod subtitle_links;
+pub use subtitle_links::{SubtitleCitation, SubtitleLinks, SubtitleName, SubtitleTitle};
 mod subtitle_index;
+pub use subtitle_assets::{SavedSubtitle, SubtitleImport};
 mod watched;
 pub use watched::WatchCoverage;
 mod tasks;
@@ -489,6 +493,7 @@ impl Database {
                 schema::MIGRATION_10_SQL,
                 "apply v10 character knowledge",
             ),
+            (11, schema::MIGRATION_11_SQL, "apply v11 subtitle assets"),
         ] {
             if current_version >= version {
                 continue;

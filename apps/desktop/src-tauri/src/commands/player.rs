@@ -432,7 +432,11 @@ pub async fn player_start_replay(
             )
         })?;
         let mut rewatch = None;
-        if let Some((mode, file)) = plan.watch_scope() {
+        let watch_scope = plan.watch_scope();
+        let watched_file = watch_scope
+            .map(|(_, file)| file)
+            .or_else(|| plan.visual_file());
+        if let Some(file) = watched_file {
             let denied = || {
                 PlayerError::new(
                     crate::player::PlayerErrorCode::InvalidState,
@@ -441,21 +445,23 @@ pub async fn player_start_replay(
                 )
             };
             let db = crate::state::watch::open_library_database().map_err(|_| denied())?;
-            let answer = state
-                .replays
-                .watched
-                .lock()
-                .map_err(|_| denied())?
-                .clone()
-                .filter(|a| a.id == id)
-                .ok_or_else(denied)?;
-            if answer.search.as_ref().is_some_and(|c| !c.current_track()) {
-                return Err(denied());
-            }
-            if let Some(story) = &answer.story {
-                story
-                    .verify_single(state, &db, media.playback_target(), file)
-                    .map_err(|_| denied())?;
+            if watch_scope.is_some() {
+                let answer = state
+                    .replays
+                    .watched
+                    .lock()
+                    .map_err(|_| denied())?
+                    .clone()
+                    .filter(|a| a.id == id)
+                    .ok_or_else(denied)?;
+                if answer.search.as_ref().is_some_and(|c| !c.current_track()) {
+                    return Err(denied());
+                }
+                if let Some(story) = &answer.story {
+                    story
+                        .verify_single(state, &db, media.playback_target(), file)
+                        .map_err(|_| denied())?;
+                }
             }
             let coverage = db
                 .watched(&crate::state::watch::media_key(file))
@@ -463,12 +469,15 @@ pub async fn player_start_replay(
             if !ranges.iter().all(|&(a, b)| coverage.covers(a, b)) {
                 return Err(denied());
             }
-            if mode == crate::mcp::replay::WatchMode::Rewatch {
+            if matches!(
+                watch_scope,
+                Some((crate::mcp::replay::WatchMode::Rewatch, _))
+            ) {
                 rewatch = Some(coverage);
             }
         }
         state.with_player(|player| {
-            if plan.watch_scope().is_some() && state.replays.get(&id).is_none() {
+            if watched_file.is_some() && state.replays.get(&id).is_none() {
                 return Err(PlayerError::new(
                     crate::player::PlayerErrorCode::InvalidState,
                     "原片引用已失效，请重新提问",

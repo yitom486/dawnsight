@@ -23,7 +23,7 @@ pub use dawnsight_core::tool_contract::{
     TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION, TOOL_QUERY_STORY,
     TOOL_RECORD_STORY_MEMORY, TOOL_SEARCH_TRANSCRIPT, TOOL_SEARCH_WATCHED, TOOL_SEEK_PLAYBACK,
     TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT, TOOL_WATCHED_CONTEXT,
-    TOOL_WRITE_SUBTITLE_TRACK,
+    TOOL_WATCHED_FRAME, TOOL_WRITE_SUBTITLE_TRACK,
 };
 
 /// Env var carrying the profile into the MCP server process.
@@ -37,6 +37,8 @@ pub enum McpToolProfile {
     Chat,
     /// Private, filtered dialogue for a single question.
     Watched,
+    /// Single private question with explicit frame consent.
+    WatchedVisual,
     /// Subtitle workshop entry: subtitle read/write tools only.
     SubtitleWorkshop,
     /// Constrained metadata task: no Dawnsight MCP tools by default.
@@ -49,6 +51,7 @@ impl McpToolProfile {
     pub fn env_value(&self) -> &'static str {
         match self {
             Self::Chat => "chat",
+            Self::WatchedVisual => "watched-visual",
             Self::Watched => "watched",
             Self::SubtitleWorkshop => "subtitle-workshop",
             Self::MetadataResolver => "metadata-resolver",
@@ -58,6 +61,7 @@ impl McpToolProfile {
 
     pub fn from_env_value(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
+            "watched-visual" => Self::WatchedVisual,
             "watched" => Self::Watched,
             "subtitle-workshop" | "subtitle_workshop" | "workshop" => Self::SubtitleWorkshop,
             "metadata-resolver" | "metadata_resolver" | "resolver" => Self::MetadataResolver,
@@ -122,6 +126,11 @@ pub fn allowed_tool_names_for_scope(
 ) -> Vec<&'static str> {
     match profile {
         McpToolProfile::MetadataResolver | McpToolProfile::NoTools => Vec::new(),
+        McpToolProfile::WatchedVisual => vec![
+            TOOL_SEARCH_WATCHED,
+            TOOL_WATCHED_CONTEXT,
+            TOOL_WATCHED_FRAME,
+        ],
         McpToolProfile::Watched => vec![TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT],
         McpToolProfile::SubtitleWorkshop => {
             vec![TOOL_SUBTITLE_CUES, TOOL_WRITE_SUBTITLE_TRACK]
@@ -177,6 +186,7 @@ fn is_known_tool(name: &str) -> bool {
 pub struct ToolPolicy {
     pub profile: McpToolProfile,
     pub chapter_task_enabled: bool,
+    host_clip_consent: Option<bool>,
 }
 
 impl ToolPolicy {
@@ -184,6 +194,7 @@ impl ToolPolicy {
         Self {
             profile,
             chapter_task_enabled: false,
+            host_clip_consent: None,
         }
     }
 
@@ -191,10 +202,27 @@ impl ToolPolicy {
         Self {
             profile,
             chapter_task_enabled: true,
+            host_clip_consent: None,
+        }
+    }
+
+    // In-process desktop capture has no per-session MCP child environment.
+    pub(crate) fn visual_chat(allow_clips: bool) -> Self {
+        Self {
+            host_clip_consent: Some(allow_clips),
+            ..Self::new(McpToolProfile::Chat)
         }
     }
 
     pub fn tools(&self, snapshot: &DawnsightMcpSnapshot) -> Vec<&'static str> {
+        if let Some(enabled) = self.host_clip_consent {
+            return allowed_tool_names_for_scope(
+                self.profile,
+                snapshot,
+                self.chapter_task_enabled,
+                enabled,
+            );
+        }
         if self.chapter_task_enabled {
             allowed_tool_names_for_chapter_task(self.profile, snapshot, true)
         } else {

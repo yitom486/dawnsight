@@ -27,7 +27,7 @@ vi.mock("@/features/player", async () => ({
 vi.mock("@/features/chapters", () => ({ useChapterProgressEvents: vi.fn() }));
 vi.mock("@/features/library", () => ({ useLibraryPlaybackRootSync: vi.fn() }));
 vi.mock("@/features/settings", () => ({ SettingsContent: () => null }));
-vi.mock("@/layouts/AppShell", () => ({ AppShell: ({ children }: { children: ReactNode }) => children }));
+vi.mock("@/layouts/AppShell", () => ({ FullscreenToggleButton: () => null, AppShell: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/layouts/RightPanelResizeHandle", () => ({ RightPanelResizeHandle: () => null }));
 vi.mock("@/features/acp/components/ChatDock", () => ({ ChatDock: () => <div data-testid="chat-dock" /> }));
 

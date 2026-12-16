@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import { invoke } from "@tauri-apps/api/core";
 
 import { usePlayerStore, useTrackStore } from "@/features/player";
@@ -13,6 +14,7 @@ import { StoryArchivePanel } from "./StoryArchivePanel";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+  Channel: class {},
 }));
 
 function makeArchive(overrides: Partial<StoryArchive> = {}): StoryArchive {
@@ -482,4 +484,130 @@ it("previews watched sources and plays only explicitly selected marks in episode
   expect(invoke).toHaveBeenLastCalledWith("story_knowledge_replay", { input: { ...input, marks: [79] } });
   expect(usePlayerStore.getState().openPath).not.toHaveBeenCalled();
   expect(usePlayerStore.getState().seek).not.toHaveBeenCalled();
+});
+
+describe("explicit earlier episode import", () => {
+  beforeEach(() => {
+    useAcpProfilesStore.setState({ activeProfileId: "codex", profiles: [] });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      switch (command) {
+        case "story_archive_get":
+          return makeArchive({ currentSeason: 2, currentEpisode: 7 });
+        case "acp_status":
+          return { profiles: [{ id: "codex", name: "Codex", kind: "codex" }] };
+        case "acp_models_discover":
+          return { connected: true, options: { models: [{ name: "Small", value: "small" }] } };
+        case "story_subtitle_search":
+          return {
+            sources: [{ season: 2, episode: 4, token: "track-4", label: "中文", analyzed: false, lines: 2, matches: 1 }],
+            snapshot: "version", total: 1, unavailable: 0,
+            hits: [{ source: "track-4", ordinal: 0, span: 1, startMs: 2000, endMs: 4500, quote: "一起去看海",
+              before: [], after: ["到了就寄信"], playable: true, titles: [], aliases: [] }],
+          };
+        case "story_subtitle_replay":
+          throw { code: "InvalidInput", message: "字幕已变化", details: "sensitive path" };
+        case "story_backfill_preview":
+          return Array.from({ length: 7 }, (_, index) => ({
+            season: index ? 2 : 1,
+            episode: index || 8,
+            problem: index === 3 ? "没有可用文本字幕" : null,
+            tracks: index === 3 ? [] : [
+              { label: "中文", token: "zh-" + index, done: index === 1, stored: index === 1 || index === 4 },
+              ...(index === 2 ? [{ label: "英文", token: "en-2", done: false }] : []),
+            ],
+          }));
+        case "story_backfill_run":
+          return new Promise(() => {});
+        default:
+          return null;
+      }
+    });
+  });
+
+  afterEach(() => useAcpProfilesStore.setState({ profiles: [] }));
+
+  it("opts into archive links, distinguishes inferred titles and follows an event across tracks", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "字幕库" }));
+    const toggle = await screen.findByRole("button", { name: "联查别名与剧情" });
+    await screen.findByText("一起去看海");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await user.type(screen.getByLabelText("搜索已存字幕"), "周禾");
+    vi.mocked(invoke).mockResolvedValueOnce({
+      sources: [{ season: 1, episode: 1, label: "中文", token: "a", matches: 1, lines: 100 }],
+      hits: [{ source: "a", ordinal: 2, span: 1, quote: "阿禾在灯塔", startMs: 1200, endMs: 2000,
+        before: [], after: [], playable: false, aliases: ["周禾 → 阿禾"],
+        titles: [{ title: "蓝色车票", matched: false, confirmed: false }] }],
+      total: 1, unavailable: 0, snapshot: "links",
+    });
+    await user.click(toggle);
+    expect(await screen.findByText("档案别名 · 周禾 → 阿禾")).toBeInTheDocument();
+    expect(screen.getByText("相关剧情 · 待核实")).toBeInTheDocument();
+    expect(screen.queryByText("回看原句")).not.toBeInTheDocument();
+    expect(screen.getByText("1 集 · 1 处")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "跨集查找剧情「蓝色车票」" }));
+    expect(invoke).toHaveBeenLastCalledWith("story_subtitle_search", { input: {
+      text: "蓝色车票", source: null, offset: 0, snapshot: null, related: true, mediaPath: "/videos/show/S01E05.mkv",
+    } });
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd.startsWith("acp_"))).toBe(false);
+  });
+
+  it("browses prior quotes and imports only missing versions without a model or ACP status call", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "字幕库" }));
+    expect(await screen.findByText("一起去看海")).toBeInTheDocument();
+    expect(screen.queryByText("到了就寄信")).not.toBeInTheDocument();
+    await user.click(screen.getByText("看上下文"));
+    expect(screen.getByText("到了就寄信")).toBeInTheDocument();
+    await user.click(screen.getByText("回看原句"));
+    expect((await screen.findByRole("alert")).textContent).toBe("字幕已变化");
+    expect(invoke).toHaveBeenCalledWith("story_subtitle_replay", {
+      input: { mediaPath: "/videos/show/S01E05.mkv", revision: usePlayerStore.getState().revision,
+        source: "track-4", ordinal: 0, span: 1 },
+    });
+    expect(usePlayerStore.getState().openPath).not.toHaveBeenCalled();
+    await user.click(screen.getByText("本地导入字幕"));
+    expect(screen.queryByLabelText("补录模型")).not.toBeInTheDocument();
+    await user.click(await screen.findByText("清空选择"));
+    expect(screen.getByText("仅本地入库 · 0 集")).toBeDisabled();
+    await user.click(screen.getByText("仅选本季单轨"));
+    await user.click(screen.getByText("仅本地入库 · 2 集"));
+    const calls = vi.mocked(invoke).mock.calls;
+    expect(calls.some(([cmd]) => cmd.startsWith("acp_"))).toBe(false);
+    const input = calls.find(([cmd]) => cmd === "story_backfill_run")?.[1];
+    expect(input).toMatchObject({
+      target: { mode: "local" },
+      selection: [5, 6].map((episode) => ({ season: 2, episode, token: "zh-" + episode })),
+    });
+    expect(input).not.toHaveProperty("profiles");
+  });
+
+  it("loads the profile on first use, requires explicit track consent and cancels on exit", async () => {
+    const user = userEvent.setup();
+    const view = renderPanel();
+    await user.click(await screen.findByRole("button", { name: "AI 补录前集" }));
+    const models = await screen.findByRole("combobox", { name: "补录模型" });
+    expect(screen.getByText("分析并入库 · 3 集")).toBeEnabled();
+    expect(invoke).not.toHaveBeenCalledWith("story_backfill_run", expect.anything());
+    expect(screen.getByRole("checkbox", { name: "第 1 季 · 第 8 集" })).not.toBeChecked();
+    expect(screen.getByText("没有可用文本字幕")).toBeInTheDocument();
+    await user.selectOptions(models, "small");
+    await user.selectOptions(screen.getByRole("combobox", { name: "第 2 季 · 第 2 集字幕" }), "en-2");
+    await user.click(screen.getByRole("checkbox", { name: "第 2 季 · 第 2 集" }));
+    await user.click(screen.getByText("分析并入库 · 4 集"));
+    const input = vi.mocked(invoke).mock.calls.find(([name]) => name === "story_backfill_run")?.[1];
+    expect(input).toMatchObject({
+      target: { mode: "analysis", modelId: "small" },
+      selection: [2, 4, 5, 6].map((episode) => ({
+        season: 2, episode, token: episode === 2 ? "en-2" : "zh-" + episode,
+      })),
+    });
+    expect(screen.getByText("停止补录")).toBeEnabled();
+    view.unmount();
+    expect(invoke).toHaveBeenCalledWith("story_backfill_cancel", {
+      requestId: (input as { requestId: string }).requestId,
+    });
+  });
 });

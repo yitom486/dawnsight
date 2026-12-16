@@ -14,6 +14,7 @@ pub enum AcpErrorCode {
     WorkspaceUnavailable,
     SpawnFailed,
     ProtocolError,
+    VisualUnavailable,
     NoOutput,
     Cancelled,
     InternalError,
@@ -94,6 +95,10 @@ impl AcpError {
     /// User-facing validation (empty prompt, bad profile fields, …).
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(AcpErrorCode::ProtocolError, message, None)
+    }
+
+    pub fn visual_unavailable(message: &'static str) -> Self {
+        Self::new(AcpErrorCode::VisualUnavailable, message, None)
     }
 
     pub fn cancelled() -> Self {

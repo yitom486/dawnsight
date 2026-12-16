@@ -89,7 +89,7 @@ fn watched_evaluation_agent() {
         let sample = Sample::prepare(&f, case);
         let lease = turns.begin(case.id.to_owned()).unwrap();
         let start = Instant::now();
-        let response = lease.ask(&profiles, &settings, sample.prompt, sample.catalog);
+        let response = lease.ask(&profiles, &settings, sample.prompt, sample.catalog, None);
         let reads = lease.1.reads.lock().unwrap().clone();
         drop(lease);
         let mut result = json!({"fixture":env::var("DAWNSIGHT_EVAL_PEER").as_deref()==Ok("1"),"case":case.id,"tools":reads,"agent_ms":start.elapsed().as_millis(),

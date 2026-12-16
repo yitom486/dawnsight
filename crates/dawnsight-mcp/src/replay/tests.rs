@@ -706,3 +706,180 @@ fn watched_series_rejects_swapped_coordinates_and_guessed_refs_outside_the_budge
 }
 
 mod retrieval;
+
+#[test]
+fn visual_interval_is_recent_contiguous_and_clipped_to_the_anchor() {
+    use chat::recent_interval;
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([
+        ("a", false, 0, 6000),
+        ("a", false, 6010, 8000),
+        ("a", true, 8000, 10000),
+    ])
+    .unwrap();
+    let coverage = db.watched("a").unwrap();
+    assert_eq!(recent_interval(&coverage, 5500), Ok((1500, 5500)));
+    assert_eq!(
+        recent_interval(&coverage, 6500),
+        Err(Reason::InsufficientViewing)
+    );
+    assert_eq!(recent_interval(&coverage, 8170), Ok((6010, 8000)));
+    assert_eq!(
+        recent_interval(&coverage, 9000),
+        Err(Reason::InsufficientViewing)
+    );
+    assert_eq!(
+        recent_interval(&coverage, 0),
+        Err(Reason::InsufficientViewing)
+    );
+}
+
+#[test]
+fn visual_chat_needs_permission_vision_and_current_file() {
+    let mut f = Fixture::new("visual-permission");
+    let file = f.turn().revision;
+    let prepare = |f: &Fixture, allow| {
+        ReplayOffer::prepare_visual(&f.snapshot, &f.active, &file, &Default::default(), allow).err()
+    };
+    assert_eq!(prepare(&f, true), Some(Reason::Unauthorized));
+    f.snapshot.capabilities = Some(crate::AgentCapabilities {
+        vision_capable: true,
+        subtitle_workshop_enabled: false,
+        video_annotations_enabled: false,
+    });
+    assert_eq!(prepare(&f, false), Some(Reason::Unauthorized));
+    assert_eq!(prepare(&f, true), Some(Reason::InsufficientViewing));
+    fs::write(f.dir.join("episode.mkv"), b"changed").unwrap();
+    assert_eq!(prepare(&f, true), Some(Reason::MediaChanged));
+}
+
+#[test]
+#[ignore = "requires ffmpeg with lavfi and libx264"]
+fn visual_chat_real_video_without_subtitles() {
+    let mut f = Fixture::new("visual-real");
+    f.snapshot.anchor.as_mut().unwrap().subtitle_choice_id = None;
+    f.snapshot.capabilities = Some(crate::AgentCapabilities {
+        vision_capable: true,
+        subtitle_workshop_enabled: false,
+        video_annotations_enabled: false,
+    });
+    let path = f.dir.join("episode.mkv");
+    assert!(std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24",
+            "-t",
+            "8",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1"
+        ])
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([("a", false, 500, 8000)]).unwrap();
+    let (offer, frames) = ReplayOffer::prepare_visual(
+        &f.snapshot,
+        &f.active,
+        &f.turn().revision,
+        &db.watched("a").unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 4);
+    assert!(frames.iter().all(|frame| frame.starts_with("/9j/")));
+    assert!(frames.windows(2).all(|pair| pair[0] != pair[1]));
+    assert!(!offer.hint.contains("episode.mkv"));
+    let times = offer
+        .hint
+        .split_once("取样位置约为 ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .split('、')
+        .map(|value| value.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(times.len(), 4);
+    assert_eq!(times[0], 2500);
+    assert_eq!(times[3], 6417);
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+    let (preview, plan) = offer.bind(&f.active, "回看 7000–9000 ms").unwrap();
+    assert_eq!(
+        serde_json::to_value(preview).unwrap()["segments"][0]["visual"],
+        true
+    );
+    let plan = plan.unwrap();
+    assert_eq!(plan.visual_file(), Some(&f.turn().revision));
+    assert_eq!(plan.recheck(&f.active, None).unwrap(), vec![(2500, 6500)]);
+    fs::write(path, b"changed").unwrap();
+    assert_eq!(plan.recheck(&f.active, None), Err(Reason::MediaChanged));
+}
+
+#[test]
+#[ignore = "requires ffmpeg with lavfi and libx264"]
+fn visual_recall_only_offers_confirmed_watched_clips() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut f = Fixture::new("visual-recall");
+    let anchor = f.snapshot.anchor.as_mut().unwrap();
+    anchor.position_ms = 138000;
+    anchor.duration_ms = Some(140000);
+    anchor.subtitle_choice_id = None;
+    f.snapshot.capabilities = Some(crate::AgentCapabilities {
+        vision_capable: true,
+        subtitle_workshop_enabled: false,
+        video_annotations_enabled: false,
+    });
+    let path = f.dir.join("episode.mkv");
+    assert!(std::process::Command::new("ffmpeg")
+        .args(["-y","-loglevel","error","-f","lavfi","-i",
+            "testsrc2=size=320x180:rate=12,trim=end_frame=1,loop=loop=-1:size=1:start=0,setpts=N/(12*TB),drawbox=w=iw:h=ih:color=black:t=fill:enable='between(t,40,120)'",
+            "-t","140","-g","24","-c:v","libx264","-threads","1","-preset","ultrafast"])
+        .arg(&path).status().unwrap().success());
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    let file = f.turn().revision;
+    let cancel = AtomicBool::new(false);
+    let recall = |coverage| {
+        ReplayOffer::visual_question(&f.snapshot, &f.active, &file, coverage, true, true, &cancel)
+    };
+    db.record_playback([
+        ("a", false, 0, 12000),
+        ("a", true, 24000, 28000),
+        ("a", false, 134000, 138000),
+        ("a", false, 139000, 140000),
+    ])
+    .unwrap();
+    let recent = db.watched("a").unwrap();
+    assert_eq!(recall(&recent).err(), Some(Reason::NoEarlierViewing));
+    db.record_playback([("a", false, 70000, 73000)]).unwrap();
+    let black = db.watched("a").unwrap();
+    assert_eq!(recall(&black).err(), Some(Reason::NoVisualMatch));
+    db.record_playback([("a", false, 30000, 34000)]).unwrap();
+    let watched = db.watched("a").unwrap();
+    let (offer, frames) = recall(&watched).unwrap();
+    assert_eq!(frames.len(), 4);
+    assert!(frames.iter().all(|f| f.starts_with("/9j/")));
+    assert!(offer.hint.contains("整体画面相似"));
+    assert!(!offer.hint.contains("episode.mkv"));
+    assert!(offer.visual_covered(&watched));
+    assert!(!offer.visual_covered(&recent));
+    let (_, plan) = offer.bind(&f.active, "回看 24000–28000 ms").unwrap();
+    let plan = plan.unwrap();
+    assert_eq!(
+        plan.recheck(&f.active, None).unwrap(),
+        [(30000, 34000), (134000, 138000)]
+    );
+    cancel.store(true, Ordering::SeqCst);
+    assert_eq!(recall(&watched).err(), Some(Reason::VisualSearchCancelled));
+    fs::write(path, b"replaced").unwrap();
+    assert_eq!(plan.recheck(&f.active, None), Err(Reason::MediaChanged));
+}

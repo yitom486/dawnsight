@@ -7,9 +7,15 @@
 //! - Write under `.dawnsight/tmp/capture-*`; deleted after MCP returns (next prompt also clears tmp)
 
 pub mod stills;
+mod visual;
+pub use visual::{
+    sample_clip_frames, sample_for_search, ClipFrame, Similarity, VisualLink, VisualSample,
+    VisualSearchError,
+};
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::process::command;
@@ -269,6 +275,17 @@ pub fn capture_video_clip_with_options(
     end_ms: u64,
     options: VideoClipOptions,
 ) -> Option<Vec<u8>> {
+    capture_video_clip_cancellable(media, start_ms, end_ms, options, &AtomicBool::new(false))
+}
+
+/// Used by visual questions so cancelling the turn also stops the encoder.
+pub fn capture_video_clip_cancellable(
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    options: VideoClipOptions,
+    cancel: &AtomicBool,
+) -> Option<Vec<u8>> {
     let length = end_ms.checked_sub(start_ms)?;
     if length == 0 || length > options.preset.max_duration_ms() || !media.is_file() {
         return None;
@@ -281,6 +298,7 @@ pub fn capture_video_clip_with_options(
         length,
         options.preset,
         options.audio_track_index,
+        cancel,
     ) {
         return Some(bytes);
     }
@@ -292,6 +310,7 @@ pub fn capture_video_clip_with_options(
         length,
         fallback,
         options.audio_track_index,
+        cancel,
     )
 }
 
@@ -302,8 +321,12 @@ fn encode_video_clip(
     length_ms: u64,
     preset: VideoClipPreset,
     audio_track_index: u32,
+    cancel: &AtomicBool,
 ) -> Option<Vec<u8>> {
     use std::process::Stdio;
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let dir = tempfile::tempdir().ok()?;
     let output = dir.path().join("clip.mp4");
     let audio_map = format!("0:a:{audio_track_index}?");
@@ -358,7 +381,9 @@ fn encode_video_clip(
         .stdout(Stdio::null())
         .spawn()
         .ok()?;
-    if !wait_with_timeout(&mut child, CAPTURE_TIMEOUT) {
+    if !wait_for_capture(&mut child, CAPTURE_TIMEOUT, || {
+        cancel.load(Ordering::Relaxed)
+    }) {
         return None;
     }
     let len = std::fs::metadata(&output).ok()?.len();
@@ -456,11 +481,21 @@ pub fn capture_audio_clip(
 }
 
 fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool {
+    wait_for_capture(child, timeout, || false)
+}
+
+fn wait_for_capture(
+    child: &mut std::process::Child,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if Instant::now() < deadline && !cancelled() => {
+                std::thread::sleep(Duration::from_millis(25))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
