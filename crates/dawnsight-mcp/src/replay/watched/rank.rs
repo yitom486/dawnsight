@@ -90,6 +90,52 @@ fn hits(cues: &[Cue], question: &str, anchor: u64) -> Vec<usize> {
     matches.into_iter().map(|(i, _)| i).collect()
 }
 
+// Exact phrases are stronger than the same words in a different order.
+// Limit the scan to four user-supplied phrases on the authorized live track.
+fn quoted_hits(cues: &[Cue], question: &str, near: &[usize]) -> Vec<usize> {
+    let mut phrases = Vec::new();
+    let mut chars = question.char_indices();
+    while let Some((start, open)) = chars.next() {
+        let close = match open {
+            '「' => '」',
+            '“' => '”',
+            '"' => '"',
+            _ => continue,
+        };
+        let Some((end, _)) = chars.find(|&(_, c)| c == close) else {
+            break;
+        };
+        let phrase = question[start + open.len_utf8()..end].trim().to_lowercase();
+        if (2..=120).contains(&phrase.chars().count()) && !phrases.contains(&phrase) {
+            phrases.push(phrase);
+            if phrases.len() == 4 {
+                break;
+            }
+        }
+    }
+    if phrases.is_empty() {
+        return vec![];
+    }
+    let mut found = vec![Vec::new(); phrases.len()];
+    for &i in near {
+        let line = cues[i].text.to_lowercase();
+        for (phrase, indices) in phrases.iter().zip(&mut found) {
+            if indices.len() < 2 && line.contains(phrase) {
+                indices.push(i);
+            }
+        }
+        if found.iter().all(|indices| indices.len() == 2) {
+            break;
+        }
+    }
+    // Give each phrase a turn before admitting repeats.
+    let mut result = Vec::new();
+    for n in 0..2 {
+        result.extend(found.iter().filter_map(|indices| indices.get(n).copied()));
+    }
+    result
+}
+
 // Small, auditable query expansions. Never expand names, pronouns or
 // character relationships. No inferred terms enter the prompt or proof.
 const RELATED: &[&[&str]] = &[
@@ -152,6 +198,9 @@ pub(super) fn ranked(
     // Keep the top literal hit first. At most one related expression per
     // four direct hits, with room for an expansion even on a busy track.
     for (n, i) in expanded.into_iter().enumerate() {
+        promote(&mut hits, i, n);
+    }
+    for (n, i) in quoted_hits(&cues, question, &near).into_iter().enumerate() {
         promote(&mut hits, i, n);
     }
     // A mark can prioritize an existing line, never supply a new quote.

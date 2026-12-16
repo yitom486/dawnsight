@@ -1,5 +1,6 @@
 //! Local, one-shot, watched-only chat. The ordinary chat snapshot, remote
 //! history, media descriptions, notes and attachments never enter this path.
+mod chapter;
 pub(crate) mod series;
 use crate::commands::story::watched::StoryRecall;
 use crate::state::replay::{WatchedAnswer, WatchedPlan};
@@ -71,7 +72,7 @@ pub(crate) async fn search_watched_dialogue(
 
 async fn run(
     app: AppHandle,
-    q: Question,
+    mut q: Question,
     agent: Option<(AgentProfilesHint, AcpClientSettings)>,
 ) -> Result<Option<ReplayPreview>, AcpError> {
     if q.text.trim().is_empty()
@@ -93,8 +94,12 @@ async fn run(
     if q.sources.len() > 3 {
         return Err(AcpError::bad_request("最多同时添加三集"));
     }
+    let mut chapter = None;
     let query = if agent.is_some() {
-        WatchedQuery::ask(q.text.trim())
+        let (requested, body) = chapter::split(&q.text)?;
+        chapter = requested;
+        q.text = body.to_owned();
+        WatchedQuery::ask(&q.text)
     } else {
         WatchedQuery::local(&q.text).map_err(|_| {
             AcpError::bad_request("请用 | 分隔 1 至 8 个非空搜索词，每个最多 120 字")
@@ -179,6 +184,12 @@ async fn run(
             let unreadable = || AcpError::bad_request("无法读取观看记录，请稍后重试");
             let db = open_library_database().map_err(|_| unreadable())?;
             let coverage = db.watched(&media_key(&file)).map_err(|_| unreadable())?;
+            let coverage = chapter::restrict(
+                coverage,
+                chapter,
+                &file,
+                app.path().resource_dir().ok().as_ref(),
+            )?;
             let recall = if query.is_local() {
                 None
             } else {
@@ -227,7 +238,7 @@ async fn run(
                 .map(|(preview, plan)| (preview, WatchedPlan::Single(Arc::new(plan))))
         } else {
             let (scope, offer, recall) =
-                series::prepare(&app, &q, &snapshot, epoch, &lease, &query)?;
+                series::prepare(&app, &q, &snapshot, epoch, &lease, &query, chapter)?;
             story = recall;
             series::verify(&state, &scope, &q.media_path, story.as_ref())?;
             check()?;

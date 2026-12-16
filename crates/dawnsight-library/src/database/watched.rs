@@ -17,6 +17,17 @@ impl WatchCoverage {
         self.covers(at, at.saturating_add(1))
     }
 
+    /// Narrow existing viewing proof to a half-open window. Never bridge
+    /// gaps, grant credit for a partial cue or change the persisted history.
+    pub fn within(mut self, start: u64, end: u64) -> Self {
+        self.0.retain_mut(|(a, b)| {
+            *a = (*a).max(start);
+            *b = (*b).min(end);
+            *a < *b
+        });
+        self
+    }
+
     pub fn intervals(&self) -> &[(u64, u64)] {
         &self.0
     }
@@ -71,6 +82,17 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrowing_a_window_preserves_holes_and_rejects_crossing_cues() {
+        let ranges = WatchCoverage(vec![(0, 20), (21, 50), (60, 90)]).within(10, 40);
+        assert_eq!(ranges.intervals(), [(10, 20), (21, 40)]);
+        assert!(!ranges.covers(9, 20));
+        assert!(!ranges.covers(10, 21));
+        assert!(!ranges.covers(21, 41));
+        assert!(ranges.covers(21, 40));
+        assert!(ranges.within(30, 29).intervals().is_empty());
+    }
 
     #[test]
     fn merge_adjacent_reverse_rewatch_excludes_replay_and_preserves_one_ms_hole() {

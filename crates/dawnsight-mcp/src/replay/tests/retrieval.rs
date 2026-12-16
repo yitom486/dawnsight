@@ -343,3 +343,197 @@ fn archive_priority_requires_exact_authorized_live_dialogue_and_never_expands_lo
     assert_eq!(local.hint_ids().count(), 0);
     assert!(local.local_results(&f.active).unwrap().is_none());
 }
+
+#[test]
+fn explicit_phrases_distinguish_word_order_without_authorizing_hidden_or_partial_lines() {
+    let mut f = episode("phrase-order", 1, 1200, |i| match i {
+        0 => "Blue Station 未看".into(),
+        2 => "Blue Station 已看".into(),
+        8 => "Blue Station 跨界".into(),
+        12 => "甲乙丙丁".into(),
+        1198 => "Blue Station 后续".into(),
+        _ => format!("Station Blue 乙丙丁甲乙丙 {i}"),
+    });
+    f.snapshot.anchor.as_mut().unwrap().position_ms = 1_197_000;
+    let ask = |q| offer(&f, q, WatchMode::Strict, &[(1000, 8500), (9000, 1_200_000)]).prompt();
+    assert!(!ask("Blue Station").contains("Blue Station 已看"));
+    for q in [
+        "「blue STATION」和“甲乙丙丁”",
+        r#""blue station"和「甲乙丙丁」"#,
+    ] {
+        let prompt = ask(q);
+        assert_eq!(cues(&prompt).len(), 96);
+        assert!(prompt.contains("Blue Station 已看"));
+        assert!(cues(&prompt).iter().any(|c| c["quote"] == "甲乙丙丁"));
+        assert!(!prompt.contains("未看") && !prompt.contains("跨界") && !prompt.contains("后续"));
+    }
+    assert!(!ask("「Blue Station").contains("Blue Station 已看"));
+}
+
+// The comparison uses identical files, query terms and budgets. Each step
+// adds one signal. The hint map represents a desktop-verified witness.
+#[test]
+fn watched_retrieval_comparison() {
+    let f = episode("comparison", 1, 1200, |i| match i {
+        10 => "Blue Station 跳过".into(),
+        240 => "门铃响了。".into(),
+        250 => "Blue Station 开放".into(),
+        260 => "等我回来。".into(),
+        270 => "北海公园。".into(),
+        _ => format!("Station Blue {i}"),
+    });
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([("local", false, 220_000, 1_200_000)])
+        .unwrap();
+    let cases = [
+        ("小林知情了吗", "门铃响了。"),
+        ("「Blue Station」", "Blue Station 开放"),
+        ("谁在告别", "等我回来。"),
+        ("北海公园在哪", "北海公园。"),
+    ];
+    for (step, expected) in [1, 2, 3, 4].into_iter().enumerate() {
+        let mut times = vec![];
+        let mut recalled = 0;
+        let mut total = 0;
+        for (q, target) in cases {
+            let mut hints = HashMap::new();
+            if step >= 1 && q.contains("小林") {
+                hints.insert((240_000, 240_800, "门铃响了。"), 7);
+            }
+            let question = if step < 2 {
+                q.replace(['「', '」'], "")
+            } else {
+                q.to_owned()
+            };
+            let mut result = vec![];
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                let mut coverage = db.watched("local").unwrap();
+                if step >= 3 && q == "谁在告别" {
+                    coverage = coverage.within(230_000, 290_000);
+                }
+                let prompt = WatchedOffer::prepare(
+                    &f.snapshot,
+                    &f.active,
+                    &f.turn().revision,
+                    WatchMode::Strict,
+                    coverage,
+                    &WatchedQuery::ask(&question),
+                    &hints,
+                )
+                .unwrap()
+                .prompt();
+                times.push(start.elapsed().as_micros());
+                assert!(!prompt.contains("跳过"));
+                result = cues(&prompt);
+            }
+            total += result.len();
+            recalled += usize::from(result.iter().any(|c| c["quote"] == target));
+        }
+        times.sort_unstable();
+        eprintln!(
+            "step={step} hits={recalled}/4 other={}/{} median_us={}",
+            total - recalled,
+            total,
+            times[times.len() / 2]
+        );
+        assert_eq!(recalled, expected);
+    }
+}
+
+// Time the lookup stage only, with the live track already parsed. The
+// indexed branch is diagnostic: never use its pre-coverage result cap
+// to choose evidence for an actual watched question.
+fn compare_lookup(indexed: bool) {
+    use dawnsight_library::{Database, StorySpoilerScope, SubtitleCueInput};
+    let f = episode(
+        if indexed { "fts-lookup" } else { "live-lookup" },
+        1,
+        1200,
+        |i| match i {
+            0..=219 => format!("蓝色车票 {i}"),
+            240 => "蓝色车票 目标".into(),
+            250 => "白色行李 目标".into(),
+            _ => format!("背景台词 {i}"),
+        },
+    );
+    let live = f.turn().cues().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.record_playback([("local", false, 220_000, 1_200_000)])
+        .unwrap();
+    let coverage = db.watched("local").unwrap();
+    if indexed {
+        let rows = live
+            .iter()
+            .map(|c| SubtitleCueInput {
+                cue_index: c.index,
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+                text: c.text.clone(),
+            })
+            .collect::<Vec<_>>();
+        db.sync_episode_subtitle_index("series", 1, 1, "sidecar:episode.srt", "v1:test", &rows)
+            .unwrap();
+    }
+    for phrase in ["白色行李", "蓝色车票"] {
+        let mut times = Vec::new();
+        for _ in 0..21 {
+            let start = std::time::Instant::now();
+            let results = if indexed {
+                db.repository()
+                    .search_series_subtitles(
+                        "series",
+                        phrase,
+                        StorySpoilerScope::UpToAnchor {
+                            season: 1,
+                            episode: 1,
+                            position_ms: 1_200_000,
+                        },
+                        200,
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .filter(|h| coverage.covers(h.start_ms, h.end_ms))
+                    .filter(|h| {
+                        live.iter().any(|c| {
+                            c.index == h.cue_index
+                                && c.start_ms == h.start_ms
+                                && c.end_ms == h.end_ms
+                                && c.text == h.text
+                        })
+                    })
+                    .map(|h| h.start_ms)
+                    .collect::<Vec<_>>()
+            } else {
+                live.iter()
+                    .filter(|c| {
+                        coverage.covers(c.start_ms, c.end_ms)
+                            && c.text.to_lowercase().contains(phrase)
+                    })
+                    .map(|c| c.start_ms)
+                    .collect::<Vec<_>>()
+            };
+            times.push(start.elapsed().as_micros());
+            match (phrase, indexed) {
+                ("蓝色车票", true) => assert!(results.is_empty()),
+                ("蓝色车票", false) => assert_eq!(results, [240_000]),
+                _ => assert_eq!(results, [250_000]),
+            }
+        }
+        times.sort_unstable();
+        eprintln!(
+            "lookup indexed={indexed} phrase={phrase} median_us={}",
+            times[10]
+        );
+    }
+}
+
+#[test]
+fn watched_lookup_scan() {
+    compare_lookup(false);
+}
+
+#[test]
+fn watched_lookup_fts() {
+    compare_lookup(true);
+}

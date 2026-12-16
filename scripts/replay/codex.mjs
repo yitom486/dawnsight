@@ -46,7 +46,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (input.includes("Dawnsight watched-dialogue.v2")) {
       const { cues, current, question } = JSON.parse(input.trim().split("\n").at(-1));
       const valid = isolated && sequence === 1
-        && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|\.mp4|\.srt|sidecar:|startMs/.test(input)
+        && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|PrivateIntro|PrivateEnding|\.mp4|\.srt|sidecar:|startMs/.test(input)
         && current.join() === "1,2" && cues.every(c => c.season === 1 && !c.afterAnchor);
       const ordinary = question === "两集里谁开了门"
         && cues.map(c => c.episode + c.quote).join("") === "1门铃响了。1有人开门。2我也知道了。";
@@ -61,13 +61,20 @@ for await (const line of createInterface({ input: process.stdin })) {
         && cues[1].quote === "门铃响了。" && cues[1].episode === 1;
       const corrected = clean && question === "小林得知此事了吗？"
         && cues.slice(0, -1).every(c => c.episode === 1 && c.quote.startsWith("背景台词"));
-      delta = valid && (ordinary || long || witness || corrected)
-        ? JSON.stringify({ refs: corrected ? [] : ordinary ? [cues[1].ref, cues[2].ref, cues[0].ref] : [cues[1].ref] })
+      const chapter = question === "两集开头说了什么"
+        && cues.map(c => c.episode + c.quote).join("") === "1门铃响了。2我也知道了。";
+      const phrase = clean && question === "谁提到「Blue Station」"
+        && cues[1].episode === 1 && cues[1].quote === "Blue Station 开放。"
+        && cues.slice(3, -1).every(c => c.quote.startsWith("Station Blue "));
+      const refs = corrected ? [] : chapter ? cues.map(c => c.ref)
+        : ordinary ? [cues[1].ref, cues[2].ref, cues[0].ref] : [cues[1]?.ref];
+      delta = valid && (ordinary || long || witness || corrected || chapter || phrase)
+        ? JSON.stringify({ refs })
         : "非法上下文";
     }
     if (input.includes("Dawnsight watched-dialogue.v1")) {
       const { cues, question } = JSON.parse(input.trim().split("\n").at(-1));
-      const valid = isolated && sequence === 1 && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|first.mp4/.test(input)
+      const valid = isolated && sequence === 1 && !/两句台词互相矛盾|我没到场|签收单|跳过的秘密|PrivateIntro|PrivateEnding|第1章|first.mp4/.test(input)
         && cues.map(c => c.quote).join("") === (question === "二刷提问" ? "门铃响了。有人开门。" : "门铃响了。");
       delta = valid ? JSON.stringify({ refs: cues.map(c => c.ref).reverse() }) : "非法上下文";
       if (question === "中断测试" && valid) {

@@ -65,8 +65,12 @@ def prepare(home):
     (home / ".codex/auth.json").write_text(json.dumps({"OPENAI_API_KEY": "offline-fixture"}))
     video = home / "first.mp4"
     ffmpeg = DESKTOP / "src-tauri/native/ffmpeg/ffmpeg"
+    metadata = home / "chapters.ffmeta"
+    metadata.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=16000\ntitle=PrivateIntro\n"
+                        "[CHAPTER]\nTIMEBASE=1/1000\nSTART=16000\nEND=40000\ntitle=PrivateEnding\n")
     subprocess.run([ffmpeg if ffmpeg.is_file() else "ffmpeg", "-loglevel", "error", "-f", "lavfi",
-                    "-i", "testsrc2=size=480x270:rate=25", "-an", "-t", "40", "-g", "250",
+                    "-i", "testsrc2=size=480x270:rate=25", "-f", "ffmetadata", "-i", metadata,
+                    "-map", "0:v", "-map_chapters", "1", "-an", "-t", "40", "-g", "250",
                     "-c:v", "libx264", "-preset", "ultrafast", video], check=True)
     shutil.copyfile(video, home / "second.mp4")
     video.with_suffix(".srt").write_text(TRACK)
@@ -162,6 +166,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("签收单", "收据"))
         if message == "change witness":
             self.server.video.with_suffix(".srt").write_text(TRACK.replace("有人开门", "字幕被更改"))
+        if message == "phrase earlier":
+            lines = long_track().replace("小林藏起了车票。", "Blue Station 开放。").replace("背景台词", "Station Blue ")
+            self.server.video.with_suffix(".srt").write_text(lines)
         if message == "story earlier":
             self.server.video.with_suffix(".srt").write_text(long_track().replace("小林藏起了车票。", "门铃响了。"))
         if message in ("correct story", "restore story"):

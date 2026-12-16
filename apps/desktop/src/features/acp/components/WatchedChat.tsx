@@ -173,7 +173,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
           {mode === "strict" ? "只查当前位置前完整看过的台词，可添加前集。" : "也查当前位置后看过的台词，可添加后续剧集。"}
           {local
             ? "只在本机查找原文，不调用 AI。用 | 分隔最多 8 个词，匹配任意一个，最多显示 6 段。"
-            : "在本地检索所选各集的已看台词，结合问题、播放位置和你标记的人物知情台词，选出最多 96 句发给 AI。只显示原句，不发送剧情档案、聊天历史或画面。"}
+            : "在本地检索所选各集的已看台词，参考人物知情标记，选出最多 96 句发给 AI。用「」优先找原话。以“第2章：”开头只查各集第 2 个内嵌章节。不发送剧情档案、聊天历史或画面。"}
         </p>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-sm">

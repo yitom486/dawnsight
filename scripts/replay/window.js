@@ -123,9 +123,12 @@
       window.dispatchEvent(new MouseEvent("mousemove", {clientY: window.innerHeight - 5}));
       await delay(450);
       const track = document.querySelector('[data-slot="seek-track"] [data-slot="slider-track"]');
-      const rect = track.getBoundingClientRect();
-      check(rect.width > 50 && rect.top > 0 && rect.bottom <= window.innerHeight && (await state()).replay, "fullscreen track unavailable during replay");
+      check((await state()).replay, "fullscreen track unavailable during replay");
       function pointer(type, ratio) {
+        // The window manager may finish resizing during the 800 ms hold.
+        const rect = track.getBoundingClientRect();
+        check(track.isConnected && rect.width > 50 && rect.top > 0 && rect.bottom <= window.innerHeight,
+          "fullscreen track unavailable during " + type);
         track.dispatchEvent(new PointerEvent(type, {
           bubbles: true, cancelable: true, pointerId: 0, pointerType: "mouse",
           buttons: type === "pointerup" ? 0 : 1, isPrimary: true,
@@ -242,6 +245,10 @@
       check(!document.body.innerText.includes("不能显示的文本"), "raw output leaked");
       byText("二刷").click();
       await wait("rewatch mode", () => byText("二刷")?.getAttribute("aria-pressed") === "true");
+      await ask("第1章：本章台词");
+      await wait("rewatch inside one chapter", () => byText("门铃响了"));
+      check(!byText("有人开门"), "rewatch widened the selected chapter");
+      await report("check same-file chapter limits on rewatch");
       await ask("二刷提问");
       await wait("rewatch quote", () => byText("有人开门"));
       await atRest(questionAt);
@@ -352,6 +359,12 @@
       await mustReject("strict", [selected, selected]);
       await mustReject("strict", [{ ...selected, episode: 2 }]);
       await report("check forged, duplicate, wrong-mode and wrong-episode tokens rejected");
+      await ask("第3章：这章说了什么");
+      await wait("absent chapter refused", () => document.body.innerText.includes("无法核验所选视频的内嵌章节"));
+      await ask("第1章：两集开头说了什么");
+      await wait("two scoped quotes", () => byText("看原片 · 2 段"));
+      check(byText("门铃响了") && byText("我也知道了") && !byText("有人开门"), "chapter scope widened");
+      await report("check container chapter limits, missing chapter rejection and private titles");
       await ask("两集里谁开了门");
       const answer = await wait("three watched quotes", () => byText("看原片 · 3 段"));
       for (const [line, episode] of [["有人开门", 1], ["我也知道了", 2], ["门铃响了", 1]]) {
@@ -389,6 +402,20 @@
       await wait("removed watched answer", () => !byText("看原片 · 3 段"));
       await report("check cross-episode watched dialogue, interleaved queue, anchors, progress and stale subtitle");
       await mustReject("strict", [selected]);
+      await report("phrase earlier");
+      await addEarlier();
+      await ask("谁提到「Blue Station」");
+      const phrase = await wait("quoted phrase among reversed words", () => byText("Blue Station 开放"));
+      check(phrase.textContent.includes("第1季 第1集"), "wrong phrase source");
+      phrase.click();
+      await wait("phrase replay", async () => {
+        const r = (await state()).replay;
+        return r?.episodeLabel === "第1季 第1集" && r.episodePositionMs != null && near(r.episodePositionMs, 14000);
+      });
+      await atRest(positionMs);
+      button("移除第1季 第1集").click();
+      await wait("removed phrase source", () => !byText("Blue Station 开放"));
+      await report("check quoted phrase priority, replay and return");
       await report("story earlier");
       await addEarlier();
       await ask("小林得知此事了吗");

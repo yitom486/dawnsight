@@ -276,6 +276,12 @@ fn scope_bounds(scope: StorySpoilerScope) -> (i64, i64, i64, i64) {
     }
 }
 
+// Keep FTS5 on the outer side of the loop. With an ordinary INNER JOIN
+// SQLite can walk the series position index and run MATCH once per cue.
+// CROSS JOIN pins the loop order while the rowid equality still selects
+// exactly one original row for each candidate.
+const FTS_MATCHES: &str = "subtitle_cues_fts f CROSS JOIN subtitle_cues c ON c.id = f.rowid";
+
 const SPOILER_WHERE_SQL: &str = "(
     ?3 = 2
     OR (?3 = 1 AND (c.season_number < ?4 OR (c.season_number = ?4 AND c.episode_number <= ?5)))
@@ -510,8 +516,7 @@ impl Repository<'_> {
                 format!(
                     "SELECT c.season_number, c.episode_number, c.cue_index,
                             c.start_ms, c.end_ms, c.text
-                     FROM subtitle_cues_fts f
-                     INNER JOIN subtitle_cues c ON c.id = f.rowid
+                     FROM {FTS_MATCHES}
                      WHERE subtitle_cues_fts MATCH ?2
                        AND c.series_stable_id = ?1
                        AND {SPOILER_WHERE_SQL}
@@ -604,8 +609,7 @@ impl Repository<'_> {
                                    PARTITION BY c.season_number, c.episode_number
                                    ORDER BY c.start_ms ASC, c.id ASC
                                ) AS ep_rank
-                        FROM subtitle_cues_fts f
-                        INNER JOIN subtitle_cues c ON c.id = f.rowid
+                        FROM {FTS_MATCHES}
                         WHERE subtitle_cues_fts MATCH ?2
                           AND c.series_stable_id = ?1
                           AND {SPOILER_WHERE_SQL}
@@ -698,8 +702,7 @@ impl Repository<'_> {
             (
                 format!(
                     "SELECT c.season_number, c.episode_number, MIN(c.start_ms), COUNT(*)
-                     FROM subtitle_cues_fts f
-                     INNER JOIN subtitle_cues c ON c.id = f.rowid
+                     FROM {FTS_MATCHES}
                      WHERE subtitle_cues_fts MATCH ?2
                        AND c.series_stable_id = ?1
                        AND {SPOILER_WHERE_SQL}
@@ -980,6 +983,57 @@ mod tests {
             end_ms: start_ms + 2_000,
             text: text.to_string(),
         }
+    }
+
+    #[test]
+    fn fts_first_keeps_series_scope_order_and_per_episode_counts() {
+        let mut db = Database::open_in_memory().unwrap();
+        for (series, episode) in [("other", 1), ("show", 2), ("show", 1)] {
+            db.sync_episode_subtitle_index(
+                series,
+                1,
+                episode,
+                "sidecar:a",
+                "v1",
+                &[
+                    cue(0, 9_000, "蓝色车票后"),
+                    cue(1, 2_000, "蓝色车票前"),
+                    cue(2, 3_000, "无关"),
+                ],
+            )
+            .unwrap();
+        }
+        let scope = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 2,
+            position_ms: 5_000,
+        };
+        let repo = db.repository();
+        let times = |rows: Vec<SubtitleSearchHit>| {
+            rows.into_iter()
+                .map(|h| (h.episode, h.start_ms))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            times(
+                repo.search_series_subtitles("show", "蓝色车票", scope, 20)
+                    .unwrap()
+            ),
+            [(1, 2000), (1, 9000), (2, 2000)]
+        );
+        assert_eq!(
+            times(
+                repo.search_series_subtitles_balanced("show", "蓝色车票", scope, 1, 20)
+                    .unwrap()
+            ),
+            [(2, 2000), (1, 2000)]
+        );
+        let counts = repo
+            .aggregate_series_entity_hits("show", "蓝色车票", scope)
+            .unwrap();
+        assert_eq!(counts.len(), 2);
+        assert_eq!(counts[0].occurrences, 2);
+        assert_eq!(counts[1].occurrences, 1);
     }
 
     #[test]

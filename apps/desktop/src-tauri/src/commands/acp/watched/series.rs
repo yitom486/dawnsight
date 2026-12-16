@@ -187,6 +187,7 @@ pub(super) fn prepare(
     epoch: u64,
     lease: &crate::acp::watched::Lease,
     query: &WatchedQuery,
+    chapter: Option<usize>,
 ) -> Result<(SeriesScope, SeriesOffer, Option<StoryRecall>), AcpError> {
     let catalog = Catalog::open(app, &q.media_path, q.mode)?;
     if catalog.epoch != epoch {
@@ -278,6 +279,7 @@ pub(super) fn prepare(
             .db
             .watched(&media_key(file))
             .map_err(|_| invalid())?;
+        let coverage = chapter::restrict(coverage, chapter, file, catalog.resources.as_ref())?;
         let offer = WatchedOffer::prepare(
             &snapshot,
             &media,
