@@ -90,6 +90,39 @@ fn hits(cues: &[Cue], question: &str, anchor: u64) -> Vec<usize> {
     matches.into_iter().map(|(i, _)| i).collect()
 }
 
+// Small, auditable query expansions. Never expand names, pronouns or
+// character relationships. No inferred terms enter the prompt or proof.
+const RELATED: &[&[&str]] = &[
+    &["被骗", "受骗", "上当", "中了圈套", "被蒙在鼓里"],
+    &["辞职", "离职", "辞去职务", "递交辞呈"],
+    &["去世", "过世", "病逝", "逝世", "离开人世"],
+    &["保密", "守口如瓶", "别说出去", "不要外传"],
+    &["道歉", "赔礼", "对不起", "致歉"],
+    &["失踪", "下落不明", "不知所踪", "音讯全无"],
+    &["承认错误", "认错", "承认过错"],
+    &["撒谎", "说谎", "撒了谎", "说了谎"],
+    &["辞退", "解雇", "开除", "炒鱿鱼"],
+    &["报警", "报案", "叫警察"],
+    &["结婚", "成婚", "举行婚礼"],
+];
+
+fn expanded_hits(cues: &[Cue], question: &str, near: &[usize]) -> Vec<usize> {
+    let alternatives = RELATED
+        .iter()
+        .filter(|group| group.iter().any(|word| question.contains(word)))
+        .flat_map(|group| group.iter().copied())
+        .filter(|word| !question.contains(word))
+        .collect::<Vec<_>>();
+    if alternatives.is_empty() {
+        return Vec::new();
+    }
+    near.iter()
+        .copied()
+        .filter(|&i| alternatives.iter().any(|word| cues[i].text.contains(word)))
+        .take(8)
+        .collect()
+}
+
 pub(super) fn ranked(
     mut cues: Vec<Cue>,
     question: &str,
@@ -99,7 +132,20 @@ pub(super) fn ranked(
     cues.sort_by_key(|c| c.start_ms);
     let mut near = (0..cues.len()).collect::<Vec<_>>();
     near.sort_by_key(|&i| cues[i].end_ms.abs_diff(anchor));
-    let hits = hits(&cues, question, anchor);
+    let mut hits = hits(&cues, question, anchor);
+    let expanded = expanded_hits(&cues, question, &near);
+    // Keep the top literal hit first. At most one related expression per
+    // four direct hits, with room for an expansion even on a busy track.
+    for (n, i) in expanded.into_iter().enumerate() {
+        let slot = (1 + n * 5).min(hits.len());
+        if let Some(old) = hits.iter().position(|&j| j == i) {
+            if old <= slot {
+                continue;
+            }
+            hits.remove(old);
+        }
+        hits.insert(slot, i);
+    }
     let mut context = Vec::new();
     for &i in &hits {
         for j in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {

@@ -5,7 +5,7 @@ use crate::state::replay::{WatchedAnswer, WatchedPlan};
 use crate::{
     acp::{AcpClientSettings, AcpError, AgentProfilesHint},
     mcp::{
-        replay::{ReplayPreview, WatchMode, WatchedOffer},
+        replay::{ReplayPreview, WatchMode, WatchedOffer, WatchedQuery},
         DawnsightMcpSnapshot, PromptAnchor, SessionPolicy,
     },
     state::{
@@ -55,24 +55,52 @@ pub(crate) async fn acp_watched_prompt(
     profiles: AgentProfilesHint,
     client_settings: AcpClientSettings,
 ) -> Result<Option<ReplayPreview>, AcpError> {
-    let q = question;
+    run(app, question, Some((profiles, client_settings))).await
+}
+
+// Separate IPC: a local search has no profile, model configuration or agent
+// fallback. It shares the playback scope, cancellation and revocation path.
+#[tauri::command]
+pub(crate) async fn search_watched_dialogue(
+    app: AppHandle,
+    question: Question,
+) -> Result<Option<ReplayPreview>, AcpError> {
+    run(app, question, None).await
+}
+
+async fn run(
+    app: AppHandle,
+    q: Question,
+    agent: Option<(AgentProfilesHint, AcpClientSettings)>,
+) -> Result<Option<ReplayPreview>, AcpError> {
     if q.text.trim().is_empty()
         || q.text.chars().count() > 2000
         || q.request_id.is_empty()
         || q.request_id.len() > 128
     {
-        return Err(AcpError::bad_request("请输入不超过 2000 字的问题"));
+        return Err(AcpError::bad_request(if agent.is_some() {
+            "请输入不超过 2000 字的问题"
+        } else {
+            "请输入有效的搜索词"
+        }));
     }
     if !q.subtitle_choice_id.starts_with("sidecar:")
         && !q.subtitle_choice_id.starts_with("embedded:")
     {
         return Err(AcpError::bad_request("请先选择本集的本地文本字幕"));
     }
-    // Register before dispatching blocking work so an immediate cancel
-    // can find the request even when the worker queue is saturated.
     if q.sources.len() > 3 {
         return Err(AcpError::bad_request("最多同时添加三集"));
     }
+    let query = if agent.is_some() {
+        WatchedQuery::ask(q.text.trim())
+    } else {
+        WatchedQuery::local(&q.text).map_err(|_| {
+            AcpError::bad_request("请用 | 分隔 1 至 8 个非空搜索词，每个最多 120 字")
+        })?
+    };
+    // Register before dispatching blocking work so an immediate cancel
+    // finds the request even when the worker queue is saturated.
     let lease = app
         .state::<AppState>()
         .watched_chat
@@ -138,32 +166,47 @@ pub(crate) async fn acp_watched_prompt(
             Ok(())
         };
         check()?;
-        let rejected = || AcpError::bad_request("回答未通过台词核验，请重新提问");
+        let rejected = || {
+            AcpError::bad_request(if query.is_local() {
+                "搜索结果已失效，请重新搜索"
+            } else {
+                "回答未通过台词核验，请重新提问"
+            })
+        };
         let answer = if q.sources.is_empty() {
             let coverage = open_library_database()
                 .ok()
                 .and_then(|db| db.watched(&media_key(&file)).ok())
                 .ok_or_else(|| AcpError::bad_request("无法读取观看记录，请稍后重试"))?;
             let offer =
-                WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage, q.text.trim())
+                WatchedOffer::prepare(&snapshot, &media, &file, q.mode, coverage, &query)
                     .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
-            if offer.is_empty() {
+            if !offer.has_visible_dialogue() {
                 return Err(AcpError::bad_request("当前范围内还没有完整看过的台词"));
             }
             check()?;
-            let output = lease.ask(&profiles, &client_settings, offer.prompt())?;
-            check()?;
-            offer
-                .select(&media, &output)
+            let selected = if let Some((profiles, settings)) = &agent {
+                let output = lease.ask(profiles, settings, offer.prompt())?;
+                check()?;
+                offer.select(&media, &output)
+            } else {
+                offer.local_results(&media)
+            };
+            selected
                 .map_err(|_| rejected())?
                 .map(|(preview, plan)| (preview, WatchedPlan::Single(Arc::new(plan))))
         } else {
-            let (scope, offer) = series::prepare(&app, &q, &snapshot, epoch, &lease)?;
+            let (scope, offer) = series::prepare(&app, &q, &snapshot, epoch, &lease, &query)?;
             series::verify(&state, &scope, &q.media_path)?;
             check()?;
-            let output = lease.ask(&profiles, &client_settings, offer.prompt())?;
-            check()?;
-            let selected = offer.select(&output).map_err(|_| rejected())?;
+            let selected = if let Some((profiles, settings)) = &agent {
+                let output = lease.ask(profiles, settings, offer.prompt())?;
+                check()?;
+                offer.select(&output)
+            } else {
+                offer.local_results()
+            }
+            .map_err(|_| rejected())?;
             series::verify(&state, &scope, &q.media_path)?;
             selected.map(|(preview, plan)| (preview, WatchedPlan::Series(scope, plan)))
         };

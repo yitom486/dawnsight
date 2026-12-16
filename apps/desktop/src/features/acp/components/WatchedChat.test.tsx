@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "@/features/player";
 import { WatchedChat } from "./WatchedChat";
 
-const { ask, cancel, episodes, tracks } = vi.hoisted(() => ({ ask: vi.fn(), cancel: vi.fn(), episodes: vi.fn(), tracks: vi.fn() }));
-vi.mock("../api", () => ({ askWatchedDialogue: ask, cancelWatchedDialogue: cancel, watchedEpisodes: episodes, watchedTracks: tracks }));
+const { ask, cancel, episodes, tracks, search } = vi.hoisted(() => ({ ask: vi.fn(), cancel: vi.fn(), episodes: vi.fn(), tracks: vi.fn(), search: vi.fn() }));
+vi.mock("../api", () => ({ askWatchedDialogue: ask, searchWatchedDialogue: search, cancelWatchedDialogue: cancel, watchedEpisodes: episodes, watchedTracks: tracks }));
 
 const replay = {
   id: "first", totalMs: 1000, omissions: [],
@@ -143,5 +143,47 @@ it("drops late track results on mode change and keeps diagnostics private", asyn
   episodes.mockRejectedValue({ code: "BadRequest", message: "请重新选择", details: "private" });
   fireEvent.click(screen.getByText("添加剧集"));
   expect((await screen.findByRole("alert")).textContent).toBe("请重新选择");
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it("keeps literal searches off the agent path and revokes results before switching to AI", async () => {
+  search.mockResolvedValue(replay);
+  mount();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "未发出的提问" } });
+  fireEvent.click(screen.getByText("本地搜索"));
+  const input = screen.getByLabelText("搜索已看台词");
+  fireEvent.change(input, { target: { value: "小林 | 林医生" } });
+  fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+  await screen.findByText("门铃响了。");
+  expect(search.mock.calls[0]).toEqual([{
+    requestId: expect.any(String), text: "小林 | 林医生", mode: "strict",
+    mediaPath: "/clip.mp4", positionMs: 9000, revision: 3, subtitleChoiceId: "sidecar:/clip.srt",
+  }]);
+  expect(ask).not.toHaveBeenCalled();
+  act(() => usePlayerStore.setState({ currentTimeMs: 4000 }));
+  expect(screen.queryByText("门铃响了。")).toBeNull();
+  fireEvent.click(screen.getByText("AI 问答"));
+  expect(cancel).toHaveBeenCalledWith(search.mock.calls[0][0].requestId);
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("未发出的提问");
+  expect(screen.queryByText(/林医生/)).toBeNull();
+  act(() => usePlayerStore.setState({ currentTimeMs: 12000 }));
+  ask.mockResolvedValue(null);
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter" });
+  await screen.findByText("已查的台词中没有找到相关原句。");
+  expect(ask.mock.calls[0][0]).toMatchObject({ text: "未发出的提问", positionMs: 9000 });
+});
+
+it("keeps local mode across spoiler changes and never retries an empty or failed search with AI", async () => {
+  search.mockResolvedValueOnce(null).mockRejectedValueOnce({ message: "字幕不可用", details: "private" });
+  mount();
+  fireEvent.click(screen.getByText("本地搜索"));
+  fireEvent.click(screen.getByText("二刷"));
+  const input = screen.getByLabelText("搜索已看台词");
+  fireEvent.change(input, { target: { value: "不存在" } });
+  fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+  await screen.findByText("已看范围内没有匹配的原句。");
+  expect(search.mock.calls[0][0].mode).toBe("rewatch");
+  fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("字幕不可用");
   expect(ask).not.toHaveBeenCalled();
 });

@@ -397,8 +397,40 @@
       });
       await atRest(positionMs);
       check(progress()[path].positionMs === firstProgress, "early quote changed resume point");
-      await report("restore");
       await report("check full watched search, bounded context, skipped match and early quote replay");
+      const agentCalls = async () => Number((await fetch("/agent-calls", {
+        headers: { "X-Replay-Test": window.fixture.token },
+      })).headers.get("X-Agent-Calls"));
+      const beforeLocal = await agentCalls();
+      check(beforeLocal > 0, "offline peer counter missing");
+      byText("本地搜索").click();
+      const findLocal = async (text) => {
+        const field = await wait("local search input", () => document.querySelector('input[aria-label="搜索已看台词"]:not(:disabled)'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, text);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        (await wait("submit literal search", () => field.form.querySelector('button[type="submit"]:not(:disabled)'))).click();
+      };
+      await findLocal("跳过的秘密");
+      await wait("no skipped match", () => document.body.innerText.includes("已看范围内没有匹配的原句"));
+      check(!byText("看原片"), "offline search returned a skipped quote");
+      await findLocal("林医生 | 车票 | 我也知道了");
+      await wait("offline matches across both episodes", () => byText("看原片 · 2 段"));
+      check(byText("小林藏起了车票")?.textContent.includes("第1季 第1集") &&
+        byText("我也知道了")?.textContent.includes("第1季 第2集"), "wrong literal match");
+      await atRest(positionMs);
+      byText("小林藏起了车票").click();
+      await wait("offline replay", async () => {
+        const s = await state();
+        return s.currentFile === mediaPath && s.replay?.episodeLabel === "第1季 第1集" &&
+          s.replay.episodePositionMs != null && near(s.replay.episodePositionMs, 14000);
+      });
+      await atRest(positionMs);
+      check(await agentCalls() === beforeLocal, "local search contacted the agent");
+      byText("AI 问答").click();
+      await wait("return to AI composer", () => document.querySelector("textarea:not(:disabled)"));
+      check(!byText("看原片") && !document.querySelector("textarea").value.includes("林医生"), "local query leaked");
+      await report("check offline literal search, scope, replay and unchanged agent call count");
+      await report("restore");
       button("上一个").click();
       await wait("back to E01", async () => {
         const s = await state();

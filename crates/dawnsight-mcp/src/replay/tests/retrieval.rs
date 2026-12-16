@@ -26,7 +26,7 @@ fn offer(f: &Fixture, question: &str, mode: WatchMode, spans: &[(u64, u64)]) -> 
         &f.turn().revision,
         mode,
         db.watched("local").unwrap(),
-        question,
+        &WatchedQuery::ask(question),
     )
     .unwrap()
 }
@@ -164,4 +164,141 @@ fn long_quotes_share_a_character_limit_without_cutting_a_line() {
     assert_eq!(result.len(), 25);
     assert!(result.iter().all(|c| c["quote"] == line));
     assert_eq!(result.iter().filter(|c| c["episode"] == 1).count(), 13);
+}
+
+// Keep the same full offer path, visibility and input budgets for comparisons.
+// Timing is diagnostic only: scheduling and build profiles vary across machines.
+#[test]
+fn paraphrase_retrieval_sample() {
+    let f = episode("paraphrases", 1, 1200, |i| match i {
+        5 => "你上当了。".into(),
+        65 => "我得马上辞职。".into(),
+        134 => "她已经去世了。".into(),
+        246 => "这事必须保密。".into(),
+        452 => "林医生去了车站。".into(),
+        _ => format!("背景对白{i}"),
+    });
+    let cases = [
+        ("他何时被骗", "你上当了。"),
+        ("离职原因", "我得马上辞职。"),
+        ("什么时候过世", "她已经去世了。"),
+        ("谁要求守口如瓶", "这事必须保密。"),
+        ("林医生在哪", "林医生去了车站。"),
+        ("他去哪了", "林医生去了车站。"),
+    ];
+    let mut times = Vec::new();
+    let mut found = Vec::new();
+    let mut total = 0;
+    for (question, expected) in cases {
+        let mut result = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let prompt = offer(&f, question, WatchMode::Strict, &[(0, 1_200_000)]).prompt();
+            times.push(start.elapsed().as_micros());
+            result = cues(&prompt);
+        }
+        assert_eq!(result.len(), 96);
+        found.push(result.iter().any(|c| c["quote"] == expected));
+        total += result.len();
+    }
+    times.sort_unstable();
+    eprintln!(
+        "sample hits={found:?} other={}/{} median_us={}",
+        total - found.iter().filter(|&&v| v).count(),
+        total,
+        times[times.len() / 2]
+    );
+    assert_eq!(found, [true, true, true, true, true, false]);
+}
+
+fn local(f: &Fixture, text: &str, mode: WatchMode, spans: &[(u64, u64)]) -> WatchedOffer {
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback(spans.iter().map(|&(a, b)| ("local", false, a, b)))
+        .unwrap();
+    WatchedOffer::prepare(
+        &f.snapshot,
+        &f.active,
+        &f.turn().revision,
+        mode,
+        db.watched("local").unwrap(),
+        &WatchedQuery::local(text).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn local_phrases_are_literal_private_and_rechecked() {
+    let mut f = episode("local-phrases", 1, 160, |i| match i {
+        1 => "这位是林医生。".into(),
+        2 => "DR. Lin 来了。".into(),
+        3 => "林医生不会出现。".into(),
+        5 => "上当了。".into(),
+        130 => "小林到了。".into(),
+        _ => "背景对白".into(),
+    });
+    f.snapshot.anchor.as_mut().unwrap().position_ms = 120000;
+    let search = |text, mode| local(&f, text, mode, &[(0, 3500), (4000, 160000)]);
+    let names = " 林医生 ｜dr. LIN|小林|林医生";
+    let strict = search(names, WatchMode::Strict);
+    assert!(strict.select(&f.active, r#"{"refs":[]}"#).is_err());
+    for text in [
+        "被骗",
+        "林医生不会出现",
+        "小林",
+        ".*",
+        "背景%",
+        "小林 林医生",
+    ] {
+        assert!(search(text, WatchMode::Strict)
+            .local_results(&f.active)
+            .unwrap()
+            .is_none());
+    }
+    for text in [
+        "",
+        "a|",
+        "|a",
+        "a||b",
+        "1|2|3|4|5|6|7|8|9",
+        &"a".repeat(121),
+    ] {
+        assert!(WatchedQuery::local(text).is_err());
+    }
+    let (_, plan) = search(names, WatchMode::Strict)
+        .local_results(&f.active)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        plan.recheck(&f.active, None).unwrap(),
+        [(1000, 1800), (2000, 2800)]
+    );
+    let (_, later) = search(names, WatchMode::Rewatch)
+        .local_results(&f.active)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        later.recheck(&f.active, Some(2)).unwrap(),
+        [(130000, 130800)]
+    );
+    fs::write(f.dir.join("episode.srt"), "").unwrap();
+    assert!(plan.recheck(&f.active, None).is_err());
+}
+
+#[test]
+fn local_series_distributes_six_results_and_allows_episodes_without_a_match() {
+    let a = episode("search-a", 1, 1000, |i| format!("早班车 {i}"));
+    let b = episode("search-b", 2, 1000, |i| format!("晚班车 {i}"));
+    let search = |text: &str| {
+        let part = |ep, f: &Fixture| (ep, local(f, text, WatchMode::Strict, &[(0, 1000000)]));
+        SeriesOffer::new((1, 2), vec![part((1, 1), &a), part((1, 2), &b)]).unwrap()
+    };
+    assert!(search("不存在").local_results().unwrap().is_none());
+    let (first, plan) = search("早班车").local_results().unwrap().unwrap();
+    assert_eq!(first.segments.len(), 6);
+    assert!(first.segments.iter().all(|s| s.episode == Some((1, 1))));
+    assert_eq!(plan.recheck(Some(0)).unwrap(), [((1, 1), 994000, 994800)]);
+    let (both, _) = search("班车").local_results().unwrap().unwrap();
+    assert_eq!(both.segments.len(), 6);
+    assert_eq!(both.segments[2].episode, Some((1, 1)));
+    assert_eq!(both.segments[3].episode, Some((1, 2)));
 }

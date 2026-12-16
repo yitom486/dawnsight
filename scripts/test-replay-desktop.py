@@ -129,11 +129,13 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") not in ("localhost:1421", "127.0.0.1:1421"):
             return self.send_error(403)
-        if self.path in ("/waiting", "/interrupted"):
+        if self.path in ("/waiting", "/interrupted", "/agent-calls"):
             if self.headers.get("X-Replay-Test") != self.server.token:
                 return self.send_error(403)
             marker = self.server.video.parent / self.path[1:]
             self.send_response(204 if marker.is_file() else 202)
+            if self.path == "/agent-calls":
+                self.send_header("X-Agent-Calls", str(marker.stat().st_size if marker.is_file() else 0))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return

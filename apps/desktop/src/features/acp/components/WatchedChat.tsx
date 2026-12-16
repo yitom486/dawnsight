@@ -5,10 +5,11 @@ import { AssistantComposer } from "@dawnsight/chat-ui/components/chat/Composer";
 import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import { profilesHintFromStore } from "@dawnsight/chat-ui/defaultAgentProfiles";
 import { clientSettingsFromStore, useAcpSettingsStore } from "@dawnsight/chat-ui/acpSettingsStore";
+import { Input } from "@dawnsight/ui/input";
 import { Button } from "@dawnsight/ui/button";
 import { usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
-import { askWatchedDialogue, cancelWatchedDialogue } from "../api";
+import { askWatchedDialogue, cancelWatchedDialogue, searchWatchedDialogue, type WatchedRequest } from "../api";
 import { useTypingPlaybackAnchor } from "../typingPlaybackAnchor";
 import type { ReplayPreview } from "../types";
 import { WatchedSources, type Selection } from "./WatchedSources";
@@ -25,6 +26,7 @@ type Mode = "strict" | "rewatch";
 // Each mode has its own transient composer. Normal chat history, markdown,
 // attachments and shortcut actions never mount in this view.
 export function WatchedChat(props: Props) {
+  const [local, setLocal] = useState(false);
   const [mode, setMode] = useState<Mode>("strict");
   return (
     <ChatShell>
@@ -40,21 +42,37 @@ export function WatchedChat(props: Props) {
           </Button>
         ))}
       </div>
-      <WatchedQuestion key={mode} {...props} mode={mode} />
+      <WatchedQuestion key={mode} {...props} mode={mode} local={local} onLocalChange={setLocal} />
     </ChatShell>
   );
 }
 
-function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: Mode }) {
+function askWithProfile(question: WatchedRequest) {
+  const { activeProfileId, profiles } = useAcpProfilesStore.getState();
+  return askWatchedDialogue(
+    question,
+    profilesHintFromStore(activeProfileId, profiles),
+    clientSettingsFromStore(useAcpSettingsStore.getState()),
+  );
+}
+
+function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChange }: Props & {
+  mode: Mode;
+  local: boolean;
+  onLocalChange: (local: boolean) => void;
+}) {
   const [sources, setSources] = useState<Selection[]>([]);
   const granted = useRef<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [questionDraft, setQuestionDraft] = useState("");
+  const [searchDraft, setSearchDraft] = useState("");
+  const draft = local ? searchDraft : questionDraft;
   const [pending, setPending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState("");
   const [answer, setAnswer] = useState<{ text: string; anchor: number; replay: ReplayPreview | null }>();
   const request = useRef<{ id: string; cancelled: boolean } | null>(null);
-  const { handleDraftChange, consumeAnchorPositionMs } = useTypingPlaybackAnchor();
+  const questionAnchor = useTypingPlaybackAnchor();
+  const searchAnchor = useTypingPlaybackAnchor();
   const blocked = usePlayerStore((s) => s.isSeeking || !!s.replay || !["Playing", "Paused"].includes(s.status));
   // Subscribe before the answer arrives so an immediate rewind cannot be
   // missed by a selector still closing over the previous (empty) answer.
@@ -76,6 +94,17 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
     request.current = null;
     if (turn && !turn.cancelled) void cancelWatchedDialogue(turn.id).catch(() => {});
   }, []);
+
+  const switchSearch = (next: boolean) => {
+    if (request.current || local === next) return;
+    revoke();
+    // Never place an offline query in the AI composer.
+    setSearchDraft("");
+    searchAnchor.clearTypingAnchor();
+    setAnswer(undefined);
+    setError("");
+    onLocalChange(next);
+  };
 
   const cancel = async () => {
     const turn = request.current;
@@ -104,24 +133,21 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
     setError("");
     setAnswer(undefined);
     const player = usePlayerStore.getState();
-    const anchor = Math.min(consumeAnchorPositionMs(), player.currentTimeMs);
+    const anchor = Math.min((local ? searchAnchor : questionAnchor).consumeAnchorPositionMs(), player.currentTimeMs);
     try {
-      const { activeProfileId, profiles } = useAcpProfilesStore.getState();
-      const replay = await askWatchedDialogue(
-        { requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
-          ...(sources.length ? { sources: sources.map(({ season, episode, token }) => ({ season, episode, token })) } : {}),
-        },
-        profilesHintFromStore(activeProfileId, profiles),
-        clientSettingsFromStore(useAcpSettingsStore.getState()),
-      );
+      const question = {
+        requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
+        ...(sources.length ? { sources: sources.map(({ season, episode, token }) => ({ season, episode, token })) } : {}),
+      };
+      const replay = await (local ? searchWatchedDialogue(question) : askWithProfile(question));
       if (request.current !== turn) return;
       if (turn.cancelled) {
-        setError("取消前回答已完成，已丢弃结果");
+        setError(local ? "已丢弃本次搜索结果" : "取消前回答已完成，已丢弃结果");
         return;
       }
       if (replay) granted.current = id;
       setAnswer({ text, anchor, replay });
-      setDraft("");
+      if (!local) setQuestionDraft("");
     } catch (cause) {
       if (request.current === turn) setError(errorMessage(cause));
     } finally {
@@ -135,11 +161,19 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
 
   return (
     <>
+      <div className="flex gap-1 pb-2">
+        <Button type="button" size="sm" variant={local ? "ghost" : "secondary"}
+          aria-pressed={!local} disabled={pending} onClick={() => switchSearch(false)}>AI 问答</Button>
+        <Button type="button" size="sm" variant={local ? "secondary" : "ghost"}
+          aria-pressed={local} disabled={pending} onClick={() => switchSearch(true)}>本地搜索</Button>
+      </div>
       <div className="flex items-start gap-2 border-y py-3 text-xs leading-relaxed text-muted-foreground">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" />
         <p>
-          {mode === "strict" ? "只查提问点前完整看过的台词，可添加前集。" : "也查提问点后看过的台词，可添加后续剧集。"}
-          在本地检索所选各集的已看台词，按问题和播放位置选出最多 96 句发给 AI。只显示原句，不读取聊天历史或画面。
+          {mode === "strict" ? "只查当前位置前完整看过的台词，可添加前集。" : "也查当前位置后看过的台词，可添加后续剧集。"}
+          {local
+            ? "只在本机查找原文，不调用 AI。用 | 分隔最多 8 个词，匹配任意一个，最多显示 6 段。"
+            : "在本地检索所选各集的已看台词，按问题和播放位置选出最多 96 句发给 AI。只显示原句，不读取聊天历史或画面。"}
         </p>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4 text-sm">
@@ -155,24 +189,44 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode }: Props & { mode: 
         )}
         {missing ? <p>请打开本地视频并选择本集的文本字幕。</p> : null}
         {pending && <p role="status">{cancelling ? "正在取消…" : "正在核对已看台词…"}</p>}
-        {answer && (hidden ? <p>当前进度早于提问位置，已隐藏上次回答。</p> : (
+        {answer && (hidden ? <p>{local ? "当前进度早于搜索位置，已隐藏结果。" : "当前进度早于提问位置，已隐藏上次回答。"}</p> : (
           <>
             <div className="ml-auto w-fit max-w-full rounded-lg bg-muted px-3 py-2 break-words">
               <span className="mr-2 text-xs tabular-nums text-muted-foreground">{formatTime(answer.anchor)}</span>
               {answer.text}
             </div>
-            {answer.replay ? <ReplayAnswer replay={answer.replay} /> : <p>已查的台词中没有找到相关原句。</p>}
+            {answer.replay ? <ReplayAnswer replay={answer.replay} /> : <p>{local ? "已看范围内没有匹配的原句。" : "已查的台词中没有找到相关原句。"}</p>}
           </>
         ))}
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </div>
       <div className="pb-3">
-        <AssistantComposer value={draft} disabled={missing || blocked || pending}
-          placeholder={blocked ? "请先结束回看或定位" : sources.length ? "用所选各集的台词回答问题…" : "用本集台词回答问题…"}
-          onChange={(value) => { setDraft(value); handleDraftChange(value); }}
-          onSend={() => void send()}
-          controls={pending && <Button size="sm" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>取消提问</Button>}
-        />
+        {local ? (
+          <form className="flex items-center gap-2" onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}>
+            <Input aria-label="搜索已看台词" placeholder="小林 | 林医生" value={draft}
+              disabled={missing || blocked || pending} autoComplete="off"
+              onChange={(event) => {
+                setSearchDraft(event.target.value);
+                searchAnchor.handleDraftChange(event.target.value);
+              }}
+            />
+            {pending ? (
+              <Button type="button" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>取消搜索</Button>
+            ) : (
+              <Button type="submit" disabled={missing || blocked || !draft.trim()}>搜索</Button>
+            )}
+          </form>
+        ) : (
+          <AssistantComposer value={draft} disabled={missing || blocked || pending}
+            placeholder={blocked ? "请先结束回看或定位" : sources.length ? "用所选各集的台词回答问题…" : "用本集台词回答问题…"}
+            onChange={(value) => { setQuestionDraft(value); questionAnchor.handleDraftChange(value); }}
+            onSend={() => void send()}
+            controls={pending && <Button size="sm" variant="ghost" disabled={cancelling} onClick={() => void cancel()}>取消提问</Button>}
+          />
+        )}
       </div>
     </>
   );

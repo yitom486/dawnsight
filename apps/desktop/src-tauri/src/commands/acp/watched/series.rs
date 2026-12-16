@@ -186,6 +186,7 @@ pub(super) fn prepare(
     snapshot: &DawnsightMcpSnapshot,
     epoch: u64,
     lease: &crate::acp::watched::Lease,
+    query: &WatchedQuery,
 ) -> Result<(SeriesScope, SeriesOffer), AcpError> {
     let catalog = Catalog::open(app, &q.media_path, q.mode)?;
     if catalog.epoch != epoch {
@@ -243,9 +244,9 @@ pub(super) fn prepare(
             .db
             .watched(&media_key(file))
             .map_err(|_| invalid())?;
-        let offer = WatchedOffer::prepare(&snapshot, &media, file, q.mode, coverage, q.text.trim())
+        let offer = WatchedOffer::prepare(&snapshot, &media, file, q.mode, coverage, query)
             .map_err(|_| invalid())?;
-        if ep != current && offer.is_empty() {
+        if ep != current && !offer.has_visible_dialogue() {
             return Err(AcpError::bad_request(
                 "所选剧集中没有完整看过的台词，请调整范围",
             ));

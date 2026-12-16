@@ -339,17 +339,23 @@ export function discoverAcpModels(
   return invoke<AcpModelDiscoveryResult>("acp_models_discover", { profileId, profiles, modelId: modelId?.trim() || null });
 }
 
+export type WatchedRequest = {
+  requestId: string;
+  mediaPath: string;
+  subtitleChoiceId: string;
+  revision: number;
+  positionMs: number;
+  text: string;
+  mode: WatchedMode;
+  sources?: WatchedSource[];
+};
+
+export function searchWatchedDialogue(question: WatchedRequest) {
+  return invoke<ReplayPreview | null>("search_watched_dialogue", { question });
+}
+
 export function askWatchedDialogue(
-  question: {
-    requestId: string;
-    mediaPath: string;
-    subtitleChoiceId: string;
-    revision: number;
-    positionMs: number;
-    text: string;
-    mode: "strict" | "rewatch";
-    sources?: WatchedSource[];
-  },
+  question: WatchedRequest,
   profiles: AgentProfilesHint,
   clientSettings: AcpClientSettings,
 ) {

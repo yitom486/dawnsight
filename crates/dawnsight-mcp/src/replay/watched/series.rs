@@ -28,11 +28,15 @@ impl SeriesOffer {
             .as_ref()
             .ok_or(Reason::Unauthorized)?
             .0;
-        let question = parts[0].1.question.clone();
+        let query = parts[0].1.query.clone();
         let mut seen = HashSet::new();
         let mut files = HashSet::new();
         // Share the budget fairly, redistributing unused slots from short episodes.
-        let mut left = rank::MAX_CUES;
+        let mut left = if query.is_local() {
+            MAX_SELECTION
+        } else {
+            rank::MAX_CUES
+        };
         let mut chars = rank::MAX_QUOTE_CHARS;
         let mut sizes = vec![0; parts.len()];
         while left > 0 {
@@ -63,13 +67,13 @@ impl SeriesOffer {
         for ((ep, offer), limit) in parts.iter_mut().zip(sizes) {
             let turn = &mut offer.turn;
             let anchor = turn.snapshot.anchor.as_ref().ok_or(Reason::Unauthorized)?;
-            if offer.question != question
+            if offer.query != query
                 || anchor.season.zip(anchor.episode) != Some(*ep)
                 || !seen.insert(*ep)
                 || !files.insert(turn.revision.canonical.clone())
                 || turn.watched.as_ref().map(|v| v.0) != Some(mode)
                 || (mode == WatchMode::Strict && *ep > current)
-                || (*ep != current && limit == 0)
+                || (*ep != current && !offer.has_visible)
             {
                 return Err(Reason::Unauthorized);
             }
@@ -80,7 +84,7 @@ impl SeriesOffer {
     }
 
     pub fn prompt(&self) -> String {
-        let question = &self.parts[0].1.question;
+        let question = &self.parts[0].1.query.question;
         let mut cues = Vec::new();
         for (ep, offer) in &self.parts {
             for key in offer.chronological() {
@@ -94,7 +98,26 @@ impl SeriesOffer {
     }
 
     pub fn select(self, response: &str) -> Result<Option<(ReplayPreview, SeriesPlan)>, Reason> {
-        let refs = parse_refs(response)?;
+        if self.parts[0].1.query.is_local() {
+            return Err(Reason::Unauthorized);
+        }
+        self.select_refs(parse_refs(response)?)
+    }
+
+    pub fn local_results(self) -> Result<Option<(ReplayPreview, SeriesPlan)>, Reason> {
+        if !self.parts[0].1.query.is_local() {
+            return Err(Reason::Unauthorized);
+        }
+        let refs = self
+            .parts
+            .iter()
+            .flat_map(|(_, offer)| offer.chronological())
+            .cloned()
+            .collect();
+        self.select_refs(refs)
+    }
+
+    fn select_refs(self, refs: Vec<String>) -> Result<Option<(ReplayPreview, SeriesPlan)>, Reason> {
         if refs.is_empty() {
             return Ok(None);
         }

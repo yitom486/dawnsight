@@ -244,6 +244,7 @@ pub fn run() {
             commands::acp::watched::series::acp_watched_episodes,
             commands::acp::watched::series::acp_watched_tracks,
             commands::acp::watched::acp_watched_prompt,
+            commands::acp::watched::search_watched_dialogue,
             commands::acp::watched::acp_watched_cancel,
             acp_cancel,
             acp_close,

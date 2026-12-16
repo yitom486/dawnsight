@@ -1,5 +1,5 @@
 // Codex App Server test peer behind the real ACP engine. Only synthetic cues.
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const threadId = "f53b888e-5359-4273-94b5-a79dd290629a";
@@ -12,6 +12,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
   let result = {};
+  if (method === "initialize" || method === "turn/start") {
+    appendFileSync(process.env.DAWNSIGHT_TEST_MARKERS + "/agent-calls", "1");
+  }
   if (method === "initialize") result = { serverInfo: { name: "replay-test", version: "1" } };
   if (method === "model/list") result = { data: [] };
   if (method === "account/read") result = { requiresOpenaiAuth: false };
