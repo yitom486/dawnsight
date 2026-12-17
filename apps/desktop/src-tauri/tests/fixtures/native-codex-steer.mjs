@@ -17,13 +17,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       result = { serverInfo: { name: "native-codex-fixture", version: "1.0.0" } };
       break;
     case "model/list":
-      result = { data: [] };
+      result = { data: ["text", "av"].map((model) => ({
+        model, id: model, displayName: model, description: model,
+        inputModalities: model === "av" ? ["text", "audio"] : ["text"],
+        isDefault: model === "text", hidden: false,
+        supportedReasoningEfforts: [{ reasoningEffort: "low", description: "low" }],
+        defaultReasoningEffort: "low",
+      })) };
       break;
     case "account/read":
       result = { requiresOpenaiAuth: false };
       break;
     case "thread/start":
-      result = { thread: { id: threadId } };
+      result = { thread: { id: threadId }, model: "text" };
       break;
     case "turn/start":
       assert.equal(active, false);

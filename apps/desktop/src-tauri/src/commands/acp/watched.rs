@@ -43,6 +43,8 @@ pub(crate) struct Question {
 
 #[derive(Serialize)]
 pub(crate) struct ResultPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spend: Option<crate::acp::Spend>,
     #[serde(flatten)]
     answer: WatchedPreview,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,10 +106,8 @@ pub(crate) async fn acp_watched_prompt(
     question: Question,
     profiles: AgentProfilesHint,
     client_settings: AcpClientSettings,
-) -> Result<Option<WatchedPreview>, AcpError> {
-    run(app, question, Some((profiles, client_settings)))
-        .await
-        .map(|result| result.map(|r| r.answer))
+) -> Result<Option<ResultPreview>, AcpError> {
+    run(app, question, Some((profiles, client_settings))).await
 }
 
 // Separate IPC: a local search has no profile, model configuration or agent
@@ -417,6 +417,7 @@ async fn run(
             search: retrieval.search,
         }));
         Ok(Some(ResultPreview {
+            spend: lease.spend(),
             answer: preview,
             page,
         }))

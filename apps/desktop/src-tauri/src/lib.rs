@@ -146,6 +146,7 @@ pub fn run() {
             );
         })
         .manage(AppState::new())
+        .manage(commands::story::research::Workspace::default())
         .invoke_handler(tauri::generate_handler![
             player_subscribe,
             player_get_state,
@@ -263,8 +264,26 @@ pub fn run() {
             notes_export_markdown_to_file,
             notes_export_recap_card,
             story_archive_get,
+            commands::story::story_prepare,
+            commands::story::story_alias_edit,
+            commands::story::backfill::companion::companion_next,
+            commands::story::backfill::companion::companion_cancel,
+            commands::story::backfill::automatic::story_auto_run,
+            commands::story::backfill::automatic::story_auto_cancel,
             commands::story::backfill::shelf::story_subtitle_search,
             commands::story::backfill::shelf::story_subtitle_replay,
+            commands::story::research::research_import,
+            commands::story::research::research_report,
+            commands::story::research::research_save,
+            commands::story::research::research_versions,
+            commands::story::research::research_open,
+            commands::story::research::research_close,
+            commands::story::research::research_ask,
+            commands::story::research::research_replay,
+            commands::story::research::research_reference,
+            commands::story::research::research_clear_parts,
+            commands::story::research::research_cancel,
+            commands::story::research::research_export,
             story_backfill_preview,
             story_backfill_run,
             story_backfill_cancel,

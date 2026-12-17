@@ -512,7 +512,7 @@ describe("explicit earlier episode import", () => {
             episode: index || 8,
             problem: index === 3 ? "没有可用文本字幕" : null,
             tracks: index === 3 ? [] : [
-              { label: "中文", token: "zh-" + index, done: index === 1, stored: index === 1 || index === 4 },
+              { label: "中文", token: "zh-" + index, done: false, relationsOnly: index === 1, stored: index === 1 || index === 4 },
               ...(index === 2 ? [{ label: "英文", token: "en-2", done: false }] : []),
             ],
           }));
@@ -590,6 +590,12 @@ describe("explicit earlier episode import", () => {
     await user.click(await screen.findByRole("button", { name: "AI 补录前集" }));
     const models = await screen.findByRole("combobox", { name: "补录模型" });
     expect(screen.getByText("分析并入库 · 3 集")).toBeEnabled();
+    const legacy = screen.getByRole("checkbox", {name:/第 2 季 · 第 1 集/});
+    expect(screen.getByText("仅补关系")).toBeInTheDocument();
+    expect(legacy).not.toBeChecked();
+    await user.click(legacy);
+    expect(screen.getByText("分析并入库 · 4 集")).toBeEnabled();
+    await user.click(legacy);
     expect(invoke).not.toHaveBeenCalledWith("story_backfill_run", expect.anything());
     expect(screen.getByRole("checkbox", { name: "第 1 季 · 第 8 集" })).not.toBeChecked();
     expect(screen.getByText("没有可用文本字幕")).toBeInTheDocument();
@@ -610,4 +616,57 @@ describe("explicit earlier episode import", () => {
       requestId: (input as { requestId: string }).requestId,
     });
   });
+});
+
+it("groups reversed pairs, keeps simultaneous accounts and older corrections",async()=>{
+ const user=userEvent.setup();
+ const archive=makeArchive();
+ const first=archive.claims[0]!;
+ archive.claims.push({...first,id:41,subjectName:"苏晴",objectName:"林远",summary:"另一种解读"},
+ {...first,id:42,status:"superseded",revealedEpisode:2,summary:"此前合作"});
+ vi.mocked(invoke).mockResolvedValueOnce(archive);
+ renderPanel();
+ await user.click(await screen.findByRole("tab",{name:"关系"}));
+ expect(screen.getByText(/同一时刻有不同说法/)).toBeInTheDocument();
+ expect(screen.getByText("另一种解读")).toBeInTheDocument();
+ await user.click(screen.getByRole("button",{name:/收起关系历程/}));
+ expect(screen.queryByText("此前合作")).toBeNull();
+ await user.click(screen.getByRole("button",{name:/展开关系历程/}));
+ expect(screen.getByText("此前合作")).toBeInTheDocument();
+ await user.click(screen.getByRole("tab",{name:"回顾"}));
+ expect(screen.queryByText(/此前合作/)).toBeNull();
+});
+
+it("filters the local recap by character, season and episode and opens evidence",async()=>{
+ const user=userEvent.setup();
+ const archive=makeArchive();
+ archive.claims.push({...archive.claims[0]!,id:55,revealedSeason:2,summary:"第二季重逢"});
+ vi.mocked(invoke).mockResolvedValueOnce(archive);
+ renderPanel();
+ await user.click(await screen.findByRole("tab",{name:"回顾"}));
+ expect(screen.getByText(/匿名信/)).toBeInTheDocument();
+ await user.selectOptions(screen.getByLabelText("回顾人物"),"2");
+ expect(screen.queryByText(/匿名信/)).toBeNull();
+ await user.selectOptions(screen.getByLabelText("回顾季"),"1");
+ expect(screen.queryByText(/第二季重逢/)).toBeNull();
+ await user.selectOptions(screen.getByLabelText("回顾集"),"5");
+ await user.click(screen.getByRole("button",{name:/第 1 季 · 第 5 集/}));
+ expect(screen.getByRole("button",{name:/第 05 集 · 4:40/})).toBeInTheDocument();
+});
+
+it("keeps a cited alias tentative until explicit confirmation",async()=>{
+ const user=userEvent.setup();
+ const archive=makeArchive();
+ archive.claims.push({...archive.claims[1]!,id:444,kind:"fact",predicate:"Lin",sourceAgent:"alias-proposal",
+   evidence:[{...archive.claims[1]!.evidence[0]!,quote:"林远也叫 Lin。"}]});
+ vi.mocked(invoke).mockResolvedValueOnce(archive);
+ renderPanel();
+ await user.click(await screen.findByText("林远"));
+ await user.click(screen.getByRole("button",{name:"候选 · Lin"}));
+ expect(screen.getByLabelText("人物别名")).toHaveValue("Lin");
+ expect(invoke).not.toHaveBeenCalledWith("story_alias_edit",expect.anything());
+ await user.click(screen.getByRole("button",{name:"确认别名"}));
+ await waitFor(()=>expect(invoke).toHaveBeenCalledWith("story_alias_edit",{input:{
+   mediaPath:"/videos/show/S01E05.mkv",series:"tmdb:tv:999",entityId:1,alias:"Lin",remove:false
+ }}));
 });

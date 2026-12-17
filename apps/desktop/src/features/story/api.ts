@@ -109,3 +109,13 @@ export function replayKnowledge(input: {
 }) {
   return invoke<void>("story_knowledge_replay", { input });
 }
+
+export function editCharacterAlias(input: {
+  mediaPath: string;
+  series: string;
+  entityId: number;
+  alias: string;
+  remove: boolean;
+}) {
+  return invoke<void>("story_alias_edit", { input });
+}

@@ -19,7 +19,6 @@ use super::engine::SidecarEngine;
 use super::error::{AcpError, AcpErrorCode};
 use super::model::{AcpEvent, AgentProfileInput, AgentProfilesHint};
 use super::service::AcpService;
-use super::updates::project_session_update;
 
 /// Same prompt budget as a chat turn: chapter turns run long multi-round tool
 /// sessions, so this mirrors `service.rs`, not a short RPC timeout.
@@ -103,7 +102,7 @@ impl IsolatedSession {
             })
             .map_err(|_| AcpError::internal(Some("spawn isolated prompt worker failed")))?;
 
-        let mut full_text = String::new();
+        let mut full_text = super::turn::Reply::new(&self.session_id);
         let mut finished = false;
         while !finished {
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -125,6 +124,7 @@ impl IsolatedSession {
         let response = worker
             .join()
             .map_err(|_| AcpError::internal(Some("isolated prompt worker thread panicked")))?;
+        let full_text = full_text.answer();
         match response {
             Ok(response) => {
                 if full_text.trim().is_empty() {
@@ -318,7 +318,7 @@ impl IsolatedSession {
         engine: &SidecarEngine,
         note: &Value,
         on_event: &mut dyn FnMut(AcpEvent),
-        full_text: &mut String,
+        full_text: &mut super::turn::Reply,
     ) {
         if note.get("notification").and_then(Value::as_str) == Some("permission/request") {
             if let Some((request_id, option_id)) =
@@ -347,10 +347,7 @@ impl IsolatedSession {
             }
         }
         let params = note.get("params").unwrap_or(note);
-        for event in project_session_update(params) {
-            if let AcpEvent::AgentMessage { ref text } = event {
-                full_text.push_str(text);
-            }
+        for event in full_text.update(params) {
             on_event(event);
         }
     }
@@ -477,7 +474,7 @@ mod tests {
             },
         });
         let engine = SidecarEngine::new();
-        let mut full_text = String::new();
+        let mut full_text = super::super::turn::Reply::new("s1");
         let mut events = Vec::new();
         IsolatedSession::route_notification(
             &engine,
@@ -485,7 +482,7 @@ mod tests {
             &mut |ev| events.push(ev),
             &mut full_text,
         );
-        assert_eq!(full_text, "chapter chunk 1; ");
+        assert_eq!(full_text.text, "chapter chunk 1; ");
         assert_eq!(events.len(), 1);
         assert!(
             matches!(&events[0], AcpEvent::AgentMessage { text } if text == "chapter chunk 1; ")

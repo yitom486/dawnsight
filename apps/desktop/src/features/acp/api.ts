@@ -370,6 +370,7 @@ export function searchWatchedDialogue(question: WatchedRequest & { page?: Search
 
 /** Sources are one-based ordinals assigned after the host verifies the entire answer. */
 export type WatchedPreview = ReplayPreview & {
+  spend?: import("@dawnsight/chat-ui/spend").Spend;
   interpretation?: { text: string; sources: number[] }[];
 };
 

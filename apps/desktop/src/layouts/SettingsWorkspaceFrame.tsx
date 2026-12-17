@@ -35,7 +35,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   {
     id: "subtitle",
     label: "字幕工作坊",
-    description: "识别、翻译与样式",
+    description: "字幕入库与 AI 报告",
     icon: Captions,
   },
   {

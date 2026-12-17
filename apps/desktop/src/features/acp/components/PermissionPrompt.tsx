@@ -6,15 +6,45 @@ import type { PendingPermission } from "../types";
 import { ApprovalView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 
 type Props = {
-  pending: PendingPermission;
-  onDone: () => void;
+  queue: readonly PendingPermission[];
+  onDone: (requestId: string) => void;
 };
 
 /**
  * 审批提示：同样的 `PendingPermission` 契约（allow 前缀批准、
  * reject/deny 否决，缺名回退文案），视觉走社区 Approval 卡。
  */
-export function PermissionPrompt({ pending, onDone }: Props) {
+export function PermissionPrompt({ queue, onDone }: Props) {
+  const [selected, select] = useState<string>();
+  const index = Math.max(
+    0,
+    queue.findIndex((item) => item.requestId === selected),
+  );
+  const pending = queue[index];
+  if (!pending) return null;
+  return (
+    <RequestCard
+      key={pending.requestId}
+      pending={pending}
+      index={index}
+      queue={queue}
+      onDone={onDone}
+      select={select}
+    />
+  );
+}
+
+function RequestCard({
+  pending,
+  index,
+  queue,
+  onDone,
+  select,
+}: Props & {
+  pending: PendingPermission;
+  index: number;
+  select: (id: string) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const responding = useRef(false);
@@ -23,7 +53,9 @@ export function PermissionPrompt({ pending, onDone }: Props) {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+    };
   }, []);
   const respond = (optionId: string | null) => {
     if (responding.current) return;
@@ -31,27 +63,48 @@ export function PermissionPrompt({ pending, onDone }: Props) {
     const requestId = pending.requestId;
     setBusy(true);
     setError(null);
-    void respondAcpPermission(requestId, optionId).then(() => {
-      if (mounted.current && currentRequest.current === requestId) onDone();
-    }).catch((err) => {
-      if (mounted.current && currentRequest.current === requestId) setError(errorMessage(err));
-    }).finally(() => {
-      responding.current = false;
-      if (mounted.current && currentRequest.current === requestId) setBusy(false);
-    });
+    void respondAcpPermission(requestId, optionId)
+      .then(() => {
+        if (mounted.current && currentRequest.current === requestId)
+          onDone(requestId);
+      })
+      .catch((err) => {
+        if (mounted.current && currentRequest.current === requestId)
+          setError(errorMessage(err));
+      })
+      .finally(() => {
+        responding.current = false;
+        if (mounted.current && currentRequest.current === requestId)
+          setBusy(false);
+      });
   };
   return (
     <div className="space-y-2">
-    <ApprovalView
-      title={`需要你的审批：${pending.title ?? pending.toolCallId ?? "工具调用"}`}
-      options={pending.options}
-      busy={busy}
-      approveFallbackLabel="允许"
-      rejectFallbackLabel="拒绝"
-      onApprove={(optionId) => respond(optionId)}
-      onReject={(optionId) => respond(optionId)}
-    />
-    {error ? <p role="alert" className="break-words text-xs text-destructive">{error}</p> : null}
+      <ApprovalView
+        requestKey={pending.requestId}
+        queueIndex={index}
+        queueTotal={queue.length}
+        onPrev={() => {
+          if (!responding.current && index > 0)
+            select(queue[index - 1].requestId);
+        }}
+        onNext={() => {
+          if (!responding.current && index + 1 < queue.length)
+            select(queue[index + 1].requestId);
+        }}
+        title={`需要你的审批：${pending.title ?? pending.toolCallId ?? "工具调用"}`}
+        options={pending.options}
+        busy={busy}
+        approveFallbackLabel="允许"
+        rejectFallbackLabel="拒绝"
+        onApprove={(optionId) => respond(optionId)}
+        onReject={(optionId) => respond(optionId)}
+      />
+      {error ? (
+        <p role="alert" className="break-words text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

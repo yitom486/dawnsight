@@ -1,3 +1,4 @@
+import { formatSpend } from "@dawnsight/chat-ui/spend";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import { ChatShell } from "@dawnsight/chat-ui/components/ChatShell";
@@ -231,6 +232,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
                   onClick={() => void send("next")}>下一页</Button>
               </nav>
             )}
+            {answer.replay?.spend && <p className="text-xs text-muted-foreground">{formatSpend(answer.replay.spend)}</p>}
             {answer.replay ? <ReplayAnswer replay={answer.replay} interpretation={local ? undefined : answer.replay.interpretation} /> : <p>{local ? "已看范围内没有匹配的原句。" : "已查的台词中没有找到相关原句。"}</p>}
           </>
         ))}

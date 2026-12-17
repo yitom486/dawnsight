@@ -32,6 +32,11 @@ import { ContextCard } from "@dawnsight/ui/community-ai/context-card";
 import type { PermissionOption } from "../../types";
 
 export type ApprovalViewProps = {
+  requestKey?: string;
+  queueIndex?: number;
+  queueTotal?: number;
+  onPrev?: () => void;
+  onNext?: () => void;
   /** Prompt title composed by the caller (approval subject). */
   title: string;
   /** Permission options, mapped 1:1 to card actions. */
@@ -56,6 +61,11 @@ export type ApprovalViewProps = {
  * Never calls the permission transport directly — that stays integrator-owned.
  */
 export function ApprovalView({
+  requestKey,
+  queueIndex,
+  queueTotal,
+  onPrev,
+  onNext,
   title,
   options,
   busy = false,
@@ -68,7 +78,11 @@ export function ApprovalView({
     <BuiApprovalCard
       title={title}
       busy={busy}
-      requestKey={title}
+      requestKey={requestKey ?? title}
+      queueIndex={queueIndex}
+      queueTotal={queueTotal}
+      onPrev={onPrev}
+      onNext={onNext}
       options={options.map((option) => ({
         id: option.optionId,
         label:

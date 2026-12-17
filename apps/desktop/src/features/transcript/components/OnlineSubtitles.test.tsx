@@ -347,3 +347,310 @@ describe("OnlineSubtitleSection presentation", () => {
     expect(surfaced.attrs).not.toContain("super-secret");
   });
 });
+
+it("only searches for missing subtitles after consent and defers ambiguous imports", async () => {
+  const search = vi.fn(async () => ({
+    kind: "candidates",
+    items: [
+      {
+        language: "zh",
+        provider: "subdl",
+        releaseName: "候选甲",
+        cached: false,
+        format: "srt",
+        sizeBytes: 32,
+      },
+      {
+        language: "zh",
+        provider: "subdl",
+        releaseName: "候选乙",
+        cached: false,
+        format: "srt",
+        sizeBytes: 31,
+      },
+    ],
+  }));
+  mockBackend({
+    subtitle_provider_status: async () => [{ id: "subdl", hasKey: true }],
+    research_import: search,
+  });
+  renderWorkshop();
+  const button = await screen.findByRole("button", { name: "自动匹配并入库" });
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(search).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await screen.findByText(/无法确认唯一匹配/);
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(
+        ([cmd]) =>
+          cmd === "subtitle_download_candidate" || cmd === "research_report",
+      ),
+  ).toBe(false);
+});
+
+it("separates saving from analysis, labels expanded ideas and exports without another model call", async () => {
+  const run = vi.fn(async () => ({
+    title: "知识整理",
+    summary: "核心原理",
+    lines: 1,
+    sections: [
+      {
+        title: "概念",
+        summary: "核心原理",
+        startMs: 1000,
+        endMs: 3000,
+        points: [
+          {
+            idea: "原文要点",
+            expansion: "关联反例",
+            evidence: [{ text: "字幕依据", startMs: 1000, endMs: 3000 }],
+          },
+        ],
+      },
+    ],
+  }));
+  const save = vi.fn(async () => false);
+  mockBackend({
+    subtitle_list_choices: async () => [
+      { id: "embedded:1", label: "中文讲义", supported: true },
+    ],
+    research_import: async () => ({
+      kind: "saved",
+      choice: "embedded:1",
+      lines: 1,
+      added: true,
+    }),
+    research_report: run,
+    research_export: save,
+  });
+  renderWorkshop();
+  fireEvent.click(await screen.findByRole("button", { name: "仅本地入库" }));
+  await screen.findByText(/已入库 1 句/);
+  expect(run).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "自动匹配并入库" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("本次报告模型"), {
+    target: { value: "small" },
+  });
+  fireEvent.change(screen.getByLabelText("分析重点"), {
+    target: { value: "举反例" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "生成详细报告" }));
+  await screen.findByText(/待核实.*关联反例/);
+  expect(run).toHaveBeenCalledWith(
+    "research_report",
+    expect.objectContaining({
+      task: expect.objectContaining({
+        choice: "embedded:1",
+        focus: "举反例",
+        frames: 0,
+        expand: true,
+        modelId: "small",
+      }),
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "MD" }));
+  await screen.findByText("已取消导出");
+  expect(save).toHaveBeenCalledWith(
+    "research_export",
+    expect.objectContaining({ content: expect.stringContaining("字幕依据") }),
+  );
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("uses one-shot sampling, keeps existing evidence when a reference lookup fails and exports the pinned article", async () => {
+  const original = {
+    handle: 71, title: "课题", summary: "整片", lines: 1,
+    visual: [{ startMs: 5000, endMs: 7000, observation: "图表" }],
+    sections: [{ title: "第一章", summary: "原始摘要", startMs: 100, endMs: 900, points: [
+      { idea: "原文要点", expansion: null, evidence: [{ text: "原始字幕", startMs: 100, endMs: 900 }] },
+    ] }],
+  };
+  const run = vi.fn(async () => original);
+  const lookup = vi.fn().mockImplementationOnce(async () => {
+    const reference = { title: "统计学", revision: "456", quote: "样本数量会影响统计误差", explanation: "注意样本大小" };
+    return { ...original, handle: 72, sections: original.sections.map(s => ({
+      ...s, points: s.points.map(p => ({ ...p, reference })),
+    })) };
+  }).mockRejectedValueOnce({ code: "InternalError", message: "资料不可用", details: "secret" });
+  const save = vi.fn(async () => true);
+  mockBackend({
+    subtitle_list_choices: async () => [{ id: "embedded:1", label: "讲义", supported: true }],
+    research_report: run, research_reference: lookup, research_export: save,
+  });
+  renderWorkshop();
+  const samples = await screen.findByLabelText("本次画面抽样") as HTMLSelectElement;
+  expect(samples.value).toBe("0");
+  fireEvent.change(samples, { target: { value: "custom" } });
+  fireEvent.change(screen.getByLabelText("图片上限"), { target: { value: "8" } });
+  fireEvent.click(screen.getByRole("button", { name: "生成详细报告" }));
+  await screen.findByText(/0:05.*图表/);
+  expect(run).toHaveBeenCalledWith("research_report", expect.objectContaining({
+    task: expect.objectContaining({ frames: 8 }),
+  }));
+  expect(samples.value).toBe("0");
+  expect(lookup).not.toHaveBeenCalled();
+  expect(screen.getByText("原始摘要")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查外部资料" }));
+  fireEvent.change(screen.getByLabelText("中文维基百科词条"), { target: { value: " 统计学 " } });
+  fireEvent.click(screen.getByRole("button", { name: "查询并扩展" }));
+  await screen.findByText(/注意样本大小/);
+  expect(lookup.mock.calls[0][1].task).toEqual({
+    topic: "统计学", handle: 71, section: 0, point: 0, mediaPath: expect.any(String), profiles: expect.any(Object), modelId: expect.toBeOneOf([null, expect.any(String)]), requestId: expect.any(String),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "更换资料" }));
+  fireEvent.change(screen.getByLabelText("中文维基百科词条"), { target: { value: "未知" } });
+  fireEvent.click(screen.getByRole("button", { name: "查询并替换资料" }));
+  await screen.findByText("资料不可用");
+  expect(screen.queryByText(/secret/)).toBeNull();
+  expect(screen.getByText(/原始字幕/)).toBeTruthy();
+  expect(screen.getByText(/注意样本大小/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "HTML" }));
+  await screen.findByText("文件已保存");
+  expect(save).toHaveBeenCalledWith("research_export", expect.objectContaining({
+    content: expect.stringContaining("https://zh.wikipedia.org/w/index.php?oldid=456"),
+  }));
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("only opens requested history and preserves the active draft when a late reply is cancelled", async () => {
+  const mediaPath = "C:\\v\\a.mp4";
+  const first = {
+    handle: 14, title: "旧版", summary: "已有报告的摘要", lines: 0, sections: [],
+    visual: [{ startMs: 5000, endMs: 7000, observation: "图表" }],
+  };
+  const versions = vi.fn(async () => [{ id: 3, title: first.title, savedMs: 1234 }]);
+  const open = vi.fn(async () => first);
+  const close = vi.fn(async () => {});
+  const save = vi.fn(async () => 4);
+  const answer = { ...first, handle: 15, discussion: [
+    { label: "报告摘要", question: "有结论吗", answer: "缺少数据", modelId: null },
+  ] };
+  let finish!: (reply: typeof answer) => void;
+  const ask = vi.fn().mockImplementationOnce(async () => answer)
+    .mockImplementationOnce(() => new Promise<typeof answer>(resolve => { finish = resolve; }));
+  mockBackend({
+    research_open: open, research_versions: versions, research_ask: ask, research_save: save,
+    research_close: close, research_cancel: async () => {},
+  });
+  renderWorkshop();
+  const button = (name: string) => screen.findByRole("button", { name });
+  const send = async (value: string) => {
+    fireEvent.change(screen.getByLabelText("追问报告"), { target: { value } });
+    fireEvent.click(await button("发送追问"));
+  };
+  const history = await button("本片报告历史");
+  expect(versions).not.toHaveBeenCalled();
+  fireEvent.click(history);
+  const read = await button("打开所选版本");
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(read);
+  await screen.findByText("已打开报告版本 #3");
+  expect(open).toHaveBeenCalledWith("research_open", { mediaPath, id: 3 });
+  expect(ask).not.toHaveBeenCalled();
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "research_report")).toBe(false);
+  await send("有结论吗");
+  await screen.findByText("缺少数据");
+  expect(ask).toHaveBeenCalledWith("research_ask", { task: expect.objectContaining({
+    handle: 14, target: { kind: "summary" }, question: "有结论吗",
+  }) });
+  expect(screen.queryByText("回看画面")).toBeNull();
+  fireEvent.change(screen.getByLabelText("追问范围"), { target: { value: "1" } });
+  await send("图表呢");
+  await waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  expect(ask).toHaveBeenLastCalledWith("research_ask", { task: expect.objectContaining({
+    handle: 15, target: { kind: "sample", index: 0 }, question: "图表呢",
+  }) });
+  fireEvent.click(await button("停止分析"));
+  finish({ ...answer, handle: 16, summary: "迟到的结果" });
+  await waitFor(() => expect(close).toHaveBeenCalledWith("research_close", { handle: 16 }));
+  expect(screen.queryByText("迟到的结果")).toBeNull();
+  expect(screen.getByLabelText("追问报告")).toHaveValue("图表呢");
+  fireEvent.click(await button("保存报告版本"));
+  await screen.findByText("已保存报告版本 #4");
+  expect(save).toHaveBeenCalledWith("research_save", { mediaPath, handle: 15 });
+});
+
+it("requires a valid single-use budget without subtitles and labels visual-only reports", async () => {
+  const run = vi.fn(async () => ({
+    title: "无声画面", summary: "可见物体", lines: 0, imageLimit: 17, reused: true, keyframesOnly: true,
+    visual: [{ startMs: 3000, endMs: 3500, observation: "新图案", followUp: true }],
+    sections: [],
+  }));
+  mockBackend({ research_report: run });
+  renderWorkshop();
+  const select = await screen.findByLabelText("本次画面抽样");
+  const generate = screen.getByRole("button", { name: "生成详细报告" });
+  expect(generate).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "仅本地入库" })).toBeNull();
+  fireEvent.change(select, { target: { value: "custom" } });
+  const input = screen.getByLabelText("图片上限");
+  for (const value of ["","0","1.5","121"]) {
+    fireEvent.change(input, { target: { value } });
+    expect(generate).toBeDisabled();
+  }
+  fireEvent.change(input, { target: { value: "17" } });
+  fireEvent.click(screen.getByText("保存并复用本机画面缓存"));
+  fireEvent.click(generate);
+  await screen.findByText(/仅画面.*编码关键帧.*17 张.*复用缓存观察/);
+  expect(screen.getByText(/模型补看.*新图案/)).toBeTruthy();
+  expect(run).toHaveBeenCalledWith("research_report", expect.objectContaining({
+    task: expect.objectContaining({ choice: "", frames: 17, cache: true, expand: false }),
+  }));
+  expect(select).toHaveValue("0");
+  fireEvent.change(select, { target: { value: "48" } });
+  expect(screen.getByRole("checkbox", { name: "保存并复用本机画面缓存" })).not.toBeChecked();
+});
+
+it("cancels the owned request on leaving the workshop", async () => {
+  const cancel = vi.fn(async () => null);
+  mockBackend({
+    subtitle_list_choices: async () => [
+      { id: "embedded:1", label: "讲义", supported: true },
+    ],
+    research_report: async () => new Promise(() => {}),
+    research_cancel: cancel,
+  });
+  const view = renderWorkshop();
+  fireEvent.click(await screen.findByRole("button", { name: "生成详细报告" }));
+  await screen.findByRole("button", { name: "停止分析" });
+  const request = vi
+    .mocked(invoke)
+    .mock.calls.find(([cmd]) => cmd === "research_report")?.[1] as {
+    task: { requestId: string };
+  };
+  view.unmount();
+  expect(cancel).toHaveBeenCalledWith("research_cancel", {
+    requestId: request.task.requestId,
+  });
+});
+
+it("refreshes an automatically imported track without starting an AI turn", async () => {
+  let available = false;
+  const track = {
+    id: "cache:subdl:zh",
+    label: "下载 · subdl · zh",
+    supported: true,
+    source: "Sidecar",
+  };
+  mockBackend({
+    subtitle_provider_status: async () => [{ id: "subdl", hasKey: true }],
+    subtitle_list_choices: async () => (available ? [track] : []),
+    research_import: async () => {
+      available = true;
+      return { kind: "saved", choice: track.id, lines: 12, added: true };
+    },
+  });
+  renderWorkshop();
+  const button = await screen.findByRole("button", { name: "自动匹配并入库" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByText("在线字幕已入库 · 12 句");
+  await screen.findByRole("button", { name: "生成详细报告" });
+  expect(screen.getByLabelText("报告字幕轨")).toHaveValue(track.id);
+  expect(
+    vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "research_report"),
+  ).toBe(false);
+});

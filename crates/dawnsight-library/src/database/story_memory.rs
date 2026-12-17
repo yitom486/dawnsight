@@ -300,6 +300,40 @@ pub struct StoryClearReport {
     pub entities_deleted: usize,
 }
 
+pub fn is_character_name(raw: &str) -> bool {
+    let key = normalize_story_key(raw);
+    key.chars().any(char::is_alphanumeric)
+        && !matches!(
+            key.as_str(),
+            "我" | "你"
+                | "您"
+                | "他"
+                | "她"
+                | "它"
+                | "他们"
+                | "她们"
+                | "我们"
+                | "你们"
+                | "自己"
+                | "对方"
+                | "那个人"
+                | "某人"
+                | "未知"
+                | "i"
+                | "you"
+                | "he"
+                | "she"
+                | "it"
+                | "we"
+                | "they"
+                | "him"
+                | "her"
+                | "me"
+                | "them"
+                | "unknown"
+        )
+}
+
 /// Normalize an entity name or alias into a deterministic lookup key.
 pub fn normalize_story_key(raw: &str) -> String {
     raw.split_whitespace()
@@ -566,6 +600,82 @@ impl Database {
     ) -> DatabaseResult<StoryEntityRecord> {
         require_text(series_stable_id, "剧集标识不能为空")?;
         self.transaction(|repo| repo.user_update_story_entity(series_stable_id, entity_id, update))
+    }
+
+    /// Add an explicitly confirmed spelling without renaming either person.
+    /// Do not let a later automated import move its disclosure earlier.
+    pub fn set_character_alias(
+        &mut self,
+        series: &str,
+        entity: i64,
+        alias: &str,
+        at: (u32, u32, u64),
+        remove: bool,
+    ) -> DatabaseResult<()> {
+        let alias = alias.trim();
+        let key = normalize_story_key(alias);
+        let invalid = || {
+            DatabaseError::invalid_input("请核对人物、当前进度和别名，不能使用代词或已占用的名字")
+        };
+        if key.is_empty()
+            || alias.chars().count() > MAX_NAME_CHARS
+            || alias.chars().any(char::is_control)
+            || at.0 == 0
+            || at.1 == 0
+            || !is_character_name(alias)
+        {
+            return Err(invalid());
+        }
+        self.transaction(|repo| {
+            let visible = repo
+                .connection
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM story_entities e
+                    WHERE e.series_stable_id=?1 AND {ENTITY_SPOILER_WHERE_SQL}
+                      AND e.id=?6 AND e.kind='character')"
+                    ),
+                    params![series, 0, at.0, at.1, at.2, entity],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|e| map_read_error("check alias owner", e))?;
+            if !visible {
+                return Err(invalid());
+            }
+            if remove {
+                let deleted = repo
+                    .connection
+                    .execute(
+                        &format!(
+                            "DELETE FROM story_entity_aliases AS a
+                        WHERE a.series_stable_id=?1 AND {ALIAS_SPOILER_WHERE_SQL}
+                          AND a.entity_id=?6 AND a.alias_key=?7 AND a.source='user'"
+                        ),
+                        params![series, 0, at.0, at.1, at.2, entity, key],
+                    )
+                    .map_err(|e| map_write_error("remove user alias", e))?;
+                if deleted != 1 {
+                    return Err(DatabaseError::invalid_input(
+                        "只能撤销当前进度已确认的手动别名",
+                    ));
+                }
+                return Ok(());
+            }
+            let owner = repo.resolve_entity_match(series, &key, StorySpoilerScope::FullSeries)?;
+            if !matches!(owner, EntityMatch::None) {
+                return Err(invalid());
+            }
+            let input = StoryAliasInput {
+                alias: alias.to_string(),
+                revealed_season: Some(at.0),
+                revealed_episode: Some(at.1),
+                revealed_ms: Some(at.2),
+            };
+            if !repo.upsert_alias_row(series, entity, &input, USER_SOURCE_TAG, now_ms())? {
+                return Err(invalid());
+            }
+            Ok(())
+        })
     }
 
     /// Delete one story entity (and its aliases) from 「剧情档案」.
@@ -913,7 +1023,7 @@ impl Repository<'_> {
                 .execute(
                     "UPDATE story_entity_aliases
                      SET revealed_season = ?1, revealed_episode = ?2, revealed_ms = ?3
-                     WHERE id = ?4 AND entity_id IN (SELECT id FROM story_entities WHERE id = ?5 AND source != 'user')",
+                     WHERE id = ?4 AND source != 'user' AND entity_id IN (SELECT id FROM story_entities WHERE id = ?5 AND source != 'user')",
                     params![ms, me, mms, row_id, entity_id],
                 )
                 .map_err(|error| map_write_error("update story alias reveal", error))?;
@@ -1131,6 +1241,15 @@ impl Repository<'_> {
 
         let subject_id = subject.as_ref().and_then(|(id, _)| *id);
         let object_id = object.as_ref().and_then(|(id, _)| *id);
+        if kind == "relation"
+            && matches!(
+                source_agent.as_str(),
+                "subtitle-import" | "watched-subtitle"
+            )
+            && (subject_id.is_none() || object_id.is_none() || subject_id == object_id)
+        {
+            return Err(DatabaseError::invalid_input("无法核实关系中的两个人物"));
+        }
         let subj_key = subject.as_ref().map(|(_, k)| k.as_str()).unwrap_or("_");
         let obj_key = object.as_ref().map(|(_, k)| k.as_str()).unwrap_or("_");
         let pred_key = predicate
@@ -1196,7 +1315,7 @@ impl Repository<'_> {
                 if !locked
                     && !protected_against_inferred
                     && !same_content
-                    && revealed_ms_i64 != ex_revealed_ms
+                    && (kind == "relation" || revealed_ms_i64 != ex_revealed_ms)
                 {
                     let content_hash = fnv1a_64(normalize_story_key(&summary).as_bytes());
                     format!(
@@ -1771,7 +1890,7 @@ impl Repository<'_> {
     ) -> DatabaseResult<Vec<StoryEvidenceRecord>> {
         let mut stmt = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT season_number, episode_number, start_ms, end_ms, quote, media_type
                  FROM story_evidence
                  WHERE claim_id = ?1
@@ -1821,8 +1940,7 @@ impl Repository<'_> {
              WHERE e.series_stable_id = ?1 AND {ENTITY_SPOILER_WHERE_SQL}
              ORDER BY COALESCE(e.first_seen_season, 0) ASC,
                       COALESCE(e.first_seen_episode, 0) ASC,
-                      e.id ASC
-             LIMIT 300"
+                      e.id ASC"
         );
         let mut entity_stmt = self
             .connection
@@ -1897,8 +2015,7 @@ impl Repository<'_> {
                     c.confidence, c.source_agent
              FROM story_claims c
              WHERE c.series_stable_id = ?1 AND {CLAIM_SPOILER_WHERE_SQL}
-             ORDER BY c.revealed_season DESC, c.revealed_episode DESC, c.revealed_ms DESC, c.id DESC
-             LIMIT 500"
+             ORDER BY c.revealed_season DESC, c.revealed_episode DESC, c.revealed_ms DESC, c.id DESC"
         );
         let mut claim_stmt = self
             .connection
@@ -2293,6 +2410,13 @@ impl Repository<'_> {
         let (season, number) = episode.unzip();
         self.connection
             .execute(
+                "DELETE FROM story_analysis_lines WHERE series_stable_id=?1
+             AND (?2 IS NULL OR (season_number=?2 AND episode_number=?3))",
+                params![series_stable_id, season, number],
+            )
+            .map_err(|e| map_write_error("clear story analysis receipts", e))?;
+        self.connection
+            .execute(
                 "UPDATE subtitle_assets SET analyzed_ms=NULL WHERE series_stable_id=?1
              AND (?2 IS NULL OR (season_number=?2 AND episode_number=?3))",
                 params![series_stable_id, season, number],
@@ -2416,6 +2540,44 @@ mod tests {
                 media_type: "subtitle".to_string(),
             }],
         }
+    }
+
+    #[test]
+    fn long_series_keeps_earliest_moments_and_respects_scope() {
+        let mut db = Database::open_in_memory().unwrap();
+        let claims = (1..=501)
+            .map(|n| {
+                observed_claim(
+                    "event",
+                    None,
+                    None,
+                    None,
+                    &format!("事件{n}"),
+                    "剧情",
+                    (1, n, 1000),
+                )
+            })
+            .collect::<Vec<_>>();
+        for batch in claims.chunks(20) {
+            db.record_story_memory("show", &[], batch).unwrap();
+        }
+        let all = db
+            .repository()
+            .load_story_archive("show", StorySpoilerScope::FullSeries)
+            .unwrap();
+        assert_eq!(all.claims.len(), 501);
+        let first = db
+            .repository()
+            .load_story_archive(
+                "show",
+                StorySpoilerScope::UpToEpisode {
+                    season: 1,
+                    episode: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(first.claims.len(), 1);
+        assert_eq!(first.claims[0].title, "事件1");
     }
 
     #[test]

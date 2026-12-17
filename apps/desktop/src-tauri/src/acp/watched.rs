@@ -1,9 +1,12 @@
 //! One private ACP connection per watched-dialogue question. Never install
 //! a chapter auto-approver or publish raw updates to the chat transcript.
 use super::{
-    config, isolated::IsolatedSession, updates::project_session_update, AcpClientSettings,
-    AcpError, AcpEvent, AcpService, AgentProfilesHint, SidecarEngine,
+    config,
+    isolated::IsolatedSession,
+    turn::{Reply, Spend},
+    AcpClientSettings, AcpError, AcpService, AgentProfilesHint, SidecarEngine,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use dawnsight_core::tool_contract::{
     TOOL_SEARCH_WATCHED, TOOL_WATCHED_CONTEXT, TOOL_WATCHED_FRAME,
 };
@@ -117,6 +120,7 @@ pub(crate) struct Turns {
 struct Turn {
     id: String,
     cancelled: AtomicBool,
+    spend: Mutex<Spend>,
     engine: SidecarEngine,
     #[cfg(test)]
     reads: Mutex<Vec<String>>,
@@ -136,6 +140,7 @@ impl Turns {
         let turn = Arc::new(Turn {
             id,
             cancelled: AtomicBool::new(false),
+            spend: Mutex::default(),
             engine: SidecarEngine::new(),
             #[cfg(test)]
             reads: Mutex::default(),
@@ -172,7 +177,38 @@ impl Drop for Lease {
     }
 }
 
+struct PrivatePrompt {
+    text: String,
+    images: Vec<super::PromptImage>,
+    sound: Option<Vec<u8>>,
+}
+
+fn attach_sound(params: &mut Value, opened: &Value, wav: &[u8]) -> Result<(), AcpError> {
+    if opened
+        .pointer("/capabilities/audioPromptSupport")
+        .and_then(Value::as_str)
+        != Some("supported")
+        || opened
+            .pointer("/capabilities/audioPrompts")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        return Err(AcpError::bad_request(
+            "当前助手未确认支持原声，请更换助手或取消原声选项",
+        ));
+    }
+    if !(45..=128044).contains(&wav.len()) || !wav.starts_with(b"RIFF") || &wav[8..12] != b"WAVE" {
+        return Err(AcpError::bad_request("未取得有效的原声片段"));
+    }
+    params["blocks"] = json!([{"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(wav)}]);
+    Ok(())
+}
+
 impl Lease {
+    pub fn spend(&self) -> Option<Spend> {
+        self.1.spend.lock().ok()?.observed()
+    }
+
     pub fn check(&self) -> Result<(), AcpError> {
         if self.1.cancelled.load(Ordering::SeqCst) {
             Err(AcpError::cancelled())
@@ -189,7 +225,17 @@ impl Lease {
         catalog: WatchedCatalog,
         frames: Option<&mut FrameReader<'_>>,
     ) -> Result<String, AcpError> {
-        self.private_prompt(profiles, settings, prompt, Some(catalog), frames)
+        self.private_prompt(
+            profiles,
+            settings,
+            PrivatePrompt {
+                text: prompt,
+                images: vec![],
+                sound: None,
+            },
+            Some(catalog),
+            frames,
+        )
     }
 
     /// A fresh tool-free session per transcript block. The owner uses a
@@ -200,19 +246,51 @@ impl Lease {
         model: Option<&str>,
         prompt: String,
     ) -> Result<String, AcpError> {
+        self.analyze_report(profiles, model, prompt, vec![])
+    }
+
+    pub(crate) fn analyze_report(
+        &self,
+        profiles: &AgentProfilesHint,
+        model: Option<&str>,
+        prompt: String,
+        images: Vec<super::PromptImage>,
+    ) -> Result<String, AcpError> {
+        self.analyze_av(profiles, model, prompt, images, None)
+    }
+
+    pub(crate) fn analyze_av(
+        &self,
+        profiles: &AgentProfilesHint,
+        model: Option<&str>,
+        prompt: String,
+        images: Vec<super::PromptImage>,
+        sound: Option<Vec<u8>>,
+    ) -> Result<String, AcpError> {
+        super::model::validate_prompt_images(&images)?;
         let settings = AcpClientSettings {
             model_id: model.map(str::to_owned),
             reasoning_effort: None,
             ..Default::default()
         };
-        self.private_prompt(profiles, &settings, prompt, None, None)
+        self.private_prompt(
+            profiles,
+            &settings,
+            PrivatePrompt {
+                text: prompt,
+                images,
+                sound,
+            },
+            None,
+            None,
+        )
     }
 
     fn private_prompt(
         &self,
         profiles: &AgentProfilesHint,
         settings: &AcpClientSettings,
-        prompt: String,
+        prompt: PrivatePrompt,
         catalog: Option<WatchedCatalog>,
         frames: Option<&mut FrameReader<'_>>,
     ) -> Result<String, AcpError> {
@@ -325,7 +403,11 @@ impl Lease {
         workspace: &std::path::Path,
         profile: &super::AgentProfileInput,
         settings: &AcpClientSettings,
-        prompt: String,
+        PrivatePrompt {
+            text: prompt,
+            images,
+            sound,
+        }: PrivatePrompt,
         server: Option<Value>,
         session: &Mutex<Option<String>>,
     ) -> Result<(), AcpError> {
@@ -365,6 +447,9 @@ impl Lease {
                 "当前助手未接入已看台词查询，请检查助手配置",
             ));
         }
+        let mut negotiated = &opened;
+        let model_response;
+        let effort_response;
         let mut advertised = config::response_options(&opened)?;
         if let Some(selection) = settings.model_selection() {
             if !selection.model_id.is_empty() {
@@ -372,29 +457,47 @@ impl Lease {
                     || advertised.current_model_id.as_deref() != Some(selection.model_id.as_str())
                 {
                     let params = json!({"sessionId":id,"configId":config::model_config_id(&advertised),"value":selection.model_id});
-                    advertised = config::response_options(&request("session/set_config", params)?)?;
+                    model_response = request("session/set_config", params)?;
+                    negotiated = &model_response;
+                    advertised = config::response_options(negotiated)?;
                 }
                 if analysis
                     && advertised.current_model_id.as_deref() != Some(selection.model_id.as_str())
                 {
                     return Err(AcpError::bad_request(
-                        "未能确认所选补录模型，已停止发送字幕",
+                        "未能确认所选模型，已停止发送分析材料",
                     ));
                 }
             }
             if let Some(effort) = selection.reasoning_effort {
                 if let Some(key) = config::effort_config_id(&advertised, &effort) {
-                    request(
+                    effort_response = request(
                         "session/set_config",
                         json!({"sessionId":id,"configId":key,"value":effort}),
                     )?;
+                    if effort_response.get("capabilities").is_some() {
+                        negotiated = &effort_response;
+                    }
                 }
             }
         }
-        let response = request(
-            "session/prompt",
-            json!({"sessionId":id,"promptText":prompt,"timeoutMs":90000}),
-        )?;
+        let mut params = json!({"sessionId":id,"promptText":prompt,"timeoutMs":90000});
+        if !images.is_empty() {
+            if negotiated
+                .pointer("/capabilities/imagePrompts")
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
+                return Err(AcpError::visual_unavailable(
+                    "当前助手未确认支持图片，请更换助手或选择仅字幕",
+                ));
+            }
+            params["images"] = json!(images);
+        }
+        if let Some(wav) = sound {
+            attach_sound(&mut params, negotiated, &wav)?;
+        }
+        let response = request("session/prompt", params)?;
         if response
             .pointer("/result/stopReason")
             .and_then(Value::as_str)
@@ -415,7 +518,7 @@ impl Lease {
         analysis: bool,
     ) -> Result<String, AcpError> {
         let deadline = Instant::now() + timeout;
-        let mut text = String::new();
+        let mut reply = None;
         let mut calls = Calls {
             frames: frames.is_some(),
             ..Default::default()
@@ -482,25 +585,28 @@ impl Lease {
                 }
                 continue;
             }
-            for event in project_session_update(params) {
-                if let AcpEvent::AgentMessage { text: chunk } = event {
-                    if text.len() + chunk.len()
-                        > if analysis {
-                            32768
-                        } else {
-                            MAX_WATCHED_RESPONSE_BYTES
-                        }
-                    {
-                        return Err(AcpError::no_output(None));
-                    }
-                    text.push_str(&chunk);
+            let stream = reply.get_or_insert_with(|| Reply::new(id.as_deref().unwrap_or_default()));
+            stream.update(params);
+            if stream.text.len()
+                > if analysis {
+                    32768
+                } else {
+                    MAX_WATCHED_RESPONSE_BYTES
                 }
+            {
+                return Err(AcpError::no_output(None));
             }
         }
         if !calls.active.is_empty() {
             return Err(AcpError::no_output(None));
         }
-        Ok(text)
+        let mut reply = reply.unwrap_or_default();
+        self.1
+            .spend
+            .lock()
+            .map_err(|_| AcpError::internal(None))?
+            .record(reply.spend.take());
+        Ok(reply.answer())
     }
 }
 
@@ -589,5 +695,28 @@ mod tests {
         assert!(lease
             .collect(&rx, &session, || false, Duration::ZERO, None, false)
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+    #[test]
+    fn sound_requires_positive_session_capabilities() {
+        let mut wav = vec![0; 46];
+        wav[..4].copy_from_slice(b"RIFF");
+        wav[8..12].copy_from_slice(b"WAVE");
+        for support in [
+            "unknown",
+            "unsupported",
+            "transport-unavailable",
+            "supported",
+        ] {
+            let opened = json!({"capabilities":{"audioPrompts":true,"audioPromptSupport":support}});
+            let mut params = json!({});
+            let result = attach_sound(&mut params, &opened, &wav);
+            assert_eq!(result.is_ok(), support == "supported");
+            assert_eq!(params.get("blocks").is_some(), support == "supported");
+        }
     }
 }

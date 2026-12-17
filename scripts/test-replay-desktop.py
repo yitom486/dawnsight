@@ -71,7 +71,7 @@ def comparison_video(mode):
     return ",".join(source)
 
 
-def prepare(home, comparison=None, watched_visual=False, backfill=False):
+def prepare(home, comparison=None, watched_visual=False, backfill=False, cut=False, tone=False):
     bin_dir = home / "bin"
     bin_dir.mkdir()
     peer = bin_dir / "codex"
@@ -91,11 +91,15 @@ def prepare(home, comparison=None, watched_visual=False, backfill=False):
     if comparison:
         (home / "comparison-mode").write_text(comparison)
     source = comparison_video(comparison) if comparison else "testsrc2=size=480x270:rate=25"
+    if cut:
+        (home / "brief-cut").touch()
+        source = "color=red:size=480x270:rate=25,drawbox=color=blue:t=fill:enable='between(t,3.4,3.7)'"
     if watched_visual:
         source = "color=red:size=480x270:rate=25"
     subprocess.run([ffmpeg if ffmpeg.is_file() else "ffmpeg", "-loglevel", "error", "-f", "lavfi",
                     "-i", source, "-f", "ffmetadata", "-i", metadata,
-                    "-map", "0:v", "-map_chapters", "1", "-an", "-t", "40", "-g", "250",
+                    *(["-f", "lavfi", "-i", "sine=frequency=440:duration=40", "-map", "2:a"] if tone else ["-an"]),
+                    "-map", "0:v", "-map_chapters", "1", "-t", "40", "-g", "250",
                     "-c:v", "libx264", "-preset", "ultrafast", video], check=True)
     shutil.copyfile(video, home / "second.mp4")
     video.with_suffix(".srt").write_text(TRACK)
@@ -126,6 +130,9 @@ def prepare(home, comparison=None, watched_visual=False, backfill=False):
             (home / name).with_suffix(".srt").write_text(
                 f"1\n00:00:01,000 --> 00:00:02,500\n第{episode}集证词1。\n\n"
                 f"2\n00:00:03,000 --> 00:00:04,500\n{person}收好车票。\n")
+        if backfill and episode == 5:
+            subtitle = (home / name).with_suffix(".srt")
+            subtitle.write_text(subtitle.read_text().replace("第5集证词2。", "第5集证词2。陈真与林雪是同事。"))
         if backfill and episode == 6:
             (home / name).with_suffix(".srt").write_text(
                 "1\n00:00:01,000 --> 00:00:02,500\n第6集证词1。\n\n"
@@ -151,6 +158,11 @@ def verify_backfill(home, after_replay=False):
         for table, expected in [("story_claims", 7), ("story_evidence", 14)]:
             if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] != expected:
                 raise RuntimeError(f"Unexpected {table} count")
+        links = db.execute("""SELECT a.display_name,c.predicate,b.display_name FROM story_claims c
+            JOIN story_entities a ON c.subject_entity_id=a.id JOIN story_entities b ON c.object_entity_id=b.id
+            WHERE c.kind='relation' AND c.epistemic='inferred'""").fetchall()
+        if links != [("陈真","同事","林雪")]:
+            raise RuntimeError("Missing structured relation from episode five")
         if db.execute("SELECT COUNT(*) FROM subtitle_cues WHERE episode_number < 7").fetchone()[0] != 252:
             raise RuntimeError("Incomplete subtitle index")
         if not after_replay:
@@ -226,6 +238,18 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(json.dumps(row or [0, 0]).encode())
+            return
+        if self.path == "/cast-ready" and self.server.phase == "story-auto":
+            if self.headers.get("X-Replay-Test") != self.server.token:
+                return self.send_error(403)
+            path = self.server.video.parent / "data/dawnsight/dawnsight.sqlite3"
+            ready = False
+            if path.is_file():
+                with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+                    ready = db.execute("SELECT COUNT(*) FROM story_entities WHERE source='metadata_cast'").fetchone()[0] == 2
+            self.send_response(204 if ready else 202)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
             return
         if self.path in ("/waiting", "/interrupted", "/agent-calls"):
             if self.headers.get("X-Replay-Test") != self.server.token:
@@ -388,9 +412,17 @@ def verify_visual(home):
         print("check four JPEGs, watched interval and independent replay", start, end, flush=True)
 
 
-def run(home, visual_only=False, comparison=None, watched_visual=False, backfill=False):
-    video = prepare(home, comparison, watched_visual, backfill)
-    visual_only = visual_only or bool(comparison)
+def run(home, visual_only=False, comparison=None, watched_visual=False, backfill=False, research=False, reference=False, cut=False, story_auto=False):
+    video = prepare(home, comparison, watched_visual, backfill, cut, tone=research and not visual_only)
+    if story_auto:
+        video.with_suffix(".srt").write_text(TRACK.replace("门铃响了。", "小夏是周禾的妹妹。"))
+        group = home / ".dawnsight/groups/test-afd071e5"
+        group.mkdir(parents=True)
+        (group / "series.json").write_text(json.dumps(dict(schemaVersion=2, kind="series", tmdbId=777,
+            title="合成剧", updatedAtMs=1, cast=[dict(name="演员甲",character="小夏",order=0),
+            dict(name="演员乙",character="周禾",order=1)])))
+        (home / "backfill").touch()
+    visual_only = visual_only or bool(comparison) or cut
     if visual_only:
         video.with_suffix(".srt").unlink()
     env = {key: os.environ[key] for key in (
@@ -408,8 +440,17 @@ def run(home, visual_only=False, comparison=None, watched_visual=False, backfill
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             phases = ["visual"] if visual_only else ["play", "reopen"]
+            if story_auto:
+                phases = ["story-auto"]
             if backfill:
                 phases = ["backfill"]
+            if research or reference or cut:
+                phases = ["research-visual" if visual_only else "research-reference" if reference else "research"]
+                if cut:
+                    phases = ["research-cut"]
+                if phases == ["research"]:
+                    phases.append("research-reopen")
+                (home / "research").touch()
             for phase in (["watched-visual"] if watched_visual else phases):
                 server.token = secrets.token_hex(24)
                 server.phase = phase
@@ -417,15 +458,65 @@ def run(home, visual_only=False, comparison=None, watched_visual=False, backfill
                 marker = home / "data/dawnsight/logs/last-session.json"
                 prior = marker.stat().st_mtime_ns if marker.exists() else None
                 subprocess.run([ROOT / "target/debug/dawnsight-app"], cwd=home, env=env,
-                               check=True, timeout=55)
+                               # Reopen now plays short cues at half speed and
+                               # checks multiple episode switches with real mpv.
+                               check=True, timeout=120 if phase == "reopen" else 55)
                 if marker.stat().st_mtime_ns == prior or json.loads(marker.read_text()).get("clean") is not True:
                     raise RuntimeError(f"Desktop {phase} did not complete shutdown")
                 if any(home.glob("dawnsight-evidence-*")) or any(home.glob("dawnsight-question-*")):
                     raise RuntimeError("Private question files survived shutdown")
                 print("check clean shutdown", phase, flush=True)
+                if phase == "research-reopen":
+                    path = home / "data/dawnsight/dawnsight.sqlite3"
+                    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as index:
+                        spans = index.execute("SELECT start_ms,end_ms FROM watched_ranges WHERE replay=0").fetchall()
+                        print("observed before report replay", spans, flush=True)
+                        if not any(a <= 14000 and b >= 14650 for a, b in spans):
+                            raise RuntimeError("Missing actual viewing before report replay")
                 if not server.passed:
                     raise RuntimeError(f"Desktop {phase} assertions did not complete")
-                if phase == "backfill":
+                if phase.startswith("research"):
+                    db = sqlite3.connect((home / "data/dawnsight/dawnsight.sqlite3").as_uri() + "?mode=ro", uri=True)
+                    try:
+                        rows = db.execute("SELECT series_stable_id,season_number,episode_number,"
+                                          "json_array_length(cues_json),analyzed_ms FROM subtitle_assets").fetchall()
+                        expected = [] if phase in ("research-visual","research-cut") else [("tmdb:tv:777", 1, 1, 5, None)]
+                        if rows != expected or db.execute("SELECT COUNT(*) FROM story_claims").fetchone()[0]:
+                            raise RuntimeError("Report changed episode identity, analysis receipt or plot claims")
+                        if phase == "research-reopen":
+                            continue
+                        if db.execute("SELECT COUNT(*) FROM watched_ranges").fetchone()[0]:
+                            raise RuntimeError("Report analysis created watch history while paused")
+                        print("check subtitle persistence, no story writes or watched ranges", flush=True)
+                        if phase == "research":
+                            path = home / "data/dawnsight/reports.sqlite3"
+                            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as archive:
+                                documents = [row[0] for row in archive.execute("SELECT document FROM reports_v1 ORDER BY id")]
+                                if [len(json.loads(doc)["report"]["discussion"]) for doc in documents] != [0, 3]:
+                                    raise RuntimeError("Report version or discussion lost")
+                                if any(key in doc for doc in documents for key in (b"first.mp4", b"image/jpeg", b"profiles")):
+                                    raise RuntimeError("Unexpected private report content")
+                            cache = next((home / "cache").rglob("report-visual.sqlite3"))
+                            with sqlite3.connect(cache.as_uri() + "?mode=ro", uri=True) as index:
+                                data = index.execute("SELECT payload FROM report_cache").fetchall()
+                                if len(data) != 2 or any(b"first.mp4" in row[0] or b"image/jpeg" in row[0] for row in data):
+                                    raise RuntimeError("Expected one feature index and one observation cache")
+                            print("check local visual cache", flush=True)
+                    finally:
+                        db.close()
+                elif phase == "story-auto":
+                    path = home / "data/dawnsight/dawnsight.sqlite3"
+                    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+                        records = db.execute("""SELECT a.display_name,c.predicate,b.display_name,e.quote,c.revealed_ms
+                            FROM story_claims c JOIN story_evidence e ON e.claim_id=c.id
+                            JOIN story_entities a ON a.id=c.subject_entity_id JOIN story_entities b ON b.id=c.object_entity_id
+                            WHERE c.source_agent='watched-subtitle' AND c.epistemic='inferred' AND c.kind='relation'""").fetchall()
+                        if records != [("小夏","妹妹","周禾","小夏是周禾的妹妹。",14650)]:
+                            raise RuntimeError(f"Invalid watched relationship {records}")
+                        if db.execute("SELECT ordinal FROM story_analysis_lines").fetchall() != [(3,)] or db.execute("SELECT COUNT(*) FROM subtitle_assets").fetchone()[0]:
+                            raise RuntimeError("Incorrect receipts or automatic full import")
+                        print("check structured endpoints, verified cue and isolated receipt", flush=True)
+                elif phase == "backfill":
                     verify_backfill(home, after_replay=True)
                 elif phase == "watched-visual":
                     if not (home / "read-both-frames").is_file():
@@ -445,6 +536,10 @@ def run(home, visual_only=False, comparison=None, watched_visual=False, backfill
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--research-cut", action="store_true", help="Check a brief cut between the old fixed sampling times")
+    parser.add_argument("--research-reference", action="store_true", help="Run the report fixture and fetch the public Chinese Wikipedia article on doorbells")
+    parser.add_argument("--research", action="store_true", help="Save the current track and generate an offline report")
+    parser.add_argument("--story-auto", action="store_true", help="Check opt-in incremental watched story analysis")
     parser.add_argument("--backfill", action="store_true", help="Import episodes 1–6 from episode 7")
     parser.add_argument("--watched-visual", action="store_true", help="Exercise scoped cross-episode frame reads")
     parser.add_argument("--visual-only", action="store_true", help="Exercise visual chat without a subtitle track")
@@ -452,4 +547,4 @@ if __name__ == "__main__":
                         help="Check the regions sent with the four images across changing views")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="dawnsight-window-") as temp:
-        run(Path(temp), args.visual_only, args.visual_comparison, args.watched_visual, args.backfill)
+        run(Path(temp), args.visual_only, args.visual_comparison, args.watched_visual, args.backfill, args.research, args.research_reference, args.research_cut, args.story_auto)

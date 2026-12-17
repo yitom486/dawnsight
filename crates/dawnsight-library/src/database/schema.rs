@@ -1,5 +1,5 @@
 /// The latest migration included in this crate.
-pub const CURRENT_SCHEMA_VERSION: u32 = 11;
+pub const CURRENT_SCHEMA_VERSION: u32 = 12;
 
 pub(super) const MIGRATION_1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS series (
@@ -506,4 +506,20 @@ CREATE TABLE IF NOT EXISTS subtitle_assets (
 );
 INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
 VALUES (11, CAST(strftime('%s','now') AS INTEGER) * 1000);
+"#;
+
+/// Zero is reserved for a completed relation-aware full track. Positive
+/// ordinals refer to the host-sorted transcript, not model-supplied lines.
+pub(super) const MIGRATION_12_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS story_analysis_lines (
+    series_stable_id TEXT NOT NULL,
+    season_number INTEGER NOT NULL,
+    episode_number INTEGER NOT NULL,
+    version_key TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+    PRIMARY KEY(series_stable_id,season_number,episode_number,version_key,content_hash,ordinal)
+) WITHOUT ROWID;
+INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms)
+VALUES (12, CAST(strftime('%s','now') AS INTEGER) * 1000);
 "#;

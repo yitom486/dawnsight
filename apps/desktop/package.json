@@ -37,6 +37,7 @@
     "@yitom/chat-ui": "0.5.0",
     "katex": "^0.16.27",
     "lucide-react": "^1.37.0",
+    "pptxgenjs": "4.0.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "streamdown": "^2.7.0",

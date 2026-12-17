@@ -1210,7 +1210,7 @@ impl AcpService {
             && matches!(&active_runtime, EngineRuntime::Builtin(id)
                 if self.engine.supports_steering(id, session.engine_gen));
         let mut steering_lease = None;
-        let mut full_text = String::new();
+        let mut full_text = super::turn::Reply::new(&session.session_id);
         let mut finished = false;
         while !finished {
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -1244,6 +1244,7 @@ impl AcpService {
                 }
             }
         }
+        let full_text = full_text.text;
         drop(steering_lease);
         self.engine.clear_update_sink();
         let response = worker
@@ -1310,9 +1311,6 @@ impl AcpService {
     /// Route one engine notification: forward projected events, return them.
     fn route_notification_collect(&self, note: &Value) -> Vec<AcpEvent> {
         match note.get("notification").and_then(Value::as_str) {
-            Some("session/update") => {
-                project_session_update(note.get("params").unwrap_or(&Value::Null))
-            }
             Some("elicitation/request" | "elicitation/cancelled") => {
                 elicitation_event(note).into_iter().collect()
             }
@@ -1409,8 +1407,18 @@ impl AcpService {
     }
 
     fn route_notification(&self, note: &Value, on_event: &mut dyn FnMut(AcpEvent)) {
-        let mut sink = String::new();
-        self.route_notification_text(note, on_event, &mut sink);
+        if note["notification"] == "session/update" {
+            // Session restoration is outside a live prompt.
+            for event in project_session_update(&note["params"]) {
+                on_event(event);
+            }
+        } else if note["notification"] != "permission/request"
+            || !self.auto_approve_permission(note, on_event)
+        {
+            for event in self.route_notification_collect(note) {
+                on_event(event);
+            }
+        }
     }
 
     /// Route one engine notification, accumulating assistant text. Auto mode
@@ -1419,18 +1427,14 @@ impl AcpService {
         &self,
         note: &Value,
         on_event: &mut dyn FnMut(AcpEvent),
-        full_text: &mut String,
+        full_text: &mut super::turn::Reply,
     ) {
-        if note.get("notification").and_then(Value::as_str) == Some("permission/request")
-            && self.auto_approve_permission(note, on_event)
-        {
-            return;
-        }
-        for event in self.route_notification_collect(note) {
-            if let AcpEvent::AgentMessage { ref text } = event {
-                full_text.push_str(text);
+        if note["notification"] == "session/update" {
+            for event in full_text.update(&note["params"]) {
+                on_event(event);
             }
-            on_event(event);
+        } else {
+            self.route_notification(note, on_event);
         }
     }
 

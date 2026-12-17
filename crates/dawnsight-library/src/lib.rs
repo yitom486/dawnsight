@@ -22,23 +22,25 @@ mod wikitext;
 
 pub use credentials::{CredentialKind, CredentialSaveInput, CredentialStatus};
 pub use database::{
-    normalize_story_key, resolve_series_stable_id, spoiler_cutoff_ms, AcpSessionHintRecord,
-    AgentAttemptRecord, AgentTaskKeyMigration, AgentTaskRecord, AmbiguousAliasNotice,
-    ChapterAssetRecord, ChapterRecord, ChapterRevisionRecord, CharacterKnowledge,
-    ChatSnapshotRecord, Database, DatabaseError, DatabaseErrorCode, DatabaseResult,
-    EntitySubtitleEpisodeHit, EpisodeMigrationReport, EpisodeMigrationStatus, EpisodeRecord,
-    LegacyEpisodeMigration, NewAgentAttempt, NewAgentTask, NewChapter, NewChapterAsset,
-    NewChapterRevision, NewCharacterKnowledge, NewEpisode, NewQuestionCandidate, NewSeries,
-    NewWatchFeedItem, QuestionCandidateRecord, Repository, SavedSubtitle, SeriesRecord,
-    StoryAliasInput, StoryArchiveSnapshot, StoryBatchWriteReport, StoryChapterSummary,
-    StoryClaimInput, StoryClaimRecord, StoryClearReport, StoryEntityInput, StoryEntityRecord,
-    StoryEvidenceInput, StoryEvidenceRecord, StoryItemOutcome, StoryMemoryWriteSummary,
-    StoryQueryParams, StoryQueryResult, StorySpoilerScope, SubtitleCitation, SubtitleCueInput,
-    SubtitleImport, SubtitleIndexSourceRecord, SubtitleLinks, SubtitleName, SubtitleSearchHit,
-    SubtitleTitle, UserStoryClaimUpdate, UserStoryEntityUpdate, WatchCoverage, WatchFeedItemRecord,
-    CURRENT_SCHEMA_VERSION, SPOILER_LOOKAHEAD_GRACE_MS, USER_SOURCE_TAG, VALID_CLAIM_KINDS,
-    VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    is_character_name, normalize_story_key, resolve_series_stable_id, spoiler_cutoff_ms,
+    AcpSessionHintRecord, AgentAttemptRecord, AgentTaskKeyMigration, AgentTaskRecord,
+    AmbiguousAliasNotice, AnalysisTrack, ChapterAssetRecord, ChapterRecord, ChapterRevisionRecord,
+    CharacterKnowledge, ChatSnapshotRecord, Database, DatabaseError, DatabaseErrorCode,
+    DatabaseResult, EntitySubtitleEpisodeHit, EpisodeMigrationReport, EpisodeMigrationStatus,
+    EpisodeRecord, LegacyEpisodeMigration, NewAgentAttempt, NewAgentTask, NewChapter,
+    NewChapterAsset, NewChapterRevision, NewCharacterKnowledge, NewEpisode, NewQuestionCandidate,
+    NewSeries, NewWatchFeedItem, QuestionCandidateRecord, ReportCache, Repository, SavedSubtitle,
+    SeriesRecord, StoryAliasInput, StoryArchiveSnapshot, StoryBatchWriteReport,
+    StoryChapterSummary, StoryClaimInput, StoryClaimRecord, StoryClearReport, StoryEntityInput,
+    StoryEntityRecord, StoryEvidenceInput, StoryEvidenceRecord, StoryItemOutcome,
+    StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult, StorySpoilerScope,
+    SubtitleCitation, SubtitleCueInput, SubtitleImport, SubtitleIndexSourceRecord, SubtitleLinks,
+    SubtitleName, SubtitleSearchHit, SubtitleTitle, UserStoryClaimUpdate, UserStoryEntityUpdate,
+    WatchCoverage, WatchFeedItemRecord, CURRENT_SCHEMA_VERSION, SPOILER_LOOKAHEAD_GRACE_MS,
+    USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
+    VALID_EVIDENCE_MEDIA_TYPES,
 };
+pub use database::{ReportArchive, ReportVersion};
 pub use error::{LibraryError, LibraryErrorCode};
 pub use metadata::{
     episode_index_for_group, load_context_at_root, load_context_for_group,

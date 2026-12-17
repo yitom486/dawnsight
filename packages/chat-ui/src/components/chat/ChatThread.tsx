@@ -22,6 +22,7 @@ import {
 import { stripInlineGenUiForCopy, type ChatMessage } from "@yitom/chat-core";
 import { cn } from "@dawnsight/ui";
 
+import { formatSpend } from "../../spend";
 import { waitingLabel } from "../../activityStatus";
 import {
   parseAssistantBlocksText,
@@ -77,6 +78,7 @@ export type ChatBusinessSlots = {
 export type ChatThreadProps = {
   /** Native `@yitom/chat-session` feed messages (skips `turnsToChatMessages` projection). */
   messages?: ChatMessage[];
+  streamingSpend?: ChatTurn["spend"];
   /** Legacy turn array path (still used by standalone component tests). */
   turns?: readonly ChatTurn[];
   threadId?: string;
@@ -132,6 +134,7 @@ function useDocumentTheme(override?: ChatMarkdownTheme): ChatMarkdownTheme {
  */
 export const ChatThread = memo(function ChatThread({
   messages: nativeMessages,
+  streamingSpend,
   turns,
   threadId = "default",
   prompting,
@@ -485,7 +488,7 @@ export const ChatThread = memo(function ChatThread({
 
   const renderMessageFooter = useCallback(
     (message: ChatMessage): ReactNode => {
-      if (message.role !== "agent" || !renderMessageFooterExtra) return null;
+      if (message.role !== "agent") return null;
       const turn = findTurnByMessageId(message.id);
       if (
         !turn ||
@@ -495,7 +498,15 @@ export const ChatThread = memo(function ChatThread({
       ) {
         return null;
       }
-      return renderMessageFooterExtra(turn);
+      const usage = formatSpend(turn.spend);
+      const extra = renderMessageFooterExtra?.(turn);
+      if (!usage) return extra ?? null;
+      return (
+        <>
+          <p className="text-xs leading-relaxed text-muted-foreground">{usage}</p>
+          {extra}
+        </>
+      );
     },
     [findTurnByMessageId, isPrimaryAgentMessage, renderMessageFooterExtra],
   );
@@ -524,6 +535,7 @@ export const ChatThread = memo(function ChatThread({
         messages={messages}
         threadId={threadId}
         prompting={isPrompting}
+        usageText={isPrompting && streamingSpend ? formatSpend(streamingSpend, true) : undefined}
         theme={theme}
         initialScroll={initialScroll}
         onScrollSnapshot={onScrollSnapshot}

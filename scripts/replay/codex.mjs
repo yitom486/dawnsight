@@ -138,7 +138,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     appendFileSync(process.env.DAWNSIGHT_TEST_MARKERS + "/agent-calls", "1");
   }
   if (method === "initialize") result = { serverInfo: { name: "replay-test", version: "1" } };
-  if (method === "model/list") result = { data: existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/backfill") ?
+  if (method === "model/list") result = { data: ["backfill","research"].some(f => existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + f)) ?
     ["large", "small"].map(model => ({
       id: model, model, displayName: model, description: model, isDefault: model === "large",
       hidden: false, supportedReasoningEfforts: [{reasoningEffort: "low", description: "low"}],
@@ -177,11 +177,100 @@ for await (const line of createInterface({ input: process.stdin })) {
       JSON.stringify({ id: "lines", type: "FrameStrip", props: { frames } }),
       "```",
     ].join("\n");
-    if (input.includes("Dawnsight story-backfill.v1")) {
+    if (input.includes("Dawnsight companion.v1")) {
+      const {lines}=JSON.parse(input.trim().split("\n").at(-1));
+      if(evidence || !input.includes("语言学习") || input.includes("first.mp4") ||
+        JSON.stringify(lines)!==JSON.stringify([[1,"小夏是周禾的妹妹。"]]) ||
+        params.input.some(b=>b.type!=="text"))throw Error("Unscoped companion");
+      delta=JSON.stringify({line:1,text:"留意妹妹这个称呼"});
+    }
+    if (input.includes("Dawnsight report-sequence.v1")) {
+      const {startMs,endMs,framesMs} = JSON.parse(input.trim().split("\n").at(-2));
+      if(evidence || !input.includes("未附原声") || input.includes("first.mp4") || endMs-startMs>4000 ||
+        framesMs.length<2 || framesMs.length>3 || params.input.filter(b=>b.type==="image").length!==framesMs.length ||
+        framesMs.some((ms,i)=>ms<startMs || ms>=endMs || (i && ms<=framesMs[i-1]))) throw Error("Bad timed review");
+      delta=JSON.stringify({answer:"已经对照前后画面"});
+    }
+    if (input.includes("Dawnsight report-review.v1")) {
+      const images=params.input.filter(b=>b.type==="image");
+      const data=JSON.parse(input.trim().split("\n").at(-1));
+      if (evidence || images.length!==1 || !images[0].url.startsWith("data:image/jpeg;base64,/9j/") ||
+          !input.includes("dBFS") || input.includes("first.mp4") || data.question!=="看清局部了吗" || !data.selected.observation) throw Error("Bad review");
+      delta=JSON.stringify(input.includes("不可再申请图片") ? {answer:"已检查局部图和音量"} : {crop:[200,200,500,500]});
+    }
+    if (input.includes("Dawnsight report-question.v1")) {
+      const {question, selected, summary, recent} = JSON.parse(input.trim().split("\n").at(-1));
+      if (evidence || question !== "证据够吗" || selected.idea !== "门铃之后有人开门" ||
+          summary !== "合并字幕与抽样" || recent.length || input.includes("first.mp4") ||
+          input.includes("样本编号") || params.input.some(b => b.type === "image"))
+        throw Error("Bad report question scope");
+      delta = JSON.stringify({answer:"需要核对来访者身份"});
+    }
+    if (input.includes("Dawnsight report-reference.v1")) {
+      const {idea, intro} = JSON.parse(input.trim().split("\n").at(-1));
+      if (evidence || idea !== "门铃之后有人开门" || !intro || input.includes("有人开门。") ||
+          input.includes("first.mp4") || params.input.some(b => b.type === "image")) throw Error("Bad reference scope");
+      delta = JSON.stringify({quote: Array.from(intro).slice(0,40).join(""), explanation:"门铃用于提示来访。"});
+    }
+    const cut = existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/brief-cut");
+    if (input.includes("Dawnsight report-stills.v2")) {
+      const {windows, options} = JSON.parse(input.trim().split("\n").at(-1));
+      const images = params.input.filter(block => block.type === "image").map(block => block.url);
+      if (evidence || images.length < 1 || images.length > 4 || windows.length !== images.length ||
+          input.includes("first.mp4") || !images.every(url => url.startsWith("data:image/jpeg;base64,/9j/")) ||
+          windows.some(w => w.startMs < 0 || w.startMs >= w.endMs || w.endMs > 40000) ||
+          existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/already-analyzed")) throw Error("Invalid still evidence");
+      if (cut) {
+        const colors = images.map(url => {
+          const {status,stdout} = spawnSync("ffmpeg", ["-loglevel","error","-i","pipe:0","-vf",
+            "scale=2:2:flags=area,format=rgb24","-threads:v","1","-f","rawvideo","-"],
+            {input:Buffer.from(url.split(",")[1],"base64")});
+          if (status || stdout.length !== 12) throw Error("Missing JPEG");
+          return stdout[0]>200 ? "red" : stdout[2]>200 ? "blue" : "other";
+        });
+        // The brief state wins the early slot. Repeated red is represented
+        // by a late frame. Check decoded pixels against both host timestamps.
+        if (colors.join() !== "blue,red" || windows[0].startMs < 3400 || windows[0].startMs >= 3700 ||
+            windows[1].startMs < 30000 ||
+            options.length) throw Error("Missed short cut or failed to deduplicate static frames");
+      }
+      delta = JSON.stringify({samples: images.map((_,i) => ({id:i+1,observation:"样本编号" + (i+1)})),inspect:options.map((_,i)=>i+1)});
+    }
+    if (input.includes("Dawnsight transcript-synthesis.v1")) {
+      const {stills, parts} = JSON.parse(input.trim().split("\n").at(-1));
+      if (evidence || (parts.length && !input.includes("核对最后一句")) || input.includes("考虑其他可能的解释") ||
+          params.input.some(b=>b.type==="image") || stills.some((w,i)=>i && stills[i-1].endMs>w.startMs))
+        throw Error("Bad synthesis scope");
+      if (cut) {
+        if (stills.length !== 2 || parts.length || !stills[0].change) throw Error("Missing cut");
+      } else if (!input.includes("样本编号4") || stills.length <= 4 || stills.length > 12 ||
+                 !stills.some(s=>s.followUp) || stills.at(-1).startMs < 30000) throw Error("Bad sampling coverage");
+      marker("already-analyzed");
+      delta = JSON.stringify({title:"门口的线索",summary:parts.length?"合并字幕与抽样":"仅分析静帧"});
+    }
+    if (input.includes("Dawnsight transcript-research.v1")) {
+      const {lines} = JSON.parse(input.trim().split("\n").at(-1));
+      if (evidence || lines.length !== 5 || lines[4][1] !== "有人开门。" || input.includes("first.mp4")) {
+        throw Error("Incomplete or unisolated transcript task");
+      }
+      delta = JSON.stringify({ title: "门口的线索", summary: "核对最后一句", points: [
+        {idea: "门铃之后有人开门", lines: [3, 5], expansion: "考虑其他可能的解释"},
+      ] });
+    }
+    if (input.includes("Dawnsight story-backfill.v2") && input.includes("已看片段，可能不连续")) {
+      const {episode, lines} = JSON.parse(input.trim().split("\n").at(-1));
+      if (evidence || params.model !== "small" || episode !== 1 ||
+          JSON.stringify(lines) !== JSON.stringify([[1,"小夏是周禾的妹妹。"]]) ||
+          input.includes("first.mp4") || existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/auto-answered"))
+        throw Error("Unexpected or repeated automatic analysis");
+      marker("auto-answered");
+      delta = JSON.stringify({memories:[{kind:"relation",subject:"小夏",object:"周禾",predicate:"妹妹",
+        title:"兄妹关系",summary:"小夏是周禾的妹妹。",lines:[1]}]});
+    } else if (input.includes("Dawnsight story-backfill.v2")) {
       const {episode, block, lines} = JSON.parse(input.trim().split("\n").at(-1));
       const expected = n => n === 2 && [3, 4].includes(episode)
         ? (episode === 3 ? "周禾" : "阿禾") + "收好车票。"
-        : `第${episode}集证词${(block-1)*240+n}。`;
+        : episode === 5 && n === 2 ? "第5集证词2。陈真与林雪是同事。" : `第${episode}集证词${(block-1)*240+n}。`;
       if (evidence || params.model !== "small" || episode < 1 || episode > 6 ||
           lines.length !== (episode === 1 && block === 1 ? 240 : 2) ||
           lines.some(([n, text]) => text !== expected(n))) throw Error("Invalid subtitle import");
@@ -194,7 +283,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (episode === 1 && existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/waiting")) {
         throw Error("Resent a committed episode");
       }
-      delta = JSON.stringify({ memories: [{ kind: "event", title: `第${episode}集线索${block}`,
+      delta = JSON.stringify({ memories: [{ ...(episode === 5 ? {kind:"relation",subject:"陈真",object:"林雪",predicate:"同事"} : {kind:"event"}), title: `第${episode}集线索${block}`,
         summary: "合成证词", lines: [1, lines.length] }] });
     }
     const recall = input.includes("本集已看画面对照");
@@ -296,7 +385,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       delta = await lookup();
     }
     setTimeout(() => {
-      send({ method: "item/agentMessage/delta", params: { threadId, turnId, delta } });
+      const notify = (method, data) => send({ method, params: { threadId, turnId, ...data } });
+      const item = { id: "answer-" + turnId, type: "agentMessage" };
+      notify("item/agentMessage/delta", { itemId: "discard-" + turnId, delta: "废弃的草稿" });
+      notify("error", { willRetry: true, message: "fixture_retry_details" });
+      notify("item/started", { item });
+      notify("item/agentMessage/delta", { itemId: item.id, delta });
+      notify("thread/tokenUsage/updated", { tokenUsage: { last: {
+        inputTokens: 80, cachedInputTokens: 32, outputTokens: 21, reasoningOutputTokens: 7, totalTokens: 101,
+      } } });
+      notify("item/completed", { item: { ...item, text: delta } });
       send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
     }, 50);
     if (lookup) continue;

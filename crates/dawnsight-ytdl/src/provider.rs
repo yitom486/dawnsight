@@ -202,11 +202,16 @@ impl SubtitleProvider for SubdlProvider {
         }
         if query.season.is_some() {
             url.push_str("&type=tv");
+        } else if query.tmdb_id.is_some() {
+            url.push_str("&type=movie");
         }
         // SubDL authenticates via the `api_key` query parameter (per API
         // docs); the `api-key` header is not honored. Scrubbed below.
         url = with_api_key(&url, key);
         let body = ureq::get(&url)
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
+            .build()
             .header("User-Agent", "Mozilla/5.0")
             .call()
             .map_err(|error| map_search_request_error(&error, key))?
@@ -218,6 +223,11 @@ impl SubtitleProvider for SubdlProvider {
         let parsed: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
             SubtitleError::extract_failed(Some(&format!("subtitle search json: {error}")))
         })?;
+        if parsed.get("status").and_then(|s| s.as_bool()) == Some(false) {
+            return Err(SubtitleError::extract_failed(Some(
+                "provider rejected search",
+            )));
+        }
         Ok(parse_subdl_candidates(&parsed, query))
     }
 
@@ -225,8 +235,18 @@ impl SubtitleProvider for SubdlProvider {
         // Anonymous on purpose: key downloads would burn the paid quota path.
         // Raw bytes (never decoded here): CJK sidecars are often non-UTF8 and
         // the parse step owns decoding, exactly like local sidecar files.
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        if !url.starts_with("https://dl.subdl.com/subtitle/") {
+            return Err(SubtitleError::extract_failed(Some(
+                "unexpected subtitle host",
+            )));
+        }
         let mut bytes = Vec::new();
         ureq::get(url)
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(25)))
+            .max_redirects(0)
+            .build()
             .header("User-Agent", "Mozilla/5.0")
             .call()
             .map_err(|error| {
@@ -234,13 +254,14 @@ impl SubtitleProvider for SubdlProvider {
             })?
             .into_body()
             .into_reader()
+            .take(LIMIT + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| {
                 SubtitleError::extract_failed(Some(&format!("subtitle download body: {error}")))
             })?;
-        if bytes.is_empty() {
+        if bytes.is_empty() || bytes.len() as u64 > LIMIT {
             return Err(SubtitleError::extract_failed(Some(
-                "subtitle download body empty",
+                "invalid subtitle download size",
             )));
         }
         Ok(bytes)
@@ -342,6 +363,20 @@ pub fn parse_subdl_candidates(
     query: &SubtitleQuery,
 ) -> Vec<SubtitleCandidate> {
     let mut out = Vec::new();
+    // Never manufacture provider evidence from the search query.
+    if let Some(id) = query.tmdb_id {
+        let kind = if query.season.is_some() {
+            "tv"
+        } else {
+            "movie"
+        };
+        let Some([result]) = parsed["results"].as_array().map(Vec::as_slice) else {
+            return out;
+        };
+        if id == 0 || u64_field(result, "tmdb_id") != id || result["type"] != kind {
+            return out;
+        }
+    }
     let entries = parsed
         .get("subtitles")
         .and_then(|value| value.as_array())
@@ -357,8 +392,14 @@ pub fn parse_subdl_candidates(
             continue;
         }
         for file in files {
-            let season = u32_field(&file, "season").or(query.season);
-            let episode = u32_field(&file, "episode").or(query.episode);
+            let season = u32_field(&file, "season");
+            let episode = u32_field(&file, "episode");
+            if query.season.is_some() && season.is_some() && season != query.season {
+                continue;
+            }
+            if query.tmdb_id.is_some() && (season != query.season || episode != query.episode) {
+                continue;
+            }
             // When the caller pinned an episode, drop other episodes.
             if let Some(want) = query.episode {
                 if episode.is_some_and(|got| got != want) {
@@ -425,10 +466,11 @@ fn safe_component(value: &str) -> String {
     }
 }
 
-/// Stable cache key for a local media path. The mapping file stores the full
-/// path and verifies it on load, so truncated collisions fail closed.
+/// Keep the entire path in the key. A sanitized, truncated prefix alone
+/// can be identical for multiple episodes or non-ASCII titles.
 pub fn local_media_key(media_path: &str) -> String {
-    safe_component(media_path)
+    use sha2::{Digest, Sha256};
+    format!("v2-{:x}", Sha256::digest(media_path.as_bytes()))
 }
 
 fn cache_root() -> PathBuf {
@@ -436,7 +478,26 @@ fn cache_root() -> PathBuf {
 }
 
 fn media_cache_dir(media_path: &str) -> PathBuf {
-    cache_root().join(local_media_key(media_path))
+    cache_dir_in(&cache_root(), media_path)
+}
+
+fn cache_dir_in(root: &Path, media_path: &str) -> PathBuf {
+    let current = root.join("by-path").join(local_media_key(media_path));
+    if current.exists() {
+        return current;
+    }
+    // Preserve existing track versions in place, but never claim another
+    // video's cache merely because the legacy directory name is identical.
+    let legacy = root.join(safe_component(media_path));
+    let owns_legacy = fs::read(legacy.join("downloads.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<MappingFile>(&bytes).ok())
+        .is_some_and(|mapping| mapping.media_path == media_path);
+    if owns_legacy {
+        legacy
+    } else {
+        current
+    }
 }
 
 fn mapping_path(media_path: &str) -> PathBuf {
@@ -502,9 +563,43 @@ pub fn parse_cache_choice(choice_id: &str) -> Option<(String, String)> {
     Some((provider.to_string(), normalize_lang(lang)))
 }
 
+// Serialize the mapping read/modify/write, never network I/O.
+static CACHE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn cache_writer() -> Result<std::sync::MutexGuard<'static, ()>, SubtitleError> {
+    CACHE_WRITE
+        .lock()
+        .map_err(|_| SubtitleError::internal(Some("subtitle cache busy")))
+}
+
+/// A manual selection or translation can finish during an online lookup.
+/// Never displace that track with the result of automatic matching.
+pub fn store_if_empty(
+    media_path: &str,
+    candidate: &SubtitleCandidate,
+    bytes: &[u8],
+) -> Result<Transcript, SubtitleError> {
+    let _guard = cache_writer()?;
+    if mapping_path(media_path).exists() {
+        return Err(SubtitleError::extract_failed(Some(
+            "subtitle cache already populated",
+        )));
+    }
+    save_download(media_path, candidate, bytes)
+}
+
 /// Store downloaded bytes in the process cache and record the mapping.
 /// Returns the sanitized transcript (source = local media path).
 pub fn store_download(
+    media_path: &str,
+    candidate: &SubtitleCandidate,
+    bytes: &[u8],
+) -> Result<Transcript, SubtitleError> {
+    let _guard = cache_writer()?;
+    save_download(media_path, candidate, bytes)
+}
+
+fn save_download(
     media_path: &str,
     candidate: &SubtitleCandidate,
     bytes: &[u8],
@@ -564,6 +659,7 @@ pub fn store_translation(
     target_lang: &str,
     cues: &[dawnsight_subtitle::Cue],
 ) -> Result<Transcript, SubtitleError> {
+    let _guard = cache_writer()?;
     let target = normalize_lang(target_lang);
     // `translated-` sorts after `subtitle.` so main-file discovery is stable.
     let file_name = format!("translated-{target}.srt");
@@ -1035,6 +1131,7 @@ impl ProviderService {
     ) -> Result<Vec<SubtitleCandidate>, SubtitleError> {
         let mut out = Vec::new();
         let mut missing_key = false;
+        let mut failure = None;
         for provider in self.providers() {
             let key = provider_key(provider.id());
             if provider.needs_key() && key.is_none() {
@@ -1047,11 +1144,19 @@ impl ProviderService {
             }
             match provider.search(key.as_deref(), query) {
                 Ok(found) => out.extend(found),
-                Err(error) => tracing::warn!(
-                    provider = %provider.id(),
-                    code = ?error.code,
-                    "subtitle provider search failed"
-                ),
+                Err(error) => {
+                    tracing::warn!(
+                        provider = %provider.id(),
+                        code = ?error.code,
+                        "subtitle provider search failed"
+                    );
+                    failure = Some(error);
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(error) = failure {
+                return Err(error);
             }
         }
         if out.is_empty() && missing_key {
@@ -1224,6 +1329,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_search_requires_provider_identity_and_independent_coordinates() {
+        let q = SubtitleQuery {
+            tmdb_id: Some(135897),
+            season: Some(1),
+            episode: Some(1),
+            ..Default::default()
+        };
+        let mut raw = probe_fixture();
+        assert_eq!(parse_subdl_candidates(&raw, &q).len(), 1);
+        for field in ["season", "episode"] {
+            raw["subtitles"][0]["unpack_files"][0][field] = serde_json::Value::Null;
+            assert!(parse_subdl_candidates(&raw, &q).is_empty());
+            raw["subtitles"][0]["unpack_files"][0][field] = 1.into();
+        }
+        raw["results"][0]["tmdb_id"] = 234.into();
+        assert!(parse_subdl_candidates(&raw, &q).is_empty());
+        raw["results"][0]["tmdb_id"] = 135897.into();
+        raw["subtitles"][0]["unpack_files"][0]["season"] = 2.into();
+        assert!(parse_subdl_candidates(&raw, &q).is_empty());
+    }
+
+    #[test]
     fn parse_flattens_unpack_files_per_episode() {
         let query = SubtitleQuery {
             episode: Some(1),
@@ -1312,6 +1439,30 @@ mod tests {
         let err = load_cached_choice("D:\\video\\missing-media-file.mp4", "cache:subdl:zh")
             .expect_err("empty mapping must fail before any IO beyond the mapping file");
         assert_eq!(err.message, "无法提取字幕");
+    }
+
+    #[test]
+    fn long_and_non_ascii_paths_do_not_claim_existing_legacy_tracks() {
+        let root =
+            std::env::temp_dir().join(format!("dawn-legacy-subtitles-{}", std::process::id()));
+        let a = format!("{}/第一集.mkv", "a".repeat(90));
+        let b = format!("{}/第二集.mkv", "a".repeat(90));
+        assert_eq!(safe_component(&a), safe_component(&b));
+        assert_ne!(local_media_key(&a), local_media_key(&b));
+        assert_ne!(local_media_key("甲.mkv"), local_media_key("乙.mkv"));
+        let legacy = root.join(safe_component(&a));
+        fs::create_dir_all(&legacy).unwrap();
+        let mapping = legacy.join("downloads.json");
+        fs::write(
+            &mapping,
+            serde_json::json!({"media_path":a,"entries":[]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(cache_dir_in(&root, &a), legacy);
+        assert_ne!(cache_dir_in(&root, &b), legacy);
+        fs::remove_file(mapping).unwrap();
+        fs::remove_dir(legacy).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Explicit authorization for whole earlier episodes. This job neither
 //! consumes nor grants watch coverage, and never exposes paths to the model.
-mod analysis;
+pub(super) mod analysis;
+pub(crate) mod automatic;
+pub(crate) mod companion;
 pub(crate) mod shelf;
 
 use super::{
@@ -14,7 +16,7 @@ use crate::{
     SubtitleService,
 };
 use dawnsight_core::media_source::FileRevision;
-use dawnsight_library::{Database, SubtitleCueInput, SubtitleImport};
+use dawnsight_library::{AnalysisTrack, Database, SubtitleCueInput, SubtitleImport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
@@ -73,6 +75,8 @@ struct Track {
     token: String,
     label: String,
     done: bool,
+    #[serde(rename = "relationsOnly")]
+    relations_only: bool,
     stored: bool,
     #[serde(skip)]
     id: String,
@@ -80,7 +84,7 @@ struct Track {
     version: String,
 }
 
-fn version(file: &FileRevision, id: &str) -> Option<String> {
+pub(super) fn version(file: &FileRevision, id: &str) -> Option<String> {
     if FileRevision::read(&file.canonical).ok().as_ref() != Some(file) {
         return None;
     }
@@ -104,8 +108,7 @@ fn version(file: &FileRevision, id: &str) -> Option<String> {
     ))
 }
 
-fn tracks(app: &AppHandle, scope: &Scope, ep: Episode, db: &Database) -> Result<Vec<Track>> {
-    let file = scope.file(ep)?;
+fn choices_for(app: &AppHandle, file: &FileRevision) -> Result<Vec<(String, String)>> {
     let mut choices = SubtitleService::list_choices_with(
         &file.canonical,
         app.path().resource_dir().ok().as_ref(),
@@ -114,22 +117,52 @@ fn tracks(app: &AppHandle, scope: &Scope, ep: Episode, db: &Database) -> Result<
     choices.extend(provider::list_cached_choices(
         file.canonical.to_str().ok_or_else(stale)?,
     ));
+    Ok(choices
+        .into_iter()
+        .filter(|c| c.supported)
+        .map(|c| (c.id, c.label))
+        .collect())
+}
+
+fn tracks(app: &AppHandle, scope: &Scope, ep: Episode, db: &Database) -> Result<Vec<Track>> {
+    let file = scope.file(ep)?;
     let mut result = Vec::new();
-    for c in choices.into_iter().filter(|c| c.supported) {
-        let Some(version) = version(file, &c.id) else {
+    for (id, label) in choices_for(app, file)? {
+        let Some(version) = version(file, &id) else {
             continue;
         };
         let status = db
             .repository()
             .subtitle_status(&scope.series.id, ep.0, ep.1, &version)
             .map_err(|_| storage())?;
+        let analyzed = status == Some(true);
+        let done = if analyzed {
+            let hash = db
+                .repository()
+                .saved_subtitle_hash(&scope.series.id, ep.0, ep.1, &version)
+                .map_err(|_| storage())?
+                .ok_or_else(stale)?;
+            db.repository()
+                .analyzed_lines(&AnalysisTrack {
+                    series: &scope.series.id,
+                    season: ep.0,
+                    episode: ep.1,
+                    version: &version,
+                    hash: &hash,
+                })
+                .map_err(|_| storage())?
+                .contains(&0)
+        } else {
+            false
+        };
         result.push(Track {
             token: scope.key(ep, &version),
             version,
-            done: status == Some(true),
+            done,
+            relations_only: analyzed && !done,
             stored: status.is_some(),
-            label: c.label,
-            id: c.id,
+            label,
+            id,
         });
     }
     Ok(result)
@@ -186,6 +219,8 @@ pub(crate) struct Selection {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Progress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spend: Option<crate::acp::Spend>,
     season: u32,
     episode: u32,
     block: usize,
@@ -252,6 +287,7 @@ pub(crate) async fn story_backfill_run(
             selected.push((ep, track));
         }
         let mut progress = Progress {
+            spend: None,
             season: 0,
             episode: 0,
             block: 0,
@@ -287,12 +323,7 @@ pub(crate) async fn story_backfill_run(
                     .map_err(|_| AcpError::cancelled())
             };
             send(&progress)?;
-            if db
-                .repository()
-                .subtitle_status(&scope.series.id, ep.0, ep.1, &track.version)
-                .map_err(|_| storage())?
-                .is_some_and(|done| done || matches!(target, ImportMode::Local))
-            {
+            if track.done || (track.stored && matches!(target, ImportMode::Local)) {
                 progress.skipped += 1;
                 send(&progress)?;
                 continue;
@@ -313,18 +344,29 @@ pub(crate) async fn story_backfill_run(
             progress.lines = cues.len();
             let mut claims = Vec::new();
             let model = if let ImportMode::Analysis { profiles, model_id } = &target {
+                let purpose = if track.relations_only {
+                    analysis::Purpose::Relations
+                } else {
+                    analysis::Purpose::Full
+                };
                 let blocks = analysis::chunks(&cues)?;
                 progress.blocks = blocks.len();
                 for (i, block) in blocks.iter().enumerate() {
                     verify(&db)?;
                     progress.block = i + 1;
                     send(&progress)?;
-                    let prompt = analysis::prompt(ep.0, ep.1, i + 1, blocks.len(), block);
+                    let prompt = analysis::prompt(purpose, ep.0, ep.1, i + 1, blocks.len(), block);
                     let output = lease.analyze_subtitles(profiles, model_id.as_deref(), prompt)?;
+                    progress.spend = lease.spend();
                     lease.check()?;
                     claims.extend(analysis::verify(ep.0, ep.1, block, &output)?);
                 }
-                if claims.is_empty() {
+                if track.relations_only && claims.iter().any(|c| c.kind != "relation") {
+                    return Err(AcpError::bad_request(
+                        "返回的内容超出补充关系范围，本集未写入",
+                    ));
+                }
+                if !track.relations_only && claims.is_empty() {
                     return Err(AcpError::bad_request(
                         "模型没有提取出可核验的剧情，本集未写入",
                     ));
@@ -335,8 +377,20 @@ pub(crate) async fn story_backfill_run(
             };
             verify(&db)?;
             lease.check()?;
-            let saved = db
-                .import_subtitle_memory(SubtitleImport {
+            let saved = if track.relations_only {
+                db.record_analysis(
+                    &AnalysisTrack {
+                        series: &scope.series.id,
+                        season: ep.0,
+                        episode: ep.1,
+                        version: &track.version,
+                        hash: &hash,
+                    },
+                    &[0],
+                    &claims,
+                )
+            } else {
+                db.import_subtitle_memory(SubtitleImport {
                     series: &scope.series.id,
                     season: ep.0,
                     episode: ep.1,
@@ -347,7 +401,8 @@ pub(crate) async fn story_backfill_run(
                     model,
                     claims: &claims,
                 })
-                .map_err(|_| storage())?;
+            }
+            .map_err(|_| storage())?;
             if let Some(result) = saved {
                 progress.saved += 1;
                 progress.memories += result.claims_upserted;
@@ -363,14 +418,14 @@ pub(crate) async fn story_backfill_run(
     .map_err(|_| AcpError::internal(None))?
 }
 
-fn cues_hash(cues: &[SubtitleCueInput]) -> Result<String> {
+pub(super) fn cues_hash(cues: &[SubtitleCueInput]) -> Result<String> {
     Ok(format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(cues).map_err(|_| storage())?)
     ))
 }
 
-fn read_cues(file: &FileRevision, id: &str) -> Result<Vec<SubtitleCueInput>> {
+pub(super) fn read_cues(file: &FileRevision, id: &str) -> Result<Vec<SubtitleCueInput>> {
     let error = || AcpError::bad_request("无法完整读取这条字幕，请换轨后重试");
     let transcript = if id.starts_with("cache:") {
         provider::load_cached_choice(file.canonical.to_str().ok_or_else(error)?, id)

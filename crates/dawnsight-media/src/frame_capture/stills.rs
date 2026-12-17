@@ -237,6 +237,163 @@ pub fn watched_frame(
     end: u64,
     cancelled: impl Fn() -> bool,
 ) -> Option<Vec<u8>> {
+    bounded_frame(media, at, end, None, cancelled)
+}
+
+/// Report review requests may only crop within the original sample.
+pub fn review_frame(
+    media: &Path,
+    at: u64,
+    end: u64,
+    crop: Option<[u16; 4]>,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+    // The report selector includes 1ms of preroll for timestamp rounding.
+    if end.checked_sub(at)? > 501 {
+        return None;
+    }
+    let mut filters = String::new();
+    if let Some([x, y, w, h]) = crop {
+        if w < 50
+            || h < 50
+            || x.checked_add(w)? > 1000
+            || y.checked_add(h)? > 1000
+            || (w == 1000 && h == 1000)
+        {
+            return None;
+        }
+        filters = format!("crop=iw*{w}/1000:ih*{h}/1000:iw*{x}/1000:ih*{y}/1000:exact=1,");
+    }
+    filters.push_str("scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos");
+    bounded_frame(media, at, end, Some(&filters), cancelled)
+}
+
+/// Ten 50ms RMS bins at most. Do not retain or send raw audio.
+pub fn review_levels(
+    media: &Path,
+    at: u64,
+    end: u64,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<i16>> {
+    let span = end.checked_sub(at)?;
+    if !(1..=501).contains(&span) || cancelled() {
+        return None;
+    }
+    let bytes = review_pcm(media, at, span.min(500), 8000, cancelled)?;
+    Some(
+        bytes
+            .chunks(800)
+            .map(|bin| {
+                let power = bin
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|s| (f64::from(i16::from_le_bytes(*s)) / 32768.).powi(2))
+                    .sum::<f64>()
+                    / (bin.len() / 2) as f64;
+                (10. * power.log10()).max(-96.).round() as i16
+            })
+            .collect(),
+    )
+}
+
+fn review_pcm(
+    media: &Path,
+    at: u64,
+    span: u64,
+    rate: u32,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+    let ffmpeg = resolve_ffmpeg().ok()?;
+    let dir = tempfile::tempdir().ok()?;
+    let output = dir.path().join("audio.pcm");
+    let mut child = command(&ffmpeg)
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-ss",
+            &format!("{at}ms"),
+            "-t",
+            &format!("{span}ms"),
+            "-i",
+        ])
+        .arg(media)
+        .args([
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac",
+            "1",
+            "-ar",
+            &rate.to_string(),
+            "-t",
+            &format!("{span}ms"),
+            "-f",
+            "s16le",
+        ])
+        .arg(&output)
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .ok()?;
+    if !super::wait_for_capture(&mut child, CAPTURE_TIMEOUT, &cancelled)
+        || cancelled()
+        || fs::metadata(&output).ok()?.len() > span * u64::from(rate) / 500
+    {
+        return None;
+    }
+    let bytes = fs::read(&output).ok()?;
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// One local first-track excerpt, stripped of container metadata.
+pub fn review_audio(
+    media: &Path,
+    at: u64,
+    end: u64,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+    let span = end.checked_sub(at)?;
+    if !(1..=4000).contains(&span) || cancelled() {
+        return None;
+    }
+    let pcm = review_pcm(media, at, span, 16000, cancelled)?;
+    let size = u32::try_from(pcm.len()).ok()?;
+    let mut wav = Vec::with_capacity(pcm.len() + 44);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(size + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    for value in [1u16, 1] {
+        wav.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [16000u32, 32000] {
+        wav.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [2u16, 16] {
+        wav.extend_from_slice(&value.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&size.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    Some(wav)
+}
+
+fn bounded_frame(
+    media: &Path,
+    at: u64,
+    end: u64,
+    detail: Option<&str>,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
     let remaining = end.checked_sub(at)?.min(2000);
     if remaining == 0 || cancelled() {
         return None;
@@ -244,9 +401,8 @@ pub fn watched_frame(
     let ffmpeg = resolve_ffmpeg().ok()?;
     let dir = tempfile::tempdir().ok()?;
     let output = dir.path().join("still.jpg");
-    let filter = format!(
-        "settb=1/1000,trim=start_pts=0:end_pts={remaining},scale=min(iw\\,768):-2:flags=area"
-    );
+    let scale = detail.unwrap_or(r"scale=min(iw\,768):-2:flags=area");
+    let filter = format!("settb=1/1000,trim=start_pts=0:end_pts={remaining},{scale}");
     let mut child = command(&ffmpeg)
         .args([
             "-nostdin",
@@ -286,6 +442,50 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "requires ffmpeg with lavfi and libx264"]
+    fn review_is_bounded_and_uses_only_local_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.mp4");
+        assert!(command(resolve_ffmpeg().unwrap())
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let frame = |crop| review_frame(&path, 100, 600, crop, || false);
+        assert!(frame(None).is_some());
+        assert!(frame(Some([250, 0, 500, 500])).is_some());
+        assert!(frame(Some([501, 0, 500, 500])).is_none());
+        assert!(frame(Some([65535, 0, 500, 500])).is_none());
+        assert!(review_frame(&path, 0, 502, None, || false).is_none());
+        assert!(review_frame(&path, 99, 600, None, || false).is_some());
+        assert_eq!(review_levels(&path, 99, 600, || false).unwrap().len(), 10);
+        assert!(review_levels(&path, 100, 600, || true).is_none());
+        let wav = review_audio(&path, 100, 600, || false).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(wav.len(), 16044);
+        assert!(review_audio(&path, 0, 4001, || false).is_none());
+        assert!(review_audio(&path, 0, 500, || true).is_none());
+        let levels = review_levels(&path, 100, 600, || false).unwrap();
+        assert_eq!(levels.len(), 10);
+        assert!(levels.iter().all(|v| (-24..=-18).contains(v)));
+    }
+    #[test]
+    #[ignore = "requires ffmpeg with lavfi and libx264"]
     fn watched_frame_never_observes_the_next_presentation_time() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("slow.mp4");
@@ -306,6 +506,8 @@ mod tests {
             .status()
             .unwrap()
             .success());
+        assert!(review_audio(&source, 0, 500, || false).is_none());
+        assert!(review_levels(&source, 0, 500, || false).is_none());
         assert!(watched_frame(&source, 100, 500, || false).is_none());
         assert!(watched_frame(&source, 100, 480, || false).is_none());
         assert!(watched_frame(&source, 100, 600, || false).is_some());

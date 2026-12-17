@@ -24,7 +24,7 @@ const CATEGORY_DEFINITIONS: Record<
   },
   subtitle: {
     label: "字幕工作坊",
-    description: "字幕获取、识别、翻译与校对。",
+    description: "字幕入库、AI 报告、语音识别、翻译与校对。",
   },
   library: {
     label: "影视库",

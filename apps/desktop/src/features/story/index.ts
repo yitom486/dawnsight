@@ -1,3 +1,5 @@
+export { CompanionBar } from "./components/Companion";
+export { useStoryInitialization } from "./automatic";
 export { StoryArchivePanel } from "./components/StoryArchivePanel";
 export type {
   StoryArchive,

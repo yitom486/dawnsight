@@ -388,6 +388,12 @@ pub enum AcpEvent {
         message: String,
     },
     #[serde(rename_all = "camelCase")]
+    AgentRevision {
+        text: String,
+    },
+    TurnSpend {
+        spend: super::Spend,
+    },
     AgentMessage {
         text: String,
     },

@@ -123,6 +123,17 @@ try {
   assert.equal(resumed.sessionId, opened.sessionId);
   assert.equal((await prompt(resumed.sessionId)).result.stopReason, "end_turn");
   await call("client/disconnect");
+  await connect("av");
+  const av = await call("session/open", { mcpServers: [], codeMode: "off" });
+  assert.equal(av.capabilities.audioPromptSupport, "supported");
+  assert.equal(av.capabilities.imagePrompts, true);
+  const sound = { type:"audio", mimeType:"audio/wav", data:"UklGRg==" };
+  await call("session/prompt", { sessionId:av.sessionId, promptText:"fixture AV", images:[{mimeType:"image/jpeg",data:"/9j/2Q=="}], blocks:[sound] });
+  const sent = readFileSync(join(workspace,"fixture.ndjson"),"utf8").trim().split("\n")
+    .map(line=>JSON.parse(line)).filter(row=>row.method==="session/prompt").at(-1).params.prompt;
+  assert.deepEqual(sent.map(block=>block.type), ["text","image","audio"]);
+  assert.deepEqual(sent[2], sound);
+  await call("client/disconnect");
   await connect("ptc");
   const ptc = await call("session/open", { mcpServers: [], codeMode: "on" });
   assert.equal(openedModes().at(-1), "ptc");
@@ -135,7 +146,13 @@ try {
   if (nativeSteeringFixtureAvailable) {
     await call("client/disconnect");
     assert.equal((await call("client/connect", { runtime: "codex-native", workspaceRoot: workspace })).status, "connected");
-    const { sessionId } = await call("session/open", {});
+    const { sessionId, capabilities } = await call("session/open", {});
+    assert.equal(capabilities.audioPromptSupport, "unsupported");
+    for (const value of ["av", "text"]) {
+      const selected = await call("session/set_config", { sessionId, configId: "model", value });
+      assert.equal(selected.capabilities.audioPromptSupport, value === "av" ? "supported" : "unsupported");
+      assert.equal(selected.capabilities.audioPrompts, value === "av");
+    }
     await assert.rejects(call("session/steer", { sessionId, promptText: "not yet" }), /no steerable turn/i);
     const current = call("session/prompt", { sessionId, promptText: "start" });
     await waitNotice("session/update", (params) => params.update?.content?.text === "STEER_READY");

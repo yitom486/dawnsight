@@ -285,7 +285,8 @@ export function AcpPanel() {
     }
   }, [queryClient]);
   const activeMessages = session.getMessages(activeProfileId);
-  const pendingPermission = session.getPendingPermission();
+  const permissionQueue = session.getPermissionQueue(activeProfileId);
+  const pendingPermission = permissionQueue[0];
 
   const [draft, setDraft] = useState(initialRestore?.draft ?? "");
   // 粘贴图片附件：随下一条发送（或排队），发送/建新/切换即清空，不落盘。
@@ -821,10 +822,12 @@ export function AcpPanel() {
         if (acceptsProgressEvent(connection.progressOwnerRef.current, turnId)) onInteraction(event);
         break;
       case "permissionRequest":
-        session.requestPermission(event, activeProfileIdRef.current);
+        if (activeTurnIdRef.current === turnId) {
+          session.requestPermission(event, activeProfileIdRef.current);
+        }
         break;
       case "permissionResolved":
-        session.clearPermission();
+        // Automatic decisions don't identify or supersede a queued user request.
         // auto 决议是系统代批，没有用户动作，静默即可；
         // 只有用户真正批准/拒绝时才值得一条系统提示。
         if (event.decision === "auto" || event.decision === "cancelled") break;
@@ -837,6 +840,8 @@ export function AcpPanel() {
         break;
       case "finished":
       case "failed":
+      case "agentRevision":
+      case "turnSpend":
       case "agentMessage":
       case "agentThought":
       case "toolCall":
@@ -1022,6 +1027,7 @@ export function AcpPanel() {
         },
         onError: (target, error) => {
           if (target) {
+            session.clearPermission();
             target.streamBuffer.close();
             const message = errorMessage(error);
             const code =
@@ -1122,7 +1128,7 @@ export function AcpPanel() {
   };
 
   useEffect(() => {
-    if (busy || composerBusy) return;
+    if (busy || composerBusy || pendingPermission) return;
     if (!available || connection.connectionState !== "connected") return;
     if (promptQueue.length === 0) return;
     launchNextQueuedPrompt();
@@ -1130,6 +1136,7 @@ export function AcpPanel() {
     available,
     busy,
     composerBusy,
+    pendingPermission,
     connection.connectionState,
     promptQueue,
   ]);
@@ -1145,7 +1152,7 @@ export function AcpPanel() {
     const anchorPositionMs = consumeAnchorPositionMs();
     history.setStickToEnd(true);
     scrollViewportToBottom();
-    if (busy || busyRef.current) {
+    if (busy || busyRef.current || pendingPermission) {
       syncPromptQueue(
         enqueuePrompt(
           promptQueueRef.current,
@@ -1427,9 +1434,8 @@ export function AcpPanel() {
       ))}
       {pendingPermission ? (
         <PermissionPrompt
-          key={pendingPermission.requestId}
-          pending={pendingPermission}
-          onDone={() => setPendingPermission(null)}
+          queue={permissionQueue}
+          onDone={session.clearPermission}
         />
       ) : null}
       {/* 连接中只由输入框占位符说明，避免与表头状态点重复。 */}
@@ -1603,6 +1609,7 @@ export function AcpPanel() {
           key={JSON.stringify([activeProfileId, sessionCwd, viewportEpoch])}
           threadId={`${listKey}:${activeProfileId}:${viewportEpoch}`}
           messages={activeMessages}
+          streamingSpend={busy ? persistTurns[persistTurns.length - 1]?.spend : undefined}
           prompting={busy}
           listRef={listRef}
           viewportRef={viewportRef}
