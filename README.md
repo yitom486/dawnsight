@@ -1,8 +1,10 @@
 # Dawnsight — AI Video Reader
 
-> 当前版本 0.4.3 · Windows x64 / macOS arm64 / Linux x64
+> 当前版本 0.5.2 · Windows x64 / macOS arm64 / Linux x64
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
+
+Dawnsight 采用 [GNU GPL v3](LICENSE)。随包组件的授权与源码见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
 它把“播放视频”和“阅读视频内容”放在同一个工作流里：你可以观看本地或在线媒体，打开可检索的字幕文稿，按时间点记录笔记，再在需要时让 AI 基于当前画面、台词和章节回答问题。
 

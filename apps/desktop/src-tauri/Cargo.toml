@@ -1,6 +1,7 @@
 [package]
 name = "dawnsight-app"
-version = "0.5.1"
+version = "0.5.2"
+license-file = "../../../LICENSE"
 description = "AI Video Reader desktop app with native libmpv playback"
 authors = ["you"]
 edition = "2021"

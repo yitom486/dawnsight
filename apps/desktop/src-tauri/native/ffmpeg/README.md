@@ -5,14 +5,12 @@
 
 ## 当前版本
 
-- Windows x64 来源：https://www.gyan.dev/ffmpeg/builds/
-- Windows 包：`ffmpeg-release-essentials.zip` → 9.0.1-essentials
-- Windows 文件：`ffprobe.exe`、`ffmpeg.exe`
-- macOS/Linux 来源：https://ffmpeg.martin-riedl.de/
-- macOS/Linux release：9.0.1；按 runner 架构下载静态 `ffmpeg`、`ffprobe`
-- Unix 文件名：`ffprobe`、`ffmpeg`
+- Windows x64 采用 [GyanD 9.1 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)。
+- macOS 采用 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 的 9.0.2 构建，按架构校验两份工具。
+- Linux 通过 `.github/actions/setup-native-tools/build-ffmpeg.sh` 从 FFmpeg 9.0.3 源码构建。源码与 Windows、macOS 压缩包的 SHA-256 固定在 VERSION。
+- 在仓库根目录执行 `node .github/actions/setup-native-tools/check-ffmpeg.mjs` 检查版本、授权输出和编码器。缓存命中也必须执行。不得分发带有 `--enable-nonfree` 的二进制文件。
 
-构建前由 `.github/actions/setup-native-tools/action.yml` 下载并放入本目录；原件不入库。
+构建前由 `.github/actions/setup-native-tools/action.yml` 准备并放入本目录；原件不入库。
 Tauri bundle 再将它们复制到安装包的 `resources/ffmpeg/`。
 
 ## 用途
