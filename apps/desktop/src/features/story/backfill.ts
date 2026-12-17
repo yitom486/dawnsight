@@ -1,3 +1,4 @@
+import { type Spend } from "@dawnsight/chat-ui/spend";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { AgentProfilesHint } from "@/features/acp/types";
 
@@ -5,10 +6,11 @@ export type EarlierEpisode = {
   season: number;
   episode: number;
   problem: string | null;
-  tracks: { token: string; label: string; done: boolean; stored: boolean }[];
+  tracks: { token: string; label: string; done: boolean; stored: boolean; relationsOnly?: boolean }[];
 };
 
 export type BackfillProgress = {
+  spend?: Spend;
   season: number;
   episode: number;
   block: number;

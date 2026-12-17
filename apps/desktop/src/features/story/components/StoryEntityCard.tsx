@@ -47,6 +47,7 @@ type StoryEntityCardProps = {
     kind: StoryEntityKind;
     summary: string | null;
   }) => Promise<void>;
+  onAlias?: (alias: string, remove: boolean) => void;
   onDelete: (entityId: number) => Promise<void>;
 };
 
@@ -58,8 +59,10 @@ export function StoryEntityCard({
   busy,
   readOnly,
   onUpdate,
+  onAlias,
   onDelete,
 }: StoryEntityCardProps) {
+  const [alias, setAlias] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -81,15 +84,11 @@ export function StoryEntityCard({
       .map((item) => ({ ...item, title: claim.title })),
   ).sort((a, b) => a.season - b.season || a.episode - b.episode || a.knownByMs - b.knownByMs) : [];
   const relatedClaims = claims.filter((claim) => {
-    const subject = claim.subjectName?.trim().toLowerCase() ?? "";
-    const object = claim.objectName?.trim().toLowerCase() ?? "";
-    return (
-      (subject.length > 0 && entityNames.has(subject)) ||
-      (object.length > 0 && entityNames.has(object))
-    );
+    const canonical = entity.displayName.trim().toLowerCase();
+    return [claim.subjectName, claim.objectName].some(name=>name?.trim().toLowerCase()===canonical);
   });
   const relationClaims = relatedClaims.filter((c) => c.kind === "relation");
-  const milestoneClaims = relatedClaims.filter((c) => c.kind !== "relation");
+  const milestoneClaims = relatedClaims.filter((c) => c.kind !== "relation" && c.sourceAgent !== "alias-proposal");
 
   const openEdit = () => {
     setDisplayName(entity.displayName);
@@ -264,6 +263,30 @@ export function StoryEntityCard({
                 </p>
               </div>
 
+              {entity.kind === "character" && onAlias && !readOnly && (
+                <div className="space-y-1.5">
+                  <p className="font-medium">确认别名</p>
+                  {relatedClaims.filter(c => c.sourceAgent === "alias-proposal" && c.status === "active" &&
+                    c.subjectName === entity.displayName && c.predicate && !entityNames.has(c.predicate.toLowerCase()))
+                    .map(c => (
+                      <div key={c.id} className="rounded bg-muted p-2 text-muted-foreground">
+                        <Button size="sm" variant="link" className="h-auto px-0 text-xs" disabled={busy}
+                          onClick={() => setAlias(c.predicate ?? "")}>候选 · {c.predicate}</Button>
+                        <p>{formatEpisodeMoment(c.revealedSeason, c.revealedEpisode, c.revealedMs)}</p>
+                        {c.evidence.map((ev, i) => <p key={i}>{ev.quote}</p>)}
+                      </div>
+                    ))}
+                  <div className="flex gap-1">
+                    <Input aria-label="人物别名" className="h-7 min-w-0 text-xs" maxLength={120}
+                      value={alias} placeholder="姓名、昵称或外文名" onChange={e => setAlias(e.target.value)} />
+                    <Button size="sm" disabled={busy || !alias.trim()} onClick={() => onAlias(alias.trim(), false)}>确认别名</Button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">从当前播放位置起用于关联。填写已手动确认的别名可撤销。</p>
+                  {entity.aliases.some(a => a.toLowerCase() === alias.trim().toLowerCase()) && (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => onAlias(alias.trim(), true)}>撤销手动别名</Button>
+                  )}
+                </div>
+              )}
               {knowledge.length > 0 && (
                 <div className="space-y-1">
                   <p className="text-[11px] font-medium">已知事实 · 手动标记</p>

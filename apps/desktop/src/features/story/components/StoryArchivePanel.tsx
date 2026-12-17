@@ -23,6 +23,7 @@ import {
   clearStoryMemory,
   deleteStoryClaim,
   deleteStoryEntity,
+  editCharacterAlias,
   getStoryArchive,
   updateStoryClaim,
   updateStoryEntity,
@@ -34,19 +35,25 @@ import type {
   StoryEntityKind,
   StoryScopeMode,
 } from "../types";
+import { namesForSearch } from "../depth";
+import { Pages, RelationHistory, StoryRecap } from "./StoryHistory";
 import { SubtitleShelf } from "./SubtitleShelf";
+import { CompanionSettings } from "./Companion";
+import { StoryAutomation } from "./StoryAutomation";
+import { useStoryPreferences } from "../automatic";
 import { StoryBackfill } from "./StoryBackfill";
 import { StoryClaimCard } from "./StoryClaimCard";
 import { StoryEntityCard } from "./StoryEntityCard";
 import { formatEpisodeMoment } from "./StoryEvidenceRow";
 
-type ArchiveTab = "entities" | "relations" | "timeline" | "foreshadow" | "knowledge";
+type ArchiveTab = "entities" | "relations" | "timeline" | "foreshadow" | "recap" | "knowledge";
 
 const ARCHIVE_TABS: readonly { id: ArchiveTab; label: string }[] = [
   { id: "entities", label: "人物" },
   { id: "relations", label: "关系" },
   { id: "timeline", label: "时间线" },
   { id: "foreshadow", label: "伏笔" },
+  { id: "recap", label: "回顾" },
   { id: "knowledge", label: "知识库" },
 ];
 
@@ -235,6 +242,7 @@ export function StoryArchivePanel() {
   const clearMutation = useMutation({
     mutationFn: (mode: "episode" | "series") => {
       const archive = archiveQuery.data;
+      if (archive?.seriesStableId) useStoryPreferences.getState().configure(archive.seriesStableId);
       return clearStoryMemory({
         mediaPath: mediaPath!,
         season: mode === "episode" ? archive?.currentSeason ?? 1 : null,
@@ -257,8 +265,20 @@ export function StoryArchivePanel() {
     },
   });
 
+  const aliasMutation = useMutation({
+    mutationFn: editCharacterAlias,
+    onSuccess: async (_, input) => {
+      setActionError(null);
+      setActionNotice(input.remove ? "已撤销手动别名。" : "已确认别名，原有台词和历史记录保留。");
+      await invalidateArchive();
+    },
+    onError: (error: unknown) => {
+      setActionNotice(null);
+      setActionError(errorMessage(error));
+    },
+  });
   const busy =
-    watchedOnly ||
+    watchedOnly || aliasMutation.isPending ||
     claimUpdateMutation.isPending ||
     claimDeleteMutation.isPending ||
     entityUpdateMutation.isPending ||
@@ -307,6 +327,7 @@ export function StoryArchivePanel() {
 
   const filteredClaims = useMemo(() => {
     if (!archive) return [];
+    const aliases = namesForSearch(archive.entities);
     return archive.claims.filter((claim) =>
       matchesSearch(needle, [
         claim.title,
@@ -314,6 +335,9 @@ export function StoryArchivePanel() {
         claim.subjectName,
         claim.objectName,
         claim.predicate,
+        ...aliases(claim.subjectName),
+        ...aliases(claim.objectName),
+        ...claim.evidence.map(e => e.quote),
         ...(claim.knownBy ?? []).flatMap((item) => [item.name, item.quote]),
       ]),
     );
@@ -404,7 +428,7 @@ export function StoryArchivePanel() {
     }
     return (
       <div className="space-y-2">
-        {items.map((claim) => (
+        <Pages items={items}>{(claim) => (
           <StoryClaimCard
             key={JSON.stringify([mediaPath, scopeMode, claim.id])}
             claim={claim}
@@ -423,7 +447,7 @@ export function StoryArchivePanel() {
               await claimDeleteMutation.mutateAsync(claimId);
             }}
           />
-        ))}
+        )}</Pages>
       </div>
     );
   };
@@ -561,7 +585,7 @@ export function StoryArchivePanel() {
         <div
           role="tablist"
           aria-label="剧情档案分类"
-          className="grid grid-cols-5 gap-1 rounded-md bg-muted/40 p-0.5"
+          className="grid grid-cols-6 gap-1 rounded-md bg-muted/40 p-0.5"
         >
           {ARCHIVE_TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -585,6 +609,10 @@ export function StoryArchivePanel() {
           })}
         </div>
 
+        {mediaPath && <CompanionSettings path={mediaPath} key={mediaPath}/>}
+        {archive?.isSeries && mediaPath && !watchedOnly && archive.seriesStableId.startsWith("tmdb:tv:") && (
+          <StoryAutomation key={archive.seriesStableId} series={archive.seriesStableId} path={mediaPath} />
+        )}
         {activeTab !== "knowledge" ? (
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -655,9 +683,12 @@ export function StoryArchivePanel() {
               </div>
             ) : (
               <div className="space-y-2">
-                {filteredEntities.map((entity) => (
+                <Pages items={filteredEntities}>{(entity) => (
                   <StoryEntityCard
-                    key={entity.id}
+                    key={JSON.stringify([mediaPath, scopeMode, entity.id, entity.aliases])}
+                    onAlias={scopeMode === "up_to_anchor" && archive.isSeries && archive.seriesStableId.startsWith("tmdb:tv:") && mediaPath
+                      ? (alias, remove) => aliasMutation.mutate({mediaPath, series:archive.seriesStableId, entityId:entity.id, alias, remove})
+                      : undefined}
                     entity={entity}
                     claims={archive.claims}
                     currentSeason={currentSeason}
@@ -671,22 +702,21 @@ export function StoryArchivePanel() {
                       await entityDeleteMutation.mutateAsync(entityId);
                     }}
                   />
-                ))}
+                )}</Pages>
               </div>
             )
           ) : null}
 
-          {archive && activeTab === "relations"
-            ? renderClaimList(
-                relationClaims,
-                "当前进度下暂无人物关系记录。AI 分析剧情或回答关系问题时会自动补充。",
-              )
-            : null}
-
+          {archive && activeTab === "relations" && (
+            <RelationHistory key={JSON.stringify([mediaPath,scopeMode])} claims={relationClaims} render={renderClaimList}/>
+          )}
+          {archive && activeTab === "recap" && (
+            <StoryRecap key={JSON.stringify([mediaPath,scopeMode])} claims={filteredClaims} entities={archive.entities} render={renderClaimList}/>
+          )}
           {archive && activeTab === "timeline"
             ? renderClaimList(
                 timelineClaims,
-                "当前进度下暂无剧情事件记录。生成章节或在聊天中探讨剧情后会自动积累。",
+                "当前范围内暂无事件。可整理已看台词或补录已看完的前集。",
               )
             : null}
 
@@ -805,6 +835,7 @@ export function StoryArchivePanel() {
                         ? `确认清理第 ${String(currentEpisode).padStart(2, "0")} 集的剧情记忆及关联的角色获知标记？`
                         : `确认清空《${archive.seriesTitle}》的全部剧情记忆、角色获知标记与人物档案？`}
                     </p>
+                    <p>确认后将同时关闭本剧的自动整理。</p>
                     <div className="flex items-center gap-1.5">
                       <Button
                         type="button"

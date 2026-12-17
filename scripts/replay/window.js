@@ -2,7 +2,8 @@
 (() => {
   const { path, phase, recall } = window.fixture;
   // Never seed a normal browser profile or overwrite existing desktop data.
-  if (!window.__TAURI_INTERNALS__ || (phase !== "reopen" && localStorage.length > 0)) return;
+  const reopening = phase === "reopen" || phase === "research-reopen";
+  if (!window.__TAURI_INTERNALS__ || (!reopening && localStorage.length > 0)) return;
   const report = (body) => fetch("/", { method: "POST", headers: { "X-Replay-Test": window.fixture.token }, body });
   const marked = async name => (await fetch("/" + name, {
     headers: { "X-Replay-Test": window.fixture.token },
@@ -24,7 +25,7 @@
     }
     throw Error("Timeout waiting for " + name);
   }
-  if (phase !== "reopen") {
+  if (!reopening) {
     localStorage.setItem("dawnsight-session", JSON.stringify({
       state: { lastPath: path, lastPositionMs: 16000, updatedAt: Date.now() }, version: 0,
     }));
@@ -57,6 +58,289 @@
       const s = await state();
       return s.currentFile === path && s.status === "Paused" && s.durationMs > 30000;
     });
+    if (phase.startsWith("research")) {
+      await atRest(16000);
+      if (reopening) {
+        const invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+        await invoke("player_set_rate", { rate: 0.5 });
+        key("ArrowLeft");
+        await atRest(11000);
+        key("Space");
+        await wait("playing before quote", async () => {
+          const s = await state();
+          return s.status === "Playing" && s.currentTimeMs > 11500 && s.currentTimeMs < 13000;
+        });
+        await wait("watched entire quote", async () => (await state()).currentTimeMs > 15600);
+        key("Space");
+        await wait("settled pause", async () => (await state()).status === "Paused");
+      }
+      (await wait("transcript", () => button("文稿") || byText("文稿"))).click();
+      (await wait("research", () => byText("字幕与 AI 报告"))).click();
+      const action = label => wait(label, () => {
+        const b = byText(label);
+        return b && !b.disabled && b;
+      });
+      const shown = text => wait(text, () => document.body.innerText.includes(text));
+      const select = async (label, value) => {
+        const field = await wait(label, () => document.querySelector('select[aria-label="' + label + '"]'));
+        field.value = value;
+        check(field.value === value, label + " missing option");
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      const openVersion = async id => {
+        (await action("本片报告历史")).click();
+        await select("已保存报告", id);
+        (await action("打开所选版本")).click();
+        await shown("已打开报告版本 #" + id);
+      };
+      if (reopening) {
+        check(!byText("回看原句"), "report opened without consent");
+        await openVersion("2");
+        await shown("需要核对来访者身份");
+        const returnPoint = (await state()).currentTimeMs;
+        (await action("回看原句")).click();
+        await wait("saved quote replay", async () => {
+          const error = document.querySelector('[aria-label="字幕研究报告"] [role="alert"]');
+          if (error) throw Error("Replay failed: " + error.innerText);
+          const s = await state();
+          return s.replay?.index === 0 && near(s.replay.returnMs, returnPoint) &&
+            s.currentTimeMs >= 14000 && s.currentTimeMs < 14650;
+        });
+        await atRest(returnPoint);
+        check(!byText("回看原句"), "report still covers the player");
+        await report("check saved report, watched replay and return after restart");
+        (await action("字幕与 AI 报告")).click();
+        await openVersion("2");
+        // Edit a different cue. The quoted words still match but belong
+        // to a different revision, so even this watched clip must fail.
+        await report("expire");
+        (await action("回看原句")).click();
+        await shown("请切换回生成报告时的原始字幕轨，或检查字幕是否已修改");
+        await atRest(returnPoint);
+        await shown("需要核对来访者身份");
+        await report("check changed track rejected without losing saved discussion");
+        return;
+      }
+      const cut = phase === "research-cut";
+      const visualOnly = phase === "research-visual" || cut;
+      if (!visualOnly) {
+        (await action("仅本地入库")).click();
+        await wait("saved", () => document.body.innerText.includes("已入库 5 句"));
+        (await action("仅本地入库")).click();
+        await wait("idempotent", () => document.body.innerText.includes("已在库中"));
+      }
+      const frames = await wait("sampling", () => document.querySelector('select[aria-label="本次画面抽样"]'));
+      const choose = async () => {
+        check(frames.value === "0" && !frames.disabled, "default sample policy");
+        frames.value = "12";
+        frames.dispatchEvent(new Event("change", { bubbles: true }));
+        if (phase === "research") {
+          const cache = await wait("opt-in cache", () => [...document.querySelectorAll("label")].find(l=>l.textContent.includes("保存并复用本机画面缓存")));
+          const box = cache.querySelector('[role="checkbox"]');
+          check(box.getAttribute("aria-checked") !== "true", "cache consent reused");
+          box.click();
+          const parts = await wait("opt-in resume", () => [...document.querySelectorAll("label")].find(l=>l.textContent.includes("本次保存并复用报告分析进度"))?.querySelector('[role="checkbox"]'));
+          check(parts.getAttribute("aria-checked") !== "true", "reused checkpoint consent");
+          parts.click();
+        }
+      };
+      if (phase === "research") {
+        const model = await wait("model", () => [...document.querySelectorAll("label")].find(l=>l.textContent.includes("本次报告模型"))?.querySelector("input,select"));
+        if (model.tagName === "INPUT") {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(model, "small");
+          model.dispatchEvent(new Event("input",{bubbles:true}));
+        } else {
+          model.value = "small";
+          model.dispatchEvent(new Event("change",{bubbles:true}));
+        }
+      }
+      if(phase==="research"){
+        await choose();
+        const field=document.querySelector('input[aria-label="每次生成调用上限"]');
+        const limit=value=>{
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,value);
+          field.dispatchEvent(new Event("input",{bubbles:true}));
+        };
+        limit("1");
+        (await action("生成详细报告")).click();
+        await shown("已达本次调用上限");
+        check(!document.querySelector('article[aria-label="报告预览"]'), "partial report appeared");
+        limit("");
+      }
+      await choose();
+      (await action("生成详细报告")).click();
+      const preview = await wait("preview", () => document.querySelector('article[aria-label="报告预览"]'));
+      const expected = visualOnly ? ["仅分析静帧", "仅画面，未分析台词或音频"] :
+        ["合并字幕与抽样", "门铃响了。", "有人开门。", "0:31 – 0:31.650", "0:14 – 0:14.650", "AI 扩展（待核实）", "考虑其他可能的解释"];
+      const evidence = cut ? ["全片抽样 2 张", "样本编号2", "画面变化"] : ["样本编号4","模型补看"];
+      for (const text of [...evidence,"上限 12 张",...expected]) {
+        check(preview.innerText.includes(text), "missing " + text);
+      }
+      check(preview.innerText.includes("缓存读"), "missing reported usage");
+      if (phase === "research") {
+        check(preview.innerText.includes("复用画面 4 张"),"first batch not recovered");
+        await choose();
+        (await action("重新生成报告")).click();
+        await wait("cached observations",()=>preview.innerText.includes("复用缓存观察"));
+        check(preview.innerText.includes("生成报告调用 0 次 · 发送 0 张图 · 复用字幕 1 段"), "bad resumed cost");
+        check(!preview.innerText.includes("缓存读"), "cached report billed again");
+        (await action("清除本机分析进度")).click();
+        (await action("确认清除全部视频的报告分析进度")).click();
+        await wait("cleared checkpoints",()=>/已清除 [3-9] 条报告分析进度/.test(document.body.innerText));
+      }
+      await report("check adaptive selection, bounded supplements and "+phase);
+      for (const fmt of ["MD", "TXT", "HTML", "PPTX"]) await action(fmt);
+      if (phase === "research-reference") {
+        (await action("查外部资料")).click();
+        const field = await wait("topic", () => document.querySelector('input[aria-label="中文维基百科词条"]'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "门铃");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        (await action("查询并扩展")).click();
+        await wait("reference", () => preview.innerText.includes("查看引用版本"), 15000);
+        check(preview.innerText.includes("用于提示来访") && preview.innerText.includes("有人开门。"), "missing explanation or original");
+        await report("check reference and preserved subtitle evidence");
+      }
+      check(frames.value === "0", "sample consent was reused");
+      await atRest(16000);
+      await report(visualOnly ? "check visual report without a transcript" : "check research full transcript, original citations and separate expansion");
+      await report("check sampled frames " + preview.innerText.match(/抽样 (\d+) 张/)?.[1]);
+      (await action("保存报告版本")).click();
+      await shown("已保存报告版本 #1");
+      if (phase === "research") {
+        (await action("回看原句")).click();
+        await shown("仅支持回看当前位置之前已完整看过的片段");
+        await atRest(16000);
+        await select("追问范围", "1");
+        const question = document.querySelector('input[aria-label="追问报告"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, "证据够吗");
+        question.dispatchEvent(new Event("input", { bubbles: true }));
+        (await action("发送追问")).click();
+        await shown("需要核对来访者身份");
+        const sample = [...document.querySelector('select[aria-label="追问范围"]').options].find(o=>o.textContent.startsWith("画面 2 ·"));
+        await select("追问范围", sample.value);
+        const review = await wait("review toggle", () => [...document.querySelectorAll("label")].find(l=>l.textContent.includes("本次高清复查"))?.querySelector('[role="checkbox"]'));
+        check(review.getAttribute("aria-checked") !== "true","review not opt-in");
+        review.click();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, "看清局部了吗");
+        question.dispatchEvent(new Event("input",{bubbles:true}));
+        (await action("发送追问")).click();
+        await wait("review answer",()=>{
+          const error=document.querySelector('[aria-label="字幕研究报告"] [role="alert"]');
+          if(error) throw Error(error.innerText);
+          return document.body.innerText.includes("已检查局部图和音量");
+        });
+        await shown("全图与局部共 2 张");
+        check(review.getAttribute("aria-checked") !== "true","review permission reused");
+        const timed=await wait("timed review",()=>[...document.querySelectorAll("label")].find(l=>l.textContent.includes("时序对照"))?.querySelector('[role="checkbox"]'));
+        timed.click();
+        const audio = await wait("audio opt-in",()=>[...document.querySelectorAll("label")].find(l=>l.textContent.includes("本次附首音轨原声"))?.querySelector('[role="checkbox"]'));
+        check(audio.getAttribute("aria-checked") !== "true","unexpected audio opt-in");
+        audio.click();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, "对照相邻帧");
+        question.dispatchEvent(new Event("input",{bubbles:true}));
+        (await action("发送追问")).click();
+        await shown("当前助手未确认支持原声");
+        check(!document.body.innerText.includes("已经对照前后画面"),"unsupported audio silently retried");
+        check(timed.getAttribute("aria-checked") !== "true","failed review kept consent");
+        timed.click();
+        (await action("发送追问")).click();
+        await shown("已经对照前后画面");
+        await shown("未发送原声");
+        check(timed.getAttribute("aria-checked") !== "true","sequence permission reused");
+        (await action("保存报告版本")).click();
+        await shown("已保存报告版本 #2");
+        await openVersion("1");
+        check(!document.body.innerText.includes("需要核对来访者身份"), "old report changed");
+        await report("check unwatched denial and isolated report versions");
+      } else {
+        await openVersion("1");
+        await shown(visualOnly ? "仅画面，未分析台词或音频" : "查看引用版本");
+        (await action("回看画面")).click();
+        await shown("仅支持回看当前位置之前已完整看过的片段");
+        await atRest(16000);
+        await report("check reopened evidence and blocked unseen sample");
+      }
+      return;
+    }
+    if (phase === "story-auto") {
+      await atRest(16000);
+      await wait("cast before archive", () => marked("cast-ready"));
+      check(!await marked("agent-calls"), "model started on cold open");
+      await report("check local cast before opening archive and no assistant");
+      const archive = async () => (await wait("archive", () => button("剧情档案") || byText("剧情档案"))).click();
+      const shown = text => wait(text, () => {
+        const error = document.querySelector('[aria-label="本剧自动整理"] [role="alert"]');
+        if (error) throw Error(error.innerText);
+        return document.body.innerText.includes(text);
+      });
+      await archive();
+      const aliasAction = async remove => {
+        (await wait("expand actor",()=>button("展开或收起 周禾 档案"))).click();
+        const field=await wait("alias",()=>document.querySelector('input[aria-label="人物别名"]'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"Helen");
+        field.dispatchEvent(new Event("input",{bubbles:true}));
+        const submit=await wait("alias action",()=>{
+          const b=byText(remove?"撤销手动别名":"确认别名");
+          return b && !b.disabled && b;
+        });
+        submit.click();
+        await shown(remove?"已撤销手动别名":"已确认别名");
+        await wait("alias reload",()=> !document.querySelector('input[aria-label="人物别名"]') &&
+          document.body.innerText.includes("Helen")!==remove);
+      };
+      await aliasAction(false);
+      await aliasAction(true);
+      await report("check alias confirmation and removal");
+      (await wait("auto setup", () => byText("自动整理关系与事件"))).click();
+      const model = await wait("model", () => document.querySelector('input[aria-label="自动整理模型"]'));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(model,"small");
+      model.dispatchEvent(new Event("input",{bubbles:true}));
+      byText("为本剧开启").click();
+      await shown("暂无新增的完整已看台词");
+      check(!await marked("agent-calls"), "model received an unwatched episode");
+      (await wait("playlist", () => button("选集列表") || byText("选集列表"))).click();
+      await window.__TAURI_INTERNALS__.invoke("player_set_rate", { rate: 0.5 });
+      key("ArrowLeft");
+      await atRest(11000);
+      key("Space");
+      await wait("before cue", async () => {
+        const s = await state();
+        return s.status === "Playing" && s.currentTimeMs > 11500 && s.currentTimeMs < 13000;
+      });
+      await wait("after cue", async () => (await state()).currentTimeMs > 15500);
+      key("Space");
+      await wait("paused", async () => (await state()).status === "Paused");
+      await wait("background model", () => marked("agent-calls"));
+      await archive();
+      await shown("已整理 1 句，写入 1 条剧情");
+      (await wait("relations", () => button("查看关系（1）"))).click();
+      await shown("AI 推断");
+      await shown("小夏\n妹妹\n周禾");
+      await shown("“小夏是周禾的妹妹。”");
+      (await wait("recap tab", () => byText("回顾"))).click();
+      await shown("仅使用本地档案");
+      (await wait("episode recap", () => [...document.querySelectorAll("button")].find(b=>b.innerText.includes("核对 1 条")))).click();
+      await shown("“小夏是周禾的妹妹。”");
+      byText("自动整理已开启").click();
+      (await wait("manual run", () => byText("立即整理"))).click();
+      await shown("暂无新增的完整已看台词");
+      byText("关闭自动整理").click();
+      await shown("自动整理关系与事件");
+      await report("check playback-only opt-in, background analysis, no duplicate sends and disable");
+      (await wait("companion setup",()=>byText("AI 主动陪看"))).click();
+      const style=await wait("mode selector",()=>document.querySelector('select[aria-label="陪看模式"]'));
+      style.value="language";
+      style.dispatchEvent(new Event("change",{bubbles:true}));
+      (await wait("opt-in companion",()=>byText("开启本片陪看"))).click();
+      await shown("留意妹妹这个称呼");
+      (await wait("quote toggle",()=>byText("查看原句"))).click();
+      await wait("companion citation",()=>document.querySelector('[aria-label="陪看提示"]').innerText.includes("小夏是周禾的妹妹。"));
+      check(document.querySelector('[aria-label="陪看提示"]').innerText.includes("上次 101 tokens"), "missing companion usage");
+      byText("关闭陪看").click();
+      await wait("companion closed",()=>!document.querySelector('[aria-label="陪看提示"]'));
+      await report("check opt-in language companion and original watched quote");
+      return;
+    }
     if (phase === "backfill") {
       await atRest(16000);
       (await wait("archive", () => button("剧情档案") || byText("剧情档案"))).click();
@@ -374,6 +658,8 @@
     await delay(100);
     composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
     await wait("two verified cues", () => byText("看原片 · 2 段"));
+    await wait("turn usage", () => document.body.innerText.includes("101 tokens") && document.body.innerText.includes("缓存读 32"));
+    check(!/废弃的草稿|fixture_retry_details/.test(document.body.innerText), "unsafe draft");
     const answer = await state();
     check(answer.status === "Paused" && !answer.replay && near(answer.currentTimeMs, anchor), "autoplay");
     await report("check answer did not play");
@@ -408,6 +694,9 @@
       check(Boolean((await state()).replay), "not closing during replay");
       await report("check close during replay");
     } else {
+      // Give the headless renderer more observations across both short cues.
+      // Keep the same strict full-interval checks, including the skipped gaps.
+      await window.__TAURI_INTERNALS__.invoke("player_set_rate", { rate: 0.5 });
       await start();
       key("ArrowRight");
       await wait("manual takeover", async () => {
@@ -501,6 +790,7 @@
       await wait("windowed AI width", () => dock.offsetWidth === oldWidth);
       await report("check fullscreen AI toggle, resize, session and Escape");
       await report("check fullscreen drag");
+      await window.__TAURI_INTERNALS__.invoke("player_set_rate", { rate: 1 });
       const archive = (scopeMode) => window.__TAURI_INTERNALS__.invoke("story_archive_get", {
         mediaPath: path, positionMs: 15000, scopeMode,
       });
@@ -573,6 +863,7 @@
       await ask("小林得知此事了吗");
       await wait("strict quote", () => quote("门铃响了"));
       const reading = () => document.querySelector('section[aria-label="AI 解读"]');
+      check(document.body.innerText.includes("101 tokens"), "missing watched prompt usage");
       check(reading()?.textContent.includes("无法确认小林是否知情"), "single interpretation missing");
       check(!quote("有人开门") && !quote("签收单"), "strict evidence leaked");
       await report("confirm story");
@@ -614,6 +905,7 @@
       await start();
       button("下一个").click();
       await wait("second file", async () => (await state()).currentFile?.endsWith("second.mp4"));
+      await invoke("player_set_rate", { rate: 0.5 });
       await delay(2500);
       const other = await state();
       check(other.currentFile.endsWith("second.mp4") && !other.replay && other.currentTimeMs < 8000, "late return after switch");
@@ -723,11 +1015,23 @@
       await atRest(positionMs);
       key("ArrowRight");
       await atRest(positionMs + 5000);
+      // mpv still rejects replay tickets during an in-flight seek. The IPC
+      // snapshot can contain its target before playback-restart reaches the UI.
+      const targetLabel = "0:" + String(Math.floor((positionMs + 5000) / 1000)).padStart(2, "0");
+      await wait("visible return time", () =>
+        document.querySelector('[data-slot="seek-track"]')?.previousElementSibling?.textContent === targetLabel);
+      await delay(350);
+      await atRest(positionMs + 5000);
       const clicked = (await state()).currentTimeMs;
       answer.click();
       for (const [index, ep, at] of [[0, 1, 31000], [1, 2, 800], [2, 1, 14000]]) {
+        let observed = false;
         await wait("answer clip " + index, async () => {
           const s = await state();
+          if (!observed && s.replay?.index === index && s.replay.episodePositionMs != null) {
+            observed = true;
+            void report("observed answer clip " + [index, s.replay.episodeLabel, s.replay.episodePositionMs, s.currentTimeMs, clicked].join(" "));
+          }
           return s.currentFile === mediaPath && s.replay?.index === index && !s.replay.returning &&
             s.replay.episodeLabel === "第1季 第" + ep + "集" && near(s.currentTimeMs, clicked) &&
             s.replay.episodePositionMs != null && near(s.replay.episodePositionMs, at);

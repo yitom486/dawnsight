@@ -77,6 +77,13 @@ export function applyAcpEventToTurn(
   thinkingLevel: ThinkingLevel,
 ): ChatTurn {
   switch (event.type) {
+    case "turnSpend":
+      return turn.status === "streaming" ? { ...turn, spend: event.spend } : turn;
+    case "agentRevision":
+      return turn.status === "streaming"
+        ? { ...turn, agentDraft: event.text, agentSegments: [],
+            answer: composeAssistantAnswer(event.text, turn.activities) }
+        : turn;
     case "agentMessage": {
       const draft = `${turn.agentDraft ?? ""}${event.text}`;
       if (hasActiveToolActivity(turn.activities)) {

@@ -7,6 +7,7 @@
 
 pub(crate) mod backfill;
 pub(crate) mod knowledge;
+pub(crate) mod research;
 pub(crate) mod watched;
 use std::collections::HashSet;
 use std::path::Path;
@@ -339,13 +340,13 @@ fn seed_neutral_cast_from_metadata(
     database: &mut Database,
     series_stable_id: &str,
     metadata: &MediaMetadataContext,
-) {
+) -> Result<(), LibraryError> {
     if database
         .repository()
         .has_seeded_story_entities(series_stable_id)
-        .unwrap_or(false)
+        .map_err(|e| map_db_error("read neutral cast", e))?
     {
-        return;
+        return Ok(());
     }
     let mut seeds = Vec::new();
     let mut seen = HashSet::new();
@@ -395,13 +396,42 @@ fn seed_neutral_cast_from_metadata(
     }
 
     if !seeds.is_empty() {
-        if let Err(error) = database.seed_story_entities(series_stable_id, &seeds) {
-            tracing::warn!(
-                details = ?error.details,
-                "story archive neutral cast seed failed"
-            );
-        }
+        database
+            .seed_story_entities(series_stable_id, &seeds)
+            .map_err(|e| map_db_error("seed neutral cast", e))?;
     }
+    Ok(())
+}
+
+/// Cache-only. Opening a file does not authorize analysis or start an ACP engine.
+#[tauri::command]
+pub(crate) async fn story_prepare(
+    app: tauri::AppHandle,
+    media_path: String,
+) -> Result<Option<String>, LibraryError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (epoch, file, _) = watched::active(&state, &media_path)?;
+        let resolved = resolve_media_series(&state.library, &media_path)?;
+        if !resolved.is_series || !resolved.series_stable_id.starts_with("tmdb:tv:") {
+            return Ok(None);
+        }
+        let mut db = open_story_db()?;
+        if watched::active(&state, &media_path)?.0 != epoch
+            || dawnsight_core::media_source::FileRevision::read(&file.canonical)
+                .ok()
+                .as_ref()
+                != Some(&*file)
+        {
+            return Ok(None);
+        }
+        if let Some(metadata) = resolved.metadata.as_ref() {
+            seed_neutral_cast_from_metadata(&mut db, &resolved.series_stable_id, metadata)?;
+        }
+        Ok(Some(resolved.series_stable_id))
+    })
+    .await
+    .map_err(|_| LibraryError::internal(None))?
 }
 
 fn parse_scope_mode(
@@ -611,7 +641,11 @@ pub async fn story_archive_get(
         let resolved = resolve_media_series(&state.library, &media_path)?;
         let mut database = open_story_db()?;
         if let Some(ref metadata) = resolved.metadata {
-            seed_neutral_cast_from_metadata(&mut database, &resolved.series_stable_id, metadata);
+            if let Err(error) =
+                seed_neutral_cast_from_metadata(&mut database, &resolved.series_stable_id, metadata)
+            {
+                tracing::warn!(details=?error.details, "story archive neutral cast seed failed");
+            }
         }
         let (scope, normalized_mode) = parse_scope_mode(
             scope_mode.as_deref(),
@@ -735,6 +769,43 @@ pub async fn story_entity_delete(
     })
     .await
     .map_err(|error| LibraryError::internal(Some(&format!("story entity delete join: {error}"))))?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AliasEdit {
+    media_path: String,
+    series: String,
+    entity_id: i64,
+    alias: String,
+    remove: bool,
+}
+#[tauri::command]
+pub(crate) async fn story_alias_edit(
+    app: tauri::AppHandle,
+    input: AliasEdit,
+) -> Result<(), LibraryError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (epoch, file, position) = watched::active(&state, &input.media_path)?;
+        let mut db = open_story_db()?;
+        let verified = watched::verified_series(&state, &db, &input.media_path, &file)?;
+        let (now, _, anchor) = watched::active(&state, &input.media_path)?;
+        if verified.id != input.series || now != epoch || anchor < position {
+            return Err(LibraryError::invalid_input("剧集或进度已变化，请刷新档案"));
+        }
+        let (season, episode) = verified.current;
+        db.set_character_alias(
+            &input.series,
+            input.entity_id,
+            &input.alias,
+            (season, episode, position),
+            input.remove,
+        )
+        .map_err(|e| map_db_error("edit character alias", e))
+    })
+    .await
+    .map_err(|_| LibraryError::internal(None))?
 }
 
 #[tauri::command]

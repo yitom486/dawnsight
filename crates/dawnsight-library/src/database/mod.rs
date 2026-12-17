@@ -6,13 +6,19 @@
 //! pipeline migration.
 
 mod chapters;
+mod report_cache;
+mod reports;
+pub use report_cache::ReportCache;
+pub use reports::{ReportArchive, ReportVersion};
 mod episodes;
 mod knowledge;
 mod migration;
 mod models;
 mod schema;
 pub use knowledge::{CharacterKnowledge, NewCharacterKnowledge};
+mod story_analysis;
 mod story_memory;
+pub use story_analysis::AnalysisTrack;
 mod subtitle_assets;
 mod subtitle_links;
 pub use subtitle_links::{SubtitleCitation, SubtitleLinks, SubtitleName, SubtitleTitle};
@@ -36,12 +42,13 @@ pub use models::{
 };
 pub use schema::CURRENT_SCHEMA_VERSION;
 pub use story_memory::{
-    normalize_story_key, AmbiguousAliasNotice, StoryAliasInput, StoryArchiveSnapshot,
-    StoryBatchWriteReport, StoryChapterSummary, StoryClaimInput, StoryClaimRecord,
-    StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceInput, StoryEvidenceRecord,
-    StoryItemOutcome, StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult,
-    UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG, VALID_CLAIM_KINDS,
-    VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    is_character_name, normalize_story_key, AmbiguousAliasNotice, StoryAliasInput,
+    StoryArchiveSnapshot, StoryBatchWriteReport, StoryChapterSummary, StoryClaimInput,
+    StoryClaimRecord, StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceInput,
+    StoryEvidenceRecord, StoryItemOutcome, StoryMemoryWriteSummary, StoryQueryParams,
+    StoryQueryResult, UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG,
+    VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
+    VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use subtitle_index::{
     resolve_series_stable_id, spoiler_cutoff_ms, EntitySubtitleEpisodeHit, StorySpoilerScope,
@@ -494,6 +501,11 @@ impl Database {
                 "apply v10 character knowledge",
             ),
             (11, schema::MIGRATION_11_SQL, "apply v11 subtitle assets"),
+            (
+                12,
+                schema::MIGRATION_12_SQL,
+                "apply v12 story analysis receipts",
+            ),
         ] {
             if current_version >= version {
                 continue;

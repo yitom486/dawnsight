@@ -1,3 +1,4 @@
+import { formatSpend } from "@dawnsight/chat-ui/spend";
 import { useEffect, useRef, useState } from "react";
 import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import { Button } from "@dawnsight/ui/button";
@@ -23,7 +24,7 @@ const label = (e: Pick<EarlierEpisode, "season" | "episode">) => `第 ${e.season
 
 function selectSeason(rows: EarlierEpisode[], season: number, localOnly: boolean) {
   return rows.map((row) => row.season === season && row.tracks.length === 1 &&
-    !(localOnly ? row.tracks[0].stored : row.tracks[0].done));
+    !(localOnly ? row.tracks[0].stored : row.tracks[0].done || row.tracks[0].relationsOnly));
 }
 
 export function StoryBackfill({ localOnly, mediaPath, season, episode, onClose, refresh }: Props) {
@@ -102,7 +103,7 @@ export function StoryBackfill({ localOnly, mediaPath, season, episode, onClose, 
       acknowledged = count;
       setRows((prev) => prev.map((row) => ({
         ...row,
-        tracks: row.tracks.map((track) => done.has(track.token) ? { ...track, stored: true, done: !localOnly } : track),
+        tracks: row.tracks.map((track) => done.has(track.token) ? { ...track, stored: true, done: !localOnly, relationsOnly: false } : track),
       })));
       setChosen((prev) => prev.map((old, i) => old && !done.has(tracks[i])));
     };
@@ -152,8 +153,11 @@ export function StoryBackfill({ localOnly, mediaPath, season, episode, onClose, 
           当前在{label({ season, episode })}。只选你已看完的集数。
           {localOnly
             ? "只在本机保存完整台词与时间，不调用 AI，不改变观看记录。"
-            : "会把所选各集的完整字幕分批发给 AI，保存字幕和剧情解读，不改变观看记录。"}
+            : "会把所选各集的完整字幕分批发给 AI，提取有原句依据的关系和剧情，不改变观看记录。"}
         </p>
+        {!localOnly && rows.some(r => r.tracks.some(t => t.relationsOnly)) && (
+          <p>旧版已分析的字幕可手动勾选「仅补关系」。会重读整轨，不改写原剧情，证据不足时可能新增 0 条。</p>
+        )}
         {!localOnly && <>
         <label className="block space-y-1">
           <span>补录模型 · {profiles.profiles.find((p) => p.id === profiles.activeProfileId)?.name ?? profiles.activeProfileId}</span>
@@ -193,7 +197,7 @@ export function StoryBackfill({ localOnly, mediaPath, season, episode, onClose, 
                 <Checkbox checked={chosen[i] ?? false} disabled={!track || (localOnly ? track.stored : track.done) || running || complete}
                   onCheckedChange={(v) => setChosen((prev) => prev.map((old, n) => n === i ? v : old))} />
                 <span>{title}</span>
-                {track?.stored && <span className="text-muted-foreground">{track.done ? "已分析" : "已存原文"}</span>}
+                {track?.stored && <span className="text-muted-foreground">{track.done ? "已分析" : track.relationsOnly ? "仅补关系" : "已存原文"}</span>}
                 {row.problem && <span className="text-muted-foreground">{row.problem}</span>}
               </label>
               {row.tracks.length > 1 ? (
@@ -203,7 +207,7 @@ export function StoryBackfill({ localOnly, mediaPath, season, episode, onClose, 
                     setTracks((prev) => prev.map((old, n) => n === i ? value : old));
                     setChosen((prev) => prev.map((old, n) => n === i ? false : old));
                   }}>
-                  {row.tracks.map((t) => <NativeSelectOption key={t.token} value={t.token}>{t.label}{t.done ? " · 已分析" : t.stored ? " · 已存原文" : ""}</NativeSelectOption>)}
+                  {row.tracks.map((t) => <NativeSelectOption key={t.token} value={t.token}>{t.label}{t.done ? " · 已分析" : t.relationsOnly ? " · 仅补关系" : t.stored ? " · 已存原文" : ""}</NativeSelectOption>)}
                 </NativeSelect>
               ) : track && <p className="truncate pl-6 text-muted-foreground" title={track.label}>{track.label}</p>}
             </div>
@@ -213,6 +217,7 @@ export function StoryBackfill({ localOnly, mediaPath, season, episode, onClose, 
       <div className="space-y-2 border-t p-3">
         {progress && <div role="status" className="space-y-1">
           {!complete && <p>{label(progress)}{progress.blocks > 0 ? ` · ${progress.lines} 句 · 第 ${progress.block}/${progress.blocks} 批` : " · 核对字幕"}</p>}
+          {progress.spend && <p>{formatSpend(progress.spend)}</p>}
           <p>已入库 {progress.saved} 集，{!localOnly && `写入 ${progress.memories} 条剧情，`}跳过 {progress.skipped} 集。{progress.protected > 0 && `保留 ${progress.protected} 条人工校对。`}</p>
         </div>}
         {error && <p role="alert" className="text-destructive">{error}</p>}

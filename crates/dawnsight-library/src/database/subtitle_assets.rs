@@ -184,7 +184,9 @@ impl Database {
             }
             repo.replace_episode_subtitle_index(series, season, episode, choice, hash, cues)?;
             if model.is_some() {
-                repo.record_story_memory(series, &[], claims).map(Some)
+                let summary = repo.record_story_memory(series, &[], claims)?;
+                repo.mark_analysis(&AnalysisTrack {series, season, episode, version, hash}, &[0])?;
+                Ok(Some(summary))
             } else {
                 Ok(Some(StoryMemoryWriteSummary::default()))
             }
@@ -200,7 +202,7 @@ mod tests {
         let mut db = Database::open_in_memory().unwrap();
         db.connection
             .execute_batch(
-                "DROP TABLE subtitle_assets; DELETE FROM schema_migrations WHERE version=11;",
+                "DROP TABLE subtitle_assets; DROP TABLE story_analysis_lines; DELETE FROM schema_migrations WHERE version>=11;",
             )
             .unwrap();
         db.migrate().unwrap();

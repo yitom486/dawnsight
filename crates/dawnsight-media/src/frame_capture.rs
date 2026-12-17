@@ -7,6 +7,7 @@
 //! - Write under `.dawnsight/tmp/capture-*`; deleted after MCP returns (next prompt also clears tmp)
 
 pub mod stills;
+pub mod timeline;
 mod visual;
 pub use visual::{
     sample_clip_frames, sample_for_search, ClipFrame, Similarity, VisualLink, VisualSample,

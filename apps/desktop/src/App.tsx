@@ -58,7 +58,7 @@ import {
   VideoSurface,
 } from "@/features/player";
 import { TranscriptPanel } from "@/features/transcript";
-import { StoryArchivePanel } from "@/features/story";
+import { CompanionBar, StoryArchivePanel, useStoryInitialization } from "@/features/story";
 import { OnlineSourcePanel } from "@/features/ytdl";
 import { TooltipProvider } from "@dawnsight/ui/tooltip";
 import { cn } from "@dawnsight/ui/utils";
@@ -101,9 +101,11 @@ export function shouldRenderPlayerWorkspace(
 function SidebarTabPanel({
   tab,
   onOpenOnlineSettings,
+  onOpenResearch,
 }: {
   tab: SidebarTab;
   onOpenOnlineSettings: () => void;
+  onOpenResearch: () => void;
 }) {
   switch (tab) {
     case "playlist":
@@ -125,7 +127,7 @@ function SidebarTabPanel({
           >
             <TrackMenus />
           </PanelErrorBoundary>
-          <TranscriptPanel />
+          <TranscriptPanel onOpenResearch={onOpenResearch} />
         </>
       );
     case "notes":
@@ -153,6 +155,7 @@ export default function App() {
   useSessionRestore();
   useWindowFullscreenSync();
   useLibraryPlaybackRootSync();
+  useStoryInitialization();
   useChapterProgressEvents();
 
   const fullscreen = useUiStore((s) => s.fullscreen);
@@ -217,6 +220,7 @@ export default function App() {
                 >
                   {fullscreen ? <FullscreenTopChrome /> : null}
                   <VideoSurface />
+                  <CompanionBar />
                   <PlayerBar />
                 </div>
               </PanelErrorBoundary>
@@ -253,6 +257,10 @@ export default function App() {
                   <SidebarTabPanel
                     tab={sidebarTab}
                     onOpenOnlineSettings={openOnlineSettings}
+                    onOpenResearch={() => {
+                      setSettingsCategory("subtitle");
+                      setSidebarTab("settings");
+                    }}
                   />
                 </PanelErrorBoundary>
               </WorkspacePanelFrame>

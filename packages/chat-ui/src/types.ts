@@ -246,6 +246,8 @@ export type AcpEvent =
   | { type: "steeringReady"; turnToken: string }
   | { type: "progress"; message: string }
   | { type: "providerNotice"; kind: "quota" | "retry" }
+  | { type: "agentRevision"; text: string }
+  | { type: "turnSpend"; spend: import("./spend").Spend }
   | { type: "agentMessage"; text: string }
   | { type: "agentThought"; text: string }
   | {
@@ -324,6 +326,7 @@ export type ReplayPreview = {
 };
 
 export type ChatTurn = {
+  spend?: import("./spend").Spend;
   replay?: ReplayPreview;
   id: string;
   userText: string;

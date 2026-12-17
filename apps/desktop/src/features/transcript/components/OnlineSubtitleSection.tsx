@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { importTrack } from "../research/api";
 import { Button } from "@dawnsight/ui/button";
 import { Input } from "@dawnsight/ui/input";
 import { NativeSelect, NativeSelectOption } from "@dawnsight/ui/native-select";
@@ -75,7 +76,8 @@ type Props = {
   mediaPath: string;
   audioLanguage: string | null;
   disabled: boolean;
-  onDownloaded: (choiceId: string) => void;
+  allowAutomatic?: boolean;
+  onDownloaded: (choiceId: string) => void | Promise<void>;
 };
 
 export function OnlineSubtitleSection({
@@ -83,6 +85,7 @@ export function OnlineSubtitleSection({
   audioLanguage,
   disabled,
   onDownloaded,
+  allowAutomatic,
 }: Props) {
   const [keyInput, setKeyInput] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
@@ -93,6 +96,7 @@ export function OnlineSubtitleSection({
   const [episode, setEpisode] = useState("");
   const [targetLang, setTargetLang] = useState("zh");
   const [candidates, setCandidates] = useState<SubtitleCandidate[] | null>(null);
+  const [notice, setNotice] = useState("");
   const [searchBusy, setSearchBusy] = useState(false);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -179,21 +183,32 @@ export function OnlineSubtitleSection({
     }
   }
 
-  async function handleSearch() {
+  async function handleSearch(automatic = false) {
     if (searchBusy || downloadingKey !== null) return;
     setSearchBusy(true);
     setError(null);
     try {
-      const found = await searchOnlineSubtitles(
-        mediaPath,
-        {
-          title: title.trim() || null,
-          tmdbId: null,
-          season: season.trim() === "" ? null : Number(season),
-          episode: episode.trim() === "" ? null : Number(episode),
-        },
-        prefer,
-      );
+      setNotice("");
+      setCandidates(null);
+      const query = {
+        title: title.trim() || null,
+        tmdbId: null,
+        season: season.trim() === "" ? null : Number(season),
+        episode: episode.trim() === "" ? null : Number(episode),
+      };
+      let found: SubtitleCandidate[];
+      if (automatic) {
+        const result = await importTrack(mediaPath, { mode: "online", language: targetLang, fallback: query });
+        if (result.kind === "saved") {
+          setNotice("在线字幕已入库 · " + result.lines + " 句");
+          await onDownloaded(result.choice);
+          return;
+        }
+        found = result.items;
+        if (found.length) setNotice("无法确认唯一匹配。请核对版本后下载，再点「仅本地入库」。");
+      } else {
+        found = await searchOnlineSubtitles(mediaPath, query, prefer);
+      }
       setCandidates(found);
       if (found.length === 0) setError("没有找到可用字幕，换个片名或语言试试");
     } catch (err) {
@@ -216,7 +231,8 @@ export function OnlineSubtitleSection({
           candidateKey(item, i) === key ? { ...item, cached: true } : item,
         ) ?? null,
       );
-      onDownloaded(result.choiceId);
+      setNotice("");
+      await onDownloaded(result.choiceId);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -228,7 +244,7 @@ export function OnlineSubtitleSection({
 
   return (
     <div className="flex flex-col gap-[var(--space-ui-4)]">
-      <p className="text-xs font-medium">在线字幕（仅存本机缓存，不写视频目录）</p>
+      <p className="text-xs font-medium">在线字幕（不写视频目录）</p>
 
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-[10rem] flex-1 flex-col gap-1 text-xs">
@@ -277,6 +293,12 @@ export function OnlineSubtitleSection({
         <p className="break-words text-[length:var(--text-ui-label)] leading-snug text-destructive">{errorMessage(statusQuery.error)}</p>
       ) : null}
 
+      {allowAutomatic && <>
+        <p className="text-muted-foreground">向 SubDL 查询媒体库编号或下方片名、季集。仅在媒体身份和首选语言唯一匹配时自动下载并入库，不调用 AI。</p>
+        <Button size="sm" className="self-start" disabled={busy || !subdl?.hasKey || !title.trim()}
+          onClick={() => void handleSearch(true)}>自动匹配并入库</Button>
+      </>}
+      {notice && <p role="status">{notice}</p>}
       <div className="flex flex-wrap items-end gap-2 border-t border-border/70 pt-[var(--space-ui-4)]">
         <label className="flex min-w-[10rem] flex-[2] flex-col gap-1 text-xs">
           <span className="text-muted-foreground">片名</span>
@@ -335,7 +357,7 @@ export function OnlineSubtitleSection({
       </div>
       <p className="text-[length:var(--text-ui-label)] leading-snug text-muted-foreground">
         排序：{prefer.join(" → ")}
-        {originalLang ? "（含音轨原语）" : ""}；下载需手动点每条结果。
+        {originalLang ? "（含音轨原语）" : ""}；普通搜索需手动下载。
       </p>
 
       {error ? (

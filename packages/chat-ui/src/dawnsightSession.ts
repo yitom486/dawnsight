@@ -38,6 +38,7 @@ const DEFAULT_PRESENTATION_MODE: ChatPresentationMode =
   import.meta.env?.DEV ? "development" : "release";
 
 export interface DawnsightTurnMeta {
+  spend?: ChatTurn["spend"];
   replay?: ChatTurn["replay"];
   turnId: string;
   profileId: string;
@@ -170,6 +171,7 @@ export interface DawnsightChatSession {
   appendNotice(profileId: string, content: string): void;
   clearNotices(profileId: string): void;
   getPendingPermission(): PendingPermission | null;
+  getPermissionQueue(profileId: string): readonly PendingPermission[];
   requestPermission(
     event: Extract<AcpEvent, { type: "permissionRequest" }> | PendingPermission,
     profileId: string,
@@ -216,6 +218,39 @@ export function createDawnsightChatSession(
       presentToolMessage(message, presentationMode),
   });
   const turnController = createChatTurnController();
+  // Montree's store holds one pending request. Keep the rest in memory only
+  // and never let a late reply dismiss another request.
+  let permissionOwner = opts.initialProfileId;
+  let permissions: PendingPermission[] = [];
+
+  function showHead() {
+    const head = permissions[0];
+    if (!head) {
+      store.clearPermission();
+      return;
+    }
+    store.requestPermission({
+      requestId: head.requestId,
+      toolCallId: head.toolCallId ?? undefined,
+      summary: head.title ?? head.toolCallId ?? "工具调用",
+      options: head.options.map(({ optionId, name, kind }) => ({
+        optionId, name, kind: kind ?? "",
+      })),
+    }, ensureProfile(permissionOwner, false));
+  }
+
+  function clearPermission(requestId?: string) {
+    if (requestId === undefined) {
+      permissions = [];
+      store.clearPermission();
+      return;
+    }
+    const index = permissions.findIndex(p => p.requestId === requestId);
+    if (index < 0) return;
+    permissions = permissions.filter(p => p.requestId !== requestId);
+    if (index === 0) showHead();
+    else notifyMetaChange();
+  }
 
   const metaByTurnId = new Map<string, DawnsightTurnMeta>();
   const turnIdByMessageId = new Map<string, string>();
@@ -343,6 +378,7 @@ export function createDawnsightChatSession(
     const hasActivities = activities.length > 0;
     return {
       id: meta.turnId,
+      ...(meta.spend ? { spend: meta.spend } : {}),
       ...(meta.replay ? { replay: meta.replay } : {}),
       userText: meta.userText,
       answer,
@@ -369,6 +405,10 @@ export function createDawnsightChatSession(
   }
 
   function ensureProfile(profileId: string, activate = false): string {
+    if (activate && permissionOwner !== profileId) {
+      clearPermission();
+      permissionOwner = profileId;
+    }
     return store.ensureHostThread(profileId, profileId, activate);
   }
 
@@ -411,6 +451,7 @@ export function createDawnsightChatSession(
       const agentMsgId = `${turn.id}:agent`;
       const meta: DawnsightTurnMeta = {
         turnId: turn.id,
+        spend: turn.spend,
         profileId,
         userMessageId: userMsgId,
         agentMessageId: agentMsgId,
@@ -511,6 +552,7 @@ export function createDawnsightChatSession(
       return ids.size;
     },
     clearProfileThread(profileId) {
+      if (permissionOwner === profileId) clearPermission();
       const threadId = ensureProfile(profileId, false);
       clearProfileMeta(profileId);
       store.syncHostThread({
@@ -534,41 +576,20 @@ export function createDawnsightChatSession(
       );
     },
     getPendingPermission() {
-      const pending = store.getState().pendingPermission;
-      if (!pending) return null;
-      return {
-        requestId: String(pending.requestId),
-        toolCallId: pending.toolCallId ?? null,
-        title: pending.summary,
-        options: pending.options.map((opt) => ({
-          optionId: opt.optionId,
-          name: opt.name,
-          kind: opt.kind || null,
-        })),
-      };
+      return permissions[0] ?? null;
+    },
+    getPermissionQueue(profileId) {
+      return profileId === permissionOwner ? permissions : [];
     },
     requestPermission(event, profileId) {
-      const threadId = ensureProfile(profileId, false);
-      const summary =
-        event.title ?? event.toolCallId ?? "工具调用";
-      store.requestPermission(
-        {
-          requestId: event.requestId,
-          toolCallId: event.toolCallId ?? undefined,
-          summary,
-          options: event.options.map((opt) => ({
-            optionId: opt.optionId,
-            name: opt.name,
-            kind: opt.kind ?? "",
-          })),
-        },
-        threadId,
-      );
+      if (profileId !== permissionOwner || permissions.some(p => p.requestId === event.requestId)) return;
+      permissions = [...permissions, event];
+      if (permissions.length === 1) showHead();
+      else notifyMetaChange();
     },
-    clearPermission(requestId) {
-      store.clearPermission(requestId);
-    },
+    clearPermission,
     setConnectionStatus(status) {
+      if (status === "error" || status === "disconnected") clearPermission();
       store.setConnectionStatus(status);
     },
     beginTurn(profileId, input) {
@@ -639,6 +660,34 @@ export function createDawnsightChatSession(
       let fetchProposal = false;
 
       switch (event.type) {
+        case "turnSpend":
+          if (meta.status === "streaming") {
+            meta.spend = event.spend;
+            notifyMetaChange();
+          }
+          return { fetchProposal: false };
+        case "agentRevision": {
+          if (meta.status !== "streaming") return { fetchProposal: false };
+          // Preserve tool and plan rows when a retry replaces the assistant draft.
+          meta.agentDraft = event.text;
+          meta.agentSegments = [];
+          const text = composeAssistantAnswer(event.text, rawThoughtActivities(meta));
+          store.transformThreadMessages((all) => {
+            const { start, end } = turnMessageBounds(meta, all);
+            if (start < 0) return all;
+            const slice = all.slice(start, end);
+            const agent = slice.find(m => m.role === "agent");
+            const revised: ChatMessage = {
+              id: agent?.id ?? meta.agentMessageId ?? meta.turnId + ":agent",
+              role: "agent", text, streaming: true,
+              createdAt: agent?.createdAt ?? Date.now(), updatedAt: Date.now(),
+            };
+            return [...all.slice(0, start), ...slice.filter(m => m.role !== "agent"),
+              revised, ...all.slice(end)];
+          }, threadId);
+          bindMessageIdsForTurn(meta);
+          return { fetchProposal: false };
+        }
         case "agentMessage": {
           meta.agentDraft = `${meta.agentDraft}${event.text}`;
           const hasActiveTool = Object.values(meta.rawToolStatuses).some((st) =>

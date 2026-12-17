@@ -48,6 +48,7 @@ import {
 } from "../api";
 import { listen } from "@tauri-apps/api/event";
 import { subtitleChoicesKey, transcriptKey, ytdlResolveKey } from "@dawnsight/query-keys";
+import { TranscriptResearch } from "./TranscriptResearch";
 import { OnlineSubtitleSection } from "./OnlineSubtitleSection";
 import { useSubtitleWorkshopModels } from "../useSubtitleWorkshopModels";
 import type { SubtitleChoice } from "@dawnsight/contracts";
@@ -73,7 +74,9 @@ export type TranscriptPanelView = "reading" | "workshop";
 
 export function TranscriptPanel({
   view = "reading",
+  onOpenResearch,
 }: {
+  onOpenResearch?: () => void;
   view?: TranscriptPanelView;
 }) {
   const workshopOnly = view === "workshop";
@@ -673,6 +676,7 @@ export function TranscriptPanel({
       queryKey: subtitleChoicesKey(path),
     });
     const fresh = await listSubtitleChoices(path);
+    if (usePlayerStore.getState().currentFile !== path) return;
     queryClient.setQueryData(subtitleChoicesKey(path), fresh);
     // Downloaded tracks show on the video surface by default and are
     // remembered; the user can still switch tracks or turn subtitles off.
@@ -764,9 +768,14 @@ export function TranscriptPanel({
           </div>
         </div>
 
-        <p className="text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">
-          音轨/字幕请用右侧边栏切换
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <p className="text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">
+            音轨/字幕请用右侧边栏切换
+          </p>
+          {onOpenResearch && !isRemotePath && (
+            <Button size="sm" variant="outline" onClick={onOpenResearch}>字幕与 AI 报告</Button>
+          )}
+        </div>
 
         <label className="flex flex-col gap-1 text-xs">
           <span className="text-muted-foreground">文稿对应字幕轨</span>
@@ -803,12 +812,18 @@ export function TranscriptPanel({
         {workshopOnly ? (
           <div className="flex flex-col gap-[var(--space-ui-6)]">
         {mediaReady && !isRemotePath ? (
+          <>
+          {choicesQuery.isSuccess && <TranscriptResearch key={"report:" + path} mediaPath={path as string} tracks={choices}
+            models={workshopModels} selected={choiceId} disabled={busy || choicesQuery.isFetching} />}
           <OnlineSubtitleSection
+            key={path}
+            allowAutomatic={choicesQuery.isSuccess && !choicesQuery.isFetching && !choices.some((t) => t.supported)}
             mediaPath={path as string}
             audioLanguage={audioLanguage}
             disabled={busy}
-            onDownloaded={(downloadedId) => void handleDownloadedSubtitle(downloadedId)}
+            onDownloaded={handleDownloadedSubtitle}
           />
+          </>
         ) : null}
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex min-w-[7rem] flex-1 flex-col gap-1 text-xs">

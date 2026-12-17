@@ -40,6 +40,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id === undefined) continue;
   let result = {};
   if (method === "initialize") result = { protocolVersion: 1, agentInfo: { name: "fixture", version: "1" }, agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } }, authMethods: [] };
+  if (method === "initialize" && mode === "av") {
+    result.agentCapabilities.promptCapabilities = { image: true, audio: true };
+  }
   if (method === "initialize" && mode === "ptc") {
     result.agentCapabilities._meta = { toolsMode: { values: ["native", "ptc"] } };
   }
