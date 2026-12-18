@@ -2407,6 +2407,7 @@ impl Repository<'_> {
         series_stable_id: &str,
         episode: Option<(u32, u32)>,
     ) -> DatabaseResult<StoryClearReport> {
+        self.discard_backfill(series_stable_id, episode, None)?;
         let (season, number) = episode.unzip();
         self.connection
             .execute(

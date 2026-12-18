@@ -266,9 +266,24 @@ for await (const line of createInterface({ input: process.stdin })) {
       marker("auto-answered");
       delta = JSON.stringify({memories:[{kind:"relation",subject:"小夏",object:"周禾",predicate:"妹妹",
         title:"兄妹关系",summary:"小夏是周禾的妹妹。",lines:[1]}]});
-    } else if (input.includes("Dawnsight story-backfill.v2")) {
+    } else if (input.includes("Dawnsight story-repair.v1")) {
+      if (sequence >= 4 && sequence <= 5 && input.includes("第1条") && !input.includes("证词")) {
+        if (sequence === 5) marker("retry-second-batch");
+        delta = JSON.stringify({ memories: [{kind:"event",title:"无效",summary:"待纠正",lines:[0]}] });
+      } else if (sequence !== 2 || params.model !== "small" || !input.includes("第2条") || input.includes("证词")) {
+        throw Error("Expected incremental same-session repair without transcript");
+      } else {
+        delta = JSON.stringify({ memories: [{kind:"event",title:"审核排除项",summary:"不应入库",lines:[2]}] });
+      }
+    } else if (input.includes("Dawnsight story-backfill.v3")) {
       const {episode, block, lines} = JSON.parse(input.trim().split("\n").at(-1));
-      const expected = n => n === 2 && [3, 4].includes(episode)
+      const resumed = existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/retry-second-batch");
+      if (resumed && episode === 1 && block === 1) throw Error("Resent verified batch");
+      if (sequence !== (block === 2 && !resumed ? 3 : 1) || !input.includes("使用简体中文")) {
+        throw Error("Unexpected episode session or language");
+      }
+      const expected = n => episode === 2 ? ["민수가 왔다.", "지수도 왔다."][n - 1]
+        : n === 2 && [3, 4].includes(episode)
         ? (episode === 3 ? "周禾" : "阿禾") + "收好车票。"
         : episode === 5 && n === 2 ? "第5集证词2。陈真与林雪是同事。" : `第${episode}集证词${(block-1)*240+n}。`;
       if (evidence || params.model !== "small" || episode < 1 || episode > 6 ||
@@ -284,7 +299,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         throw Error("Resent a committed episode");
       }
       delta = JSON.stringify({ memories: [{ ...(episode === 5 ? {kind:"relation",subject:"陈真",object:"林雪",predicate:"同事"} : {kind:"event"}), title: `第${episode}集线索${block}`,
-        summary: "合成证词", lines: [1, lines.length] }] });
+        summary: "合成证词", lines: block === 2 && !resumed ? [0] : [1, lines.length] },
+        ...(episode === 1 && block === 1 ? [{kind:"event",title:"无效",summary:"待纠正",lines:[0]}] : [])] });
     }
     const recall = input.includes("本集已看画面对照");
     if (recall || input.includes("附图按时间顺序取自本集")) {

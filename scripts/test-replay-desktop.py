@@ -117,11 +117,22 @@ def prepare(home, comparison=None, watched_visual=False, backfill=False, cut=Fal
     names = ["first.mp4", "second.mp4"]
     if backfill:
         (home / "backfill").touch()
+        # First stream is a short forced translation. The Korean track is complete.
+        names[1] = "episode-2.mkv"
+        signs, full = home / "signs.srt", home / "dialogue.srt"
+        signs.write_text("1\n00:00:01,000 --> 00:00:02,000\nSigns only.\n")
+        full.write_text("1\n00:00:01,000 --> 00:00:02,000\n민수가 왔다.\n\n"
+                        "2\n00:00:03,000 --> 00:00:04,000\n지수도 왔다.\n")
+        subprocess.run([ffmpeg if ffmpeg.is_file() else "ffmpeg", "-loglevel", "error",
+                        "-i", video, "-i", signs, "-i", full, "-map", "0:v", "-map", "1", "-map", "2",
+                        "-c", "copy", "-metadata:s:s:0", "language=eng", "-disposition:s:0", "forced",
+                        "-metadata:s:s:1", "language=kor", "-metadata:s:s:1", "title=Korean dialogue",
+                        home / names[1]], check=True)
         for n in range(3, 9):
             names.append(f"episode-{n}.mp4")
             shutil.copyfile(video, home / names[-1])
     for episode, name in enumerate(names, 1):
-        if backfill:
+        if backfill and episode != 2:
             (home / name).with_suffix(".srt").write_text("".join(
                 f"{i+1}\n00:00:{i//10:02d},{i%10}00 --> 00:00:{i//10:02d},{i%10}90\n第{episode}集证词{i+1}。\n\n"
                 for i in range(242 if episode == 1 else 2)))
@@ -155,6 +166,10 @@ def verify_backfill(home, after_replay=False):
                             "FROM subtitle_assets WHERE analyzed_ms IS NOT NULL ORDER BY episode_number").fetchall()
         if assets != [(n, 242 if n == 1 else 2, "small") for n in range(1, 7)]:
             raise RuntimeError(f"Unexpected imported assets {assets}")
+        if db.execute("SELECT COUNT(*) FROM agent_tasks WHERE task_type='story-backfill-part'").fetchone()[0]:
+            raise RuntimeError("Draft left after episode commit")
+        if db.execute("SELECT COUNT(*) FROM story_claims WHERE title='审核排除项'").fetchone()[0]:
+            raise RuntimeError("Excluded proposal committed")
         for table, expected in [("story_claims", 7), ("story_evidence", 14)]:
             if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] != expected:
                 raise RuntimeError(f"Unexpected {table} count")
@@ -288,6 +303,15 @@ class Handler(SimpleHTTPRequestHandler):
                         raise RuntimeError("Missing local-only imports")
                     if db.execute("SELECT COUNT(*) FROM story_claims").fetchone()[0]:
                         raise RuntimeError("Local import invented plot claims")
+                finally:
+                    db.close()
+            if message == "verify pending review":
+                db = sqlite3.connect((self.server.video.parent / "data/dawnsight/dawnsight.sqlite3").as_uri() + "?mode=ro", uri=True)
+                try:
+                    if db.execute("SELECT COUNT(*) FROM agent_tasks WHERE task_type='story-backfill-part'").fetchone()[0] != 2:
+                        raise RuntimeError("Missing verified batches")
+                    if db.execute("SELECT COUNT(*) FROM story_claims").fetchone()[0]:
+                        raise RuntimeError("Unapproved claims committed")
                 finally:
                     db.close()
             if message == "verify analysis":

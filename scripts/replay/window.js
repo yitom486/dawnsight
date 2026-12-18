@@ -353,6 +353,14 @@
       const contains = (text) => document.body.innerText.includes(text);
       (await wait("shelf", () => byText("字幕库"))).click();
       (await wait("local import", () => byText("本地导入字幕"))).click();
+      const option = text => [...document.querySelectorAll("label")].find(l => l.textContent.includes(text))?.querySelector('[role="checkbox"]');
+      const chooseKorean = async () => {
+        const track = await wait("embedded tracks", () => document.querySelector('select[aria-label="第 1 季 · 第 2 集字幕"]'));
+        check(track.options.length === 2 && track.options[0].textContent.includes("强制字幕") &&
+          track.selectedOptions[0].textContent.includes("Korean dialogue"), "incorrect subtitle suggestion");
+        option("第 1 季 · 第 2 集").click();
+      };
+      await chooseKorean();
       (await wait("local six", () => byText("仅本地入库 · 6 集"))).click();
       (await wait("browse", () => byText("浏览已存字幕"))).click();
       await wait("all saved lines", () => contains("1–20 / 252 处"));
@@ -374,7 +382,7 @@
       await wait("wrapped phrase", () => contains("1–1 / 1 处") && contains("第1集证词242。"));
       byText("看上下文").click();
       await wait("earlier context", () => contains("第1集证词239。"));
-      check(!contains("第2集证词1。") && !byText("回看原句"), "context leak or false watched credit");
+      check(!contains("민수가 왔다.") && !byText("回看原句"), "context leak or false watched credit");
       await local("第7集");
       await wait("exclude current", () => contains("没找到匹配的台词"));
       check(!await marked("agent-calls"), "offline subtitle shelf contacted agent");
@@ -383,12 +391,23 @@
       const models = await wait("small model", () => document.querySelector('select[aria-label="补录模型"] option[value="small"]')?.parentElement);
       models.value = "small";
       models.dispatchEvent(new Event("change", { bubbles: true }));
-      const start = await wait("six earlier episodes", () => byText("分析并入库 · 6 集"));
+      await chooseKorean();
+      await wait("six earlier episodes", () => byText("分析并入库 · 6 集"));
       check(!document.body.innerText.includes("第 8 集"), "future episode offered");
-      start.click();
+      button("第 1 季 · 第 1 集预览字幕").click();
+      await wait("local sample", () => contains("本机抽样") && contains("第1集证词242。"));
+      option("逐集审核后入库").click();
+      (await wait("review mode", () => byText("分析并审核 · 6 集"))).click();
+      await wait("exhausted second batch", () => contains("两次修复后仍未通过核验") && contains("本集已核验 1 批"));
+      byText("分析并审核 · 6 集").click();
+      await wait("three proposals", () => byText("确认入库 · 3 条") && contains("复用 1 批"));
+      await report("verify pending review");
+      option("审核排除项").click();
+      (await wait("two proposals", () => byText("确认入库 · 2 条"))).click();
       await wait("episode 2 in progress", () => marked("waiting"));
       byText("停止补录").click();
       await wait("backfill interrupted", () => marked("interrupted"));
+      (await wait("disable review", () => option("逐集审核后入库"))).click();
       const retry = await wait("five remaining episodes", () => byText("分析并入库 · 5 集"));
       check(document.body.innerText.includes("已入库 1 集"), "missing partial result");
       await report("check interruption while processing episode 2 and retry without episode 1");

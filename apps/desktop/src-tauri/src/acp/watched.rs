@@ -238,6 +238,28 @@ impl Lease {
         )
     }
 
+    pub(crate) fn episode_session<'a>(
+        &'a self,
+        profiles: &'a AgentProfilesHint,
+        model: Option<&str>,
+    ) -> Result<EpisodeSession<'a>, AcpError> {
+        self.check()?;
+        Ok(EpisodeSession {
+            lease: self,
+            profile: AcpService::resolve_profile(profiles, Some(&profiles.active_profile_id))?,
+            settings: AcpClientSettings {
+                model_id: model.map(str::to_owned),
+                ..Default::default()
+            },
+            workspace: tempfile::Builder::new()
+                .prefix("dawnsight-backfill-")
+                .tempdir()
+                .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?,
+            session: Mutex::new(None),
+            generation: None,
+        })
+    }
+
     /// A fresh tool-free session per transcript block. The owner uses a
     /// dedicated Turns instance, independent of watched questions and chat.
     pub(crate) fn analyze_subtitles(
@@ -309,13 +331,10 @@ impl Lease {
             }
             None => (None, None),
         };
-        self.check()?;
-        let engine = &self.1.engine;
-        let (tx, rx) = mpsc::channel();
-        engine.set_update_sink(tx);
-        let session = Mutex::new(None::<String>);
-        let result = std::thread::scope(|scope| {
-            let worker = scope.spawn(|| {
+        let session = Mutex::new(None);
+        let result = self.exchange(
+            &session,
+            || {
                 self.run_prompt(
                     workspace.path(),
                     profile,
@@ -324,13 +343,35 @@ impl Lease {
                     server,
                     &session,
                 )
-            });
+            },
+            evidence,
+            frames,
+            analysis,
+        );
+        self.disconnect(&session);
+        result
+    }
+
+    fn exchange(
+        &self,
+        session: &Mutex<Option<String>>,
+        run: impl FnOnce() -> Result<(), AcpError> + Send,
+        evidence: Option<tempfile::TempDir>,
+        frames: Option<&mut FrameReader<'_>>,
+        analysis: bool,
+    ) -> Result<String, AcpError> {
+        self.check()?;
+        let engine = &self.1.engine;
+        let (tx, rx) = mpsc::channel();
+        engine.set_update_sink(tx);
+        let result = std::thread::scope(|scope| {
+            let worker = scope.spawn(run);
             let catalog_path = evidence
                 .as_ref()
                 .map(|dir| dawnsight_mcp::snapshot_path_for_cwd(dir.path()));
             let output = self.collect(
                 &rx,
-                &session,
+                session,
                 || worker.is_finished(),
                 Duration::from_secs(90),
                 catalog_path.as_deref().zip(frames),
@@ -371,19 +412,29 @@ impl Lease {
             Ok(text)
         });
         engine.clear_update_sink();
+        result
+    }
+
+    fn disconnect(&self, session: &Mutex<Option<String>>) {
+        let engine = &self.1.engine;
         if engine.is_alive() {
             let gen_id = engine.generation();
-            if let Some(id) = session.into_inner().ok().flatten() {
-                if engine
-                    .request_on_generation(
-                        "session/delete",
-                        json!({"sessionId":id}),
-                        Duration::from_secs(2),
-                        gen_id,
-                    )
-                    .is_err()
-                {
-                    tracing::warn!("watched question session cleanup unconfirmed");
+            if let Some(id) = session.lock().ok().and_then(|mut slot| slot.take()) {
+                if let Err(error) = engine.request_on_generation(
+                    "session/delete",
+                    json!({"sessionId":id}),
+                    Duration::from_secs(2),
+                    gen_id,
+                ) {
+                    if error
+                        .details
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("engine -32601:"))
+                    {
+                        tracing::debug!("private session deletion unsupported, disconnecting");
+                    } else {
+                        tracing::warn!(code=?error.code,"private session cleanup unconfirmed");
+                    }
                 }
             }
             let _ = engine.request_on_generation(
@@ -393,7 +444,6 @@ impl Lease {
                 gen_id,
             );
         }
-        result
     }
 
     // Stick to the selected transport and generation. A cancellation during
@@ -498,14 +548,7 @@ impl Lease {
             attach_sound(&mut params, negotiated, &wav)?;
         }
         let response = request("session/prompt", params)?;
-        if response
-            .pointer("/result/stopReason")
-            .and_then(Value::as_str)
-            != Some("end_turn")
-        {
-            return Err(AcpError::no_output(None));
-        }
-        Ok(())
+        end_turn(response)
     }
 
     fn collect(
@@ -607,6 +650,78 @@ impl Lease {
             .map_err(|_| AcpError::internal(None))?
             .record(reply.spend.take());
         Ok(reply.answer())
+    }
+}
+
+fn end_turn(response: Value) -> Result<(), AcpError> {
+    if response
+        .pointer("/result/stopReason")
+        .and_then(Value::as_str)
+        != Some("end_turn")
+    {
+        return Err(AcpError::no_output(None));
+    }
+    Ok(())
+}
+
+/// Created once per authorized episode. A draft-only replay never opens an ACP connection.
+pub(crate) struct EpisodeSession<'a> {
+    lease: &'a Lease,
+    pub(crate) profile: &'a super::AgentProfileInput,
+    settings: AcpClientSettings,
+    workspace: tempfile::TempDir,
+    session: Mutex<Option<String>>,
+    generation: Option<u64>,
+}
+impl EpisodeSession<'_> {
+    pub(crate) fn prompt(&mut self, text: String) -> Result<String, AcpError> {
+        let engine = &self.lease.1.engine;
+        let reply = self.lease.exchange(
+            &self.session,
+            || {
+                self.lease.check()?;
+                if let Some(generation) = self.generation {
+                    let id = self
+                        .session
+                        .lock()
+                        .map_err(|_| AcpError::internal(None))?
+                        .clone()
+                        .ok_or_else(|| AcpError::protocol(None))?;
+                    end_turn(engine.request_on_generation(
+                        "session/prompt",
+                        json!({"sessionId":id,"promptText":text,"timeoutMs":90000}),
+                        Duration::from_secs(90),
+                        generation,
+                    )?)
+                } else {
+                    self.lease.run_prompt(
+                        self.workspace.path(),
+                        self.profile,
+                        &self.settings,
+                        PrivatePrompt {
+                            text,
+                            images: vec![],
+                            sound: None,
+                        },
+                        None,
+                        &self.session,
+                    )
+                }
+            },
+            None,
+            None,
+            true,
+        )?;
+        self.generation.get_or_insert(engine.generation());
+        Ok(reply)
+    }
+}
+impl Drop for EpisodeSession<'_> {
+    fn drop(&mut self) {
+        // A complete local replay has no connection to tear down.
+        if self.generation.is_some() || self.session.get_mut().is_ok_and(|id| id.is_some()) {
+            self.lease.disconnect(&self.session);
+        }
     }
 }
 

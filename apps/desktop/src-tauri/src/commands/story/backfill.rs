@@ -3,6 +3,8 @@
 pub(super) mod analysis;
 pub(crate) mod automatic;
 pub(crate) mod companion;
+pub(crate) mod inspect;
+mod job;
 pub(crate) mod shelf;
 
 use super::{
@@ -74,6 +76,12 @@ pub(crate) struct Row {
 struct Track {
     token: String,
     label: String,
+    language: Option<String>,
+    suspect: bool,
+    pending: bool,
+    #[serde(rename = "durationMs")]
+    duration_ms: Option<u64>,
+    packets: Option<u32>,
     done: bool,
     #[serde(rename = "relationsOnly")]
     relations_only: bool,
@@ -127,7 +135,36 @@ fn choices_for(app: &AppHandle, file: &FileRevision) -> Result<Vec<(String, Stri
 fn tracks(app: &AppHandle, scope: &Scope, ep: Episode, db: &Database) -> Result<Vec<Track>> {
     let file = scope.file(ep)?;
     let mut result = Vec::new();
-    for (id, label) in choices_for(app, file)? {
+    let (mut choices, info) =
+        SubtitleService::choices_and_info(&file.canonical, app.path().resource_dir().ok().as_ref())
+            .map_err(|_| stale())?;
+    choices.extend(provider::list_cached_choices(
+        file.canonical.to_str().ok_or_else(stale)?,
+    ));
+    let duration_ms = info.as_ref().and_then(|m| m.duration_ms);
+    for choice in choices.into_iter().filter(|c| c.supported) {
+        let stream = choice
+            .stream_index
+            .and_then(|index| info.as_ref()?.streams.iter().find(|s| s.index == index));
+        let id = choice.id;
+        let mut label = choice.label;
+        if let Some(stream) = stream {
+            label.push_str(&format!(" · #{}", stream.index));
+            if let Some(title) = &stream.subtitle_title {
+                label.push_str(&format!(
+                    " · {}",
+                    title.chars().take(60).collect::<String>()
+                ));
+            }
+            if stream.subtitle_forced {
+                label.push_str(" · 强制字幕");
+            }
+        }
+        let packets = stream.and_then(|s| s.subtitle_packets);
+        let suspect = stream.is_some_and(|s| s.subtitle_forced)
+            || label.to_ascii_lowercase().contains("forced")
+            || label.contains("强制字幕")
+            || packets.is_some_and(|n| inspect::sparse(n as usize, None, duration_ms));
         let Some(version) = version(file, &id) else {
             continue;
         };
@@ -156,6 +193,15 @@ fn tracks(app: &AppHandle, scope: &Scope, ep: Episode, db: &Database) -> Result<
             false
         };
         result.push(Track {
+            pending: !done
+                && db
+                    .repository()
+                    .backfill_pending(&scope.series.id, ep, &version)
+                    .map_err(|_| storage())?,
+            language: choice.language,
+            suspect,
+            duration_ms,
+            packets,
             token: scope.key(ep, &version),
             version,
             done,
@@ -214,6 +260,10 @@ pub(crate) struct Selection {
     season: u32,
     episode: u32,
     token: String,
+    #[serde(rename = "sampleHash")]
+    sample_hash: Option<String>,
+    #[serde(default)]
+    restart: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -230,6 +280,13 @@ pub(crate) struct Progress {
     skipped: usize,
     memories: usize,
     protected: usize,
+    attempt: usize,
+    accepted: usize,
+    verified: usize,
+    reused: usize,
+    issue: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<job::Review>,
 }
 
 #[tauri::command]
@@ -241,11 +298,7 @@ pub(crate) fn story_backfill_cancel(state: State<'_, AppState>, request_id: Stri
 #[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum ImportMode {
     Local,
-    Analysis {
-        profiles: AgentProfilesHint,
-        #[serde(rename = "modelId")]
-        model_id: Option<String>,
-    },
+    Analysis(job::Options),
 }
 
 #[tauri::command]
@@ -260,7 +313,7 @@ pub(crate) async fn story_backfill_run(
     if request_id.is_empty()
         || request_id.len() > 128
         || selection.is_empty()
-        || matches!(&target, ImportMode::Analysis { model_id: Some(s), .. } if s.trim().is_empty() || s.len() > 512)
+        || matches!(&target, ImportMode::Analysis(opts) if opts.model_id.as_ref().is_some_and(|s|s.trim().is_empty() || s.len()>512) || (!opts.review && opts.approval.is_some()))
     {
         return Err(AcpError::bad_request("请选择补录剧集和模型"));
     }
@@ -284,7 +337,7 @@ pub(crate) async fn story_backfill_run(
                 .into_iter()
                 .find(|t| t.token == s.token)
                 .ok_or_else(stale)?;
-            selected.push((ep, track));
+            selected.push((ep, track, s));
         }
         let mut progress = Progress {
             spend: None,
@@ -297,8 +350,14 @@ pub(crate) async fn story_backfill_run(
             skipped: 0,
             memories: 0,
             protected: 0,
+            attempt: 0,
+            accepted: 0,
+            verified: 0,
+            reused: 0,
+            issue: None,
+            review: None,
         };
-        for (ep, track) in selected {
+        for (position, (ep, track, selection)) in selected.into_iter().enumerate() {
             let file = scope.file(ep)?;
             let verify = |db: &Database| -> Result<()> {
                 lease.check()?;
@@ -317,6 +376,9 @@ pub(crate) async fn story_backfill_run(
             progress.block = 0;
             progress.blocks = 0;
             progress.lines = 0;
+            progress.accepted = 0;
+            progress.verified = 0;
+            progress.reused = 0;
             let send = |p: &Progress| {
                 on_progress
                     .send(p.clone())
@@ -343,35 +405,33 @@ pub(crate) async fn story_backfill_run(
             }
             progress.lines = cues.len();
             let mut claims = Vec::new();
-            let model = if let ImportMode::Analysis { profiles, model_id } = &target {
-                let purpose = if track.relations_only {
-                    analysis::Purpose::Relations
-                } else {
-                    analysis::Purpose::Full
+            let model = if let ImportMode::Analysis(options) = &target {
+                let job = job::Job {
+                    lease: &lease,
+                    db: &db,
+                    check: &verify,
+                    send: &send,
+                    asset: AnalysisTrack {
+                        series: &scope.series.id,
+                        season: ep.0,
+                        episode: ep.1,
+                        version: &track.version,
+                        hash: &hash,
+                    },
+                    track: &track,
                 };
-                let blocks = analysis::chunks(&cues)?;
-                progress.blocks = blocks.len();
-                for (i, block) in blocks.iter().enumerate() {
+                claims = job.run(
+                    options,
+                    &selection,
+                    &cues,
+                    &mut progress,
+                    options.approval.as_ref().filter(|_| position == 0),
+                )?;
+                if progress.review.is_some() {
                     verify(&db)?;
-                    progress.block = i + 1;
-                    send(&progress)?;
-                    let prompt = analysis::prompt(purpose, ep.0, ep.1, i + 1, blocks.len(), block);
-                    let output = lease.analyze_subtitles(profiles, model_id.as_deref(), prompt)?;
-                    progress.spend = lease.spend();
-                    lease.check()?;
-                    claims.extend(analysis::verify(ep.0, ep.1, block, &output)?);
+                    return Ok(progress);
                 }
-                if track.relations_only && claims.iter().any(|c| c.kind != "relation") {
-                    return Err(AcpError::bad_request(
-                        "返回的内容超出补充关系范围，本集未写入",
-                    ));
-                }
-                if !track.relations_only && claims.is_empty() {
-                    return Err(AcpError::bad_request(
-                        "模型没有提取出可核验的剧情，本集未写入",
-                    ));
-                }
-                Some(model_id.as_deref().unwrap_or("agent-default"))
+                Some(options.model_id.as_deref().unwrap_or("agent-default"))
             } else {
                 None
             };

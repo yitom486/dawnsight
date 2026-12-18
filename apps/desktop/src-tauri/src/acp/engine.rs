@@ -408,7 +408,9 @@ impl SidecarEngine {
                 }
                 if let Ok(_lifecycle) = shared.running.lock() {
                     if shared.gen.load(Ordering::SeqCst) == generation {
-                        shared.alive.store(false, Ordering::SeqCst);
+                        if shared.alive.swap(false, Ordering::SeqCst) {
+                            tracing::warn!(generation, "acp-engine reader stopped unexpectedly");
+                        }
                         if let Ok(mut guard) = shared.slots.lock() {
                             for (_, tx) in guard.drain() {
                                 let _ = tx.send(Err("acp-engine process exited".to_string()));
@@ -416,7 +418,6 @@ impl SidecarEngine {
                         }
                     }
                 }
-                tracing::warn!("acp-engine reader stopped");
             })
             .ok();
     }

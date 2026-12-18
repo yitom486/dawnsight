@@ -513,9 +513,15 @@ describe("explicit earlier episode import", () => {
             problem: index === 3 ? "没有可用文本字幕" : null,
             tracks: index === 3 ? [] : [
               { label: "中文", token: "zh-" + index, done: false, relationsOnly: index === 1, stored: index === 1 || index === 4 },
-              ...(index === 2 ? [{ label: "英文", token: "en-2", done: false }] : []),
+              ...(index === 2 ? [
+                { label: "英文", token: "en-2", done: false, language: "eng" },
+                { label: "韩语强制", token: "ko-forced", language: "kor", suspect: true, packets: 3000, done: false },
+                { label: "韩语", token: "ko-full", language: "ko-KR", packets: 896, done: false },
+              ] : []),
             ],
           }));
+        case "story_backfill_inspect":
+          return { hash: "preview", count: 12, firstMs: 1000, lastMs: 9000, sparse: true, examples: [[1000,"안녕하세요"]] };
         case "story_backfill_run":
           return new Promise(() => {});
         default:
@@ -582,6 +588,29 @@ describe("explicit earlier episode import", () => {
       selection: [5, 6].map((episode) => ({ season: 2, episode, token: "zh-" + episode })),
     });
     expect(input).not.toHaveProperty("profiles");
+  });
+
+  it("selects only matching non-forced tracks and requires consent for sparse dialogue", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "AI 补录前集" }));
+    await screen.findByRole("combobox", { name: "补录模型" });
+    await user.selectOptions(screen.getByLabelText("首选字幕语言"), "ko");
+    await user.click(screen.getByText("仅选本季匹配轨"));
+    expect(screen.getByLabelText("第 2 季 · 第 2 集字幕")).toHaveValue("ko-full");
+    expect(screen.getByText("分析并入库 · 1 集")).toBeEnabled();
+    await user.selectOptions(screen.getByLabelText("解读语言"), "en");
+    await user.click(screen.getByLabelText("第 2 季 · 第 2 集预览字幕"));
+    expect(await screen.findByText("안녕하세요")).toBeInTheDocument();
+    expect(screen.getByText("分析并入库 · 1 集")).toBeDisabled();
+    expect(invoke).not.toHaveBeenCalledWith("story_backfill_run", expect.anything());
+    await user.click(screen.getByRole("checkbox", { name: "已核对，仍使用这条字幕" }));
+    await user.click(screen.getByText("逐集审核后入库"));
+    await user.click(screen.getByText("分析并审核 · 1 集"));
+    expect(invoke).toHaveBeenCalledWith("story_backfill_run", expect.objectContaining({
+      selection: [expect.objectContaining({ episode: 2, token: "ko-full", sampleHash: "preview" })],
+      target: expect.objectContaining({ language: "en", review: true }),
+    }));
   });
 
   it("loads the profile on first use, requires explicit track consent and cancels on exit", async () => {

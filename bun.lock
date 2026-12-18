@@ -11,7 +11,7 @@
     },
     "apps/desktop": {
       "name": "dawnsight-desktop",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "dependencies": {
         "@dawnsight/chat-ui": "workspace:*",
         "@dawnsight/contracts": "workspace:*",

@@ -39,11 +39,22 @@ struct ProbeStream {
     sample_rate: Option<String>,
     channels: Option<u32>,
     bit_rate: Option<String>,
+    disposition: Option<Disposition>,
+    nb_frames: Option<String>,
     tags: Option<ProbeTags>,
 }
 
 #[derive(Debug, Deserialize)]
+struct Disposition {
+    forced: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ProbeTags {
+    #[serde(rename = "NUMBER_OF_FRAMES")]
+    frames: Option<String>,
+    #[serde(rename = "NUMBER_OF_FRAMES-eng")]
+    frames_en: Option<String>,
     language: Option<String>,
     title: Option<String>,
 }
@@ -219,6 +230,18 @@ fn map_stream(stream: ProbeStream) -> MediaStream {
         sample_rate: stream.sample_rate.as_deref().and_then(|s| s.parse().ok()),
         channels: stream.channels,
         bit_rate: parse_u64(stream.bit_rate.as_deref()),
+        subtitle_title: stream.tags.as_ref().and_then(|t| t.title.clone()),
+        subtitle_forced: stream.disposition.is_some_and(|d| d.forced == Some(1)),
+        subtitle_packets: stream
+            .nb_frames
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .or_else(|| {
+                stream
+                    .tags
+                    .as_ref()
+                    .and_then(|t| t.frames.as_ref().or(t.frames_en.as_ref())?.parse().ok())
+            }),
         language: stream.tags.and_then(|t| t.language),
     }
 }
@@ -429,5 +452,13 @@ mod tests {
         );
         assert_eq!(parse_flexible_u32(Some(serde_json::json!(3))), Some(3));
         assert_eq!(parse_flexible_u32(Some(serde_json::json!("7"))), Some(7));
+    }
+
+    #[test]
+    fn subtitle_hints_include_forced_and_mkv_packet_count() {
+        let stream = map_stream(serde_json::from_str(r#"{"codec_type":"subtitle","tags":{"language":"kor","title":"Signs","NUMBER_OF_FRAMES":"24"},"disposition":{"forced":1}}"#).unwrap());
+        assert!(stream.subtitle_forced);
+        assert_eq!(stream.subtitle_packets, Some(24));
+        assert_eq!(stream.subtitle_title.as_deref(), Some("Signs"));
     }
 }

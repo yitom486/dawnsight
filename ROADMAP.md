@@ -25,7 +25,8 @@
 | [0.4.10](https://github.com/yitom486/dawnsight/releases/tag/v0.4.10) | 已发布 | 剧情档案联动、会话恢复与防剧透余量 |
 | [0.5.0](https://github.com/yitom486/dawnsight/releases/tag/v0.5.0) | 已发布 | 本地已看问答、离线台词搜索、按引用回看同集及跨集原片、剧情档案校对与证据复核 |
 | [0.5.1](https://github.com/yitom486/dawnsight/releases/tag/v0.5.1) | 已发布 | 前集字幕库与可选 AI 补录、按需核对画面、全屏 AI 侧栏 |
-| [0.5.2](https://github.com/yitom486/dawnsight/releases/tag/v0.5.2) | 视频理解与陪看 | 视频报告、剧情整理、主动陪看与 ACP 会话改进 |
+| [0.5.2](https://github.com/yitom486/dawnsight/releases/tag/v0.5.2) | 已发布 | 视频报告、剧情整理、主动陪看与 ACP 会话改进 |
+| **0.5.3** | 发布候选 | 多语言字幕选轨、前集补录断点续做与逐集审核 |
 | **0.6.0** | 计划中 | 网盘与云端 NAS 播放 |
 
 0.5.0 的跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。网盘与 NAS 接入独立安排在 0.6.0。

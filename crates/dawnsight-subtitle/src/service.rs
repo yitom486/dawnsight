@@ -30,6 +30,14 @@ impl SubtitleService {
         path: impl AsRef<Path>,
         resource_dir: Option<&PathBuf>,
     ) -> Result<Vec<SubtitleChoice>, SubtitleError> {
+        Self::choices_and_info(path, resource_dir).map(|(choices, _)| choices)
+    }
+
+    /// Also return the already probed container for track comparisons.
+    pub fn choices_and_info(
+        path: impl AsRef<Path>,
+        resource_dir: Option<&PathBuf>,
+    ) -> Result<(Vec<SubtitleChoice>, Option<dawnsight_media::MediaInfo>), SubtitleError> {
         let path = path.as_ref();
         if !path.is_file() {
             return Err(SubtitleError::file_not_found(&path.to_string_lossy()));
@@ -37,7 +45,8 @@ impl SubtitleService {
 
         let mut choices = Vec::new();
 
-        match dawnsight_media::MediaInspector::inspect_with(path, resource_dir) {
+        let inspected = dawnsight_media::MediaInspector::inspect_with(path, resource_dir);
+        match &inspected {
             Ok(info) => {
                 for stream in info
                     .streams
@@ -96,7 +105,7 @@ impl SubtitleService {
             });
         }
 
-        Ok(choices)
+        Ok((choices, inspected.ok()))
     }
 
     pub fn load_choice(

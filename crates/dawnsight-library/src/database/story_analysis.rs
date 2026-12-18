@@ -11,7 +11,80 @@ pub struct AnalysisTrack<'a> {
     pub hash: &'a str,
 }
 
+// Length-prefix opaque ids so punctuation and series prefixes never widen a delete.
+fn prefix(series: &str, ep: Option<(u32, u32)>, version: Option<&str>) -> String {
+    let mut key = format!("story:v3:{}:{series}:", series.len());
+    if let Some((s, e)) = ep {
+        key.push_str(&format!("{s}:{e}:"));
+        if let Some(v) = version {
+            key.push_str(&format!("{}:{v}:", v.len()));
+        }
+    }
+    key
+}
+
+impl AnalysisTrack<'_> {
+    fn part_key(&self, run: &str, block: usize) -> String {
+        format!(
+            "{}{}:{}:{}:{run}:{block}",
+            prefix(
+                self.series,
+                Some((self.season, self.episode)),
+                Some(self.version)
+            ),
+            self.hash.len(),
+            self.hash,
+            run.len()
+        )
+    }
+}
+
 impl Repository<'_> {
+    pub fn backfill_pending(
+        &self,
+        series: &str,
+        ep: (u32, u32),
+        version: &str,
+    ) -> DatabaseResult<bool> {
+        self.connection.query_row("SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE task_type='story-backfill-part' AND instr(task_key,?1)=1)",
+          [prefix(series,Some(ep),Some(version))],|r|r.get(0)).map_err(|e|map_read_error("find backfill draft",e))
+    }
+    pub fn backfill_part(
+        &self,
+        t: &AnalysisTrack<'_>,
+        run: &str,
+        block: usize,
+    ) -> DatabaseResult<Option<String>> {
+        self.connection.query_row("SELECT output_json FROM agent_tasks WHERE task_type='story-backfill-part' AND task_key=?1 AND status='verified'",
+           [t.part_key(run,block)],|r|r.get(0)).optional().map_err(|e|map_read_error("read backfill draft",e))
+    }
+    pub fn put_backfill_part(
+        &self,
+        t: &AnalysisTrack<'_>,
+        run: &str,
+        block: usize,
+        output: &str,
+    ) -> DatabaseResult<()> {
+        if block == 0 || output.is_empty() || output.len() > 512 * 1024 {
+            return Err(DatabaseError::invalid_input("补录草稿无效"));
+        }
+        self.connection.execute("INSERT INTO agent_tasks(task_key,task_type,status,prompt_version,output_json,created_at_ms,updated_at_ms)
+           VALUES(?1,'story-backfill-part','verified','story-backfill.v3',?2,?3,?3)
+           ON CONFLICT(task_key) DO UPDATE SET output_json=excluded.output_json,updated_at_ms=excluded.updated_at_ms WHERE task_type='story-backfill-part'",
+           params![t.part_key(run,block),output,now_ms()]).map_err(|e|map_write_error("save backfill draft",e))?;
+        Ok(())
+    }
+    pub fn discard_backfill(
+        &self,
+        series: &str,
+        ep: Option<(u32, u32)>,
+        version: Option<&str>,
+    ) -> DatabaseResult<()> {
+        self.connection.execute("DELETE FROM agent_tasks WHERE task_type='story-backfill-part' AND instr(task_key,?1)=1",
+           [prefix(series,ep,version)]).map_err(|e|map_write_error("clear backfill drafts",e))?;
+        Ok(())
+    }
+
     pub fn analyzed_lines(&self, t: &AnalysisTrack<'_>) -> DatabaseResult<HashSet<usize>> {
         let mut stmt = self.connection.prepare(
             "SELECT ordinal FROM story_analysis_lines WHERE series_stable_id=?1 AND season_number=?2
@@ -32,6 +105,9 @@ impl Repository<'_> {
         t: &AnalysisTrack<'_>,
         lines: &[usize],
     ) -> DatabaseResult<()> {
+        if lines.contains(&0) {
+            self.discard_backfill(t.series, Some((t.season, t.episode)), Some(t.version))?;
+        }
         let mut stmt = self
             .connection
             .prepare(
@@ -109,6 +185,68 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drafts_survive_reopen_are_scoped_and_clear_with_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("story.db");
+        let t = AnalysisTrack {
+            series: "s:%",
+            season: 1,
+            episode: 2,
+            version: "v",
+            hash: "h",
+        };
+        let other = AnalysisTrack { episode: 20, ..t };
+        {
+            let db = Database::open(&file).unwrap();
+            for x in [&t, &other] {
+                db.repository()
+                    .put_backfill_part(x, "model", 1, "{}")
+                    .unwrap();
+            }
+        }
+        let mut db = Database::open(&file).unwrap();
+        assert_eq!(
+            db.repository()
+                .backfill_part(&t, "model", 1)
+                .unwrap()
+                .as_deref(),
+            Some("{}")
+        );
+        assert!(db.repository().analyzed_lines(&t).unwrap().is_empty());
+        assert!(db
+            .repository()
+            .backfill_part(&t, "other", 1)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .repository()
+            .backfill_part(
+                &AnalysisTrack {
+                    hash: "changed",
+                    ..t
+                },
+                "model",
+                1
+            )
+            .unwrap()
+            .is_none());
+        db.clear_story_memory(t.series, Some((1, 2))).unwrap();
+        assert!(!db
+            .repository()
+            .backfill_pending(t.series, (1, 2), "v")
+            .unwrap());
+        assert!(db
+            .repository()
+            .backfill_pending(t.series, (1, 20), "v")
+            .unwrap());
+        db.clear_story_memory(t.series, None).unwrap();
+        assert!(!db
+            .repository()
+            .backfill_pending(t.series, (1, 20), "v")
+            .unwrap());
+    }
+
     #[test]
     fn legacy_track_can_add_relations_once_without_replacing_originals() {
         let mut db = Database::open_in_memory().unwrap();

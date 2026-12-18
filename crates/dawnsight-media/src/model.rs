@@ -39,6 +39,13 @@ pub struct MediaStream {
     pub channels: Option<u32>,
     pub bit_rate: Option<u64>,
     pub language: Option<String>,
+    /// Local track selection hints, not an extension of the media IPC contract.
+    #[serde(skip)]
+    pub subtitle_title: Option<String>,
+    #[serde(skip)]
+    pub subtitle_forced: bool,
+    #[serde(skip)]
+    pub subtitle_packets: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

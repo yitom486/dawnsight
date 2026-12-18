@@ -284,6 +284,7 @@ pub fn run() {
             commands::story::research::research_clear_parts,
             commands::story::research::research_cancel,
             commands::story::research::research_export,
+            commands::story::backfill::inspect::story_backfill_inspect,
             story_backfill_preview,
             story_backfill_run,
             story_backfill_cancel,
