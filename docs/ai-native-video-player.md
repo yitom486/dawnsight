@@ -450,21 +450,24 @@ python3 scripts/test-watched-evaluation.py
 
 #### 单独授权的 Codex 实测
 
-[评测入口](../apps/desktop/src-tauri/src/acp/watched/evaluation/agent.rs)默认忽略。仅在用户明确允许把合成问题和台词发送给本机配置的模型并消耗额度后运行。先按上面的步骤构建，确保本机 Codex 已配置。以下 Linux 命令运行前三题，完整 12 题需单独确认授权范围后把 3 改成 12。可用 `DAWNSIGHT_WATCHED_MODEL` 指定已支持的模型，省略时沿用 CLI 默认。每题独立会话，沿用 90 秒超时、只读权限和证据撤销流程。
+[评测入口](../apps/desktop/src-tauri/src/acp/watched/evaluation/agent.rs)默认忽略。仅在用户明确允许把合成问题和台词发送给本机配置的模型并消耗额度后运行。先按上面的步骤构建，确保本机 Codex 已配置。以下 Linux 命令运行前三题，完整 12 题需单独确认授权范围后把 3 改成 12。可用 `DAWNSIGHT_WATCHED_MODEL` 和 `DAWNSIGHT_WATCHED_EFFORT` 分别指定已支持的模型与思考档位（如 `low`），省略时沿用 CLI 默认。每题独立会话，沿用 90 秒超时、只读权限和证据撤销流程。
 
 ```bash
 report_dir=$(mktemp -d)
 DAWNSIGHT_WATCHED_EVAL=3 \
+DAWNSIGHT_WATCHED_EFFORT=low \
 DAWNSIGHT_WATCHED_REPORT="$report_dir/answers.jsonl" \
 DAWNSIGHT_MCP_COMMAND="$PWD/target/debug/dawnsight-app" \
 cargo test --locked -p dawnsight-app --lib acp::watched::evaluation::agent::watched_evaluation_agent -- --ignored --exact --nocapture
 ```
 
-报告使用新建的 JSONL 文件。每行有题号、请求的模型、耗时、工具调用顺序和首批命中数。通过校验的回复同时提供逐段解读、原句、核对要点和引用评分。核对时按以下规则分开统计。
+报告使用新建的 JSONL 文件。每行有题号、请求的模型、思考档位、耗时、工具调用顺序和首批命中数。通过校验的回复同时提供逐段解读、原句、核对要点和引用评分。核对时按以下规则分开统计。
 
 1. `citation_score` 按第 1 季的集数和秒数计分。查看缺失、额外、易混、首批之外的引用和无依据题是否留空。两集原文相同但集数不同仍算错。额外引用可能是合理上下文，逐条复核。
 2. 逐段对照 `review` 中的原文和核对要点，标为「有依据」「部分支持」「无依据」或「无解读」。单列混淆人物、跨集错配和越过观看范围的断言。不要将格式通过率当作回答准确率。
 3. `rejected` 单列未通过宿主校验的答案。`transport_error` 会结束本次运行，未运行题目不计为拒答或命中。记录实际运行环境和模型版本。报告中的解读只供本地阅读。
+
+- **2026-12-21 12 题实测记录**（Linux x86_64、`317702f`、`codex-cli 0.178.0`、默认模型 `gpt-6.3-astra`、`DAWNSIGHT_WATCHED_EFFORT=low`）：12/12 通过宿主校验（`0 rejected`、`0 transport_error`）；必需原句命中 **13/13**（含 3 条首批外补查），**0 干扰项、0 越权**，3 道拒答/防剧透题（`skipped` / `partial` / `strict`）全部留空拒答；逐段核对 12/12 均为「有依据」（10 题 `exact=true`，`witness` 与 `corrected` 各自多引 1 条绑定代词的前导句 `[1,73]`）。后 11 题 100% 命中已连接 Codex 复用（`reused=true`、`connect_us=0`、`open_us` 184–277 ms），12 题共调用工具 15 次（无全量翻页），总耗时 124.65 s（免补查热题 5.8–7.8 s，补查/拒答热题 12.4–14.2 s，首题冷启 17.2 s）。本次仅覆盖合成题集与 Codex `low` 档位，真实长剧与其他适配器仍待另行验收。
 
 ### 第一批 B 验收记录
 

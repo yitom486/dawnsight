@@ -66,6 +66,7 @@ fn watched_evaluation_agent() {
         permission_mode: crate::acp::PermissionMode::Ask,
         vision_capable: false,
         model_id: env::var("DAWNSIGHT_WATCHED_MODEL").ok(),
+        reasoning_effort: env::var("DAWNSIGHT_WATCHED_EFFORT").ok(),
         ..Default::default()
     };
     // Interpretation is untrusted text for manual review. Write only verified
@@ -93,7 +94,7 @@ fn watched_evaluation_agent() {
         let reads = lease.1.reads.lock().unwrap().clone();
         let mut result = json!({"fixture":env::var("DAWNSIGHT_EVAL_PEER").as_deref()==Ok("1"),"case":case.id,"tools":reads,"agent_ms":start.elapsed().as_millis(),
             "acp":lease.1.timing.report(),
-            "model_requested":settings.model_id,"prepare_us":sample.prepare_us,
+            "model_requested":settings.model_id,"effort_requested":settings.reasoning_effort,"prepare_us":sample.prepare_us,
             "mode":if case.mode()==WatchMode::Strict {"strict"} else {"rewatch"},
             "initial_hits":case.required.iter().filter(|p|sample.initial.contains(p)).count()});
         match response {
