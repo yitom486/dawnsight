@@ -147,11 +147,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "account/read") result = { requiresOpenaiAuth: false };
   if (method === "thread/start" || method === "thread/resume") result = { thread: { id: threadId } };
   if (method === "thread/start") {
+    sequence = 0;
     evidence = params.config?.mcp_servers?.["dawnsight-watched"];
+    const envKeys = evidence ? Object.keys(evidence.env) : [];
+    const allowedEnv = new Set([
+      "DAWNSIGHT_MCP_CONTEXT_FILE",
+      "DAWNSIGHT_MCP_TOOL_PROFILE",
+      "LD_LIBRARY_PATH",
+      "DYLD_LIBRARY_PATH",
+    ]);
     isolated = params.cwd?.includes("dawnsight-question-") && evidence
       && Object.keys(params.config.mcp_servers).length === 1
       && evidence.args.join() === "--dawnsight-mcp" && ["watched", "watched-visual"].includes(evidence.env.DAWNSIGHT_MCP_TOOL_PROFILE)
-      && Object.keys(evidence.env).length === 2 && !evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE.startsWith(params.cwd)
+      && envKeys.every(k => allowedEnv.has(k)) && Boolean(evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE)
+      && !evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE.startsWith(params.cwd)
       && existsSync(evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE)
       && params.ephemeral === true && params.sandbox === "read-only";
   }

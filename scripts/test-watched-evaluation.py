@@ -60,6 +60,8 @@ def run(binary, home):
         raise RuntimeError("Timing counters differ from tool activity")
     if [r["acp"]["reused"] for r in rows] != [False, True, True]:
         raise RuntimeError("Expected one cold and two warm private questions")
+    if not (rows[0]["acp"]["connect_us"] > 0 and rows[1]["acp"]["connect_us"] == 0 and rows[2]["acp"]["connect_us"] == 0):
+        raise RuntimeError("Expected warm private Codex questions to skip reconnect")
     if not all(r["acp"]["prompt_us"] > 0 and r["acp"]["first_text_us"] > 0 for r in rows):
         raise RuntimeError("Missing per-question timing data")
     if [r["citation_score"]["outside_initial"] for r in rows] != [1, 1, 0]:

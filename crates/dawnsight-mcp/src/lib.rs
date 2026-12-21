@@ -68,6 +68,28 @@ pub const VIDEO_CLIPS_ENV: &str = "DAWNSIGHT_ALLOW_VIDEO_CLIPS";
 /// cross-episode subtitle FTS5 indexing and structured story memory.
 pub const DATABASE_PATH_ENV: &str = "DAWNSIGHT_MCP_DATABASE_PATH";
 
+/// Forward the parent process's dynamic library search path on Linux/macOS so
+/// `--dawnsight-mcp` child processes can still load bundled `libmpv` even when
+/// an Agent harness sanitizes its MCP subprocess environment.
+pub fn append_loader_library_path(env: &mut Vec<Value>) {
+    #[cfg(target_os = "linux")]
+    if let Some(value) = std::env::var_os("LD_LIBRARY_PATH").filter(|v| !v.is_empty()) {
+        env.push(json!({
+            "name": "LD_LIBRARY_PATH",
+            "value": value.to_string_lossy(),
+        }));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(value) = std::env::var_os("DYLD_LIBRARY_PATH").filter(|v| !v.is_empty()) {
+        env.push(json!({
+            "name": "DYLD_LIBRARY_PATH",
+            "value": value.to_string_lossy(),
+        }));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = env;
+}
+
 pub fn dawnsight_mcp_server_entry(snapshot_path: &Path) -> Value {
     let executable = std::env::current_exe()
         .map(|path| path.to_string_lossy().to_string())
@@ -85,6 +107,7 @@ pub fn dawnsight_mcp_server_entry(snapshot_path: &Path) -> Value {
             "value": resource_dir.to_string_lossy(),
         }));
     }
+    append_loader_library_path(&mut env);
     json!({
         "name": "dawnsight",
         "command": executable,

@@ -55,13 +55,15 @@ fn private_server(
     } else {
         McpToolProfile::Watched
     };
+    let mut env = vec![
+        json!({"name":CONTEXT_FILE_ENV,"value":path.to_str().ok_or_else(||std::io::Error::other("invalid catalog path"))?}),
+        json!({"name":TOOL_PROFILE_ENV,"value":profile.env_value()}),
+    ];
+    dawnsight_mcp::append_loader_library_path(&mut env);
     let server = json!({"name":SERVER,
         "command":executable.to_str().ok_or_else(||std::io::Error::other("invalid executable path"))?,
         "args":[MCP_SUBCOMMAND],
-        "env":[
-            {"name":CONTEXT_FILE_ENV,"value":path.to_str().ok_or_else(||std::io::Error::other("invalid catalog path"))?},
-            {"name":TOOL_PROFILE_ENV,"value":profile.env_value()}
-        ]
+        "env":env
     });
     Ok((dir, server))
 }
@@ -125,6 +127,7 @@ struct Turn {
     cancelled: AtomicBool,
     spend: Mutex<Spend>,
     engine: SidecarEngine,
+    workspace: Mutex<Option<tempfile::TempDir>>,
     profile: Option<super::AgentProfileInput>,
     clean: AtomicBool,
     timing: timing::Timing,
@@ -165,14 +168,15 @@ impl Turns {
             return Err(AcpError::busy());
         }
         let started = Instant::now();
-        let engine = profile
+        let (engine, workspace) = profile
             .and_then(|p| self.idle.checkout(p))
-            .unwrap_or_default();
+            .map_or_else(|| (SidecarEngine::new(), None), |c| (c.engine, c.workspace));
         let turn = Arc::new(Turn {
             id,
             cancelled: AtomicBool::new(false),
             spend: Mutex::default(),
             engine,
+            workspace: Mutex::new(workspace),
             profile: profile.cloned(),
             clean: AtomicBool::default(),
             timing: timing::Timing::default(),
@@ -212,23 +216,36 @@ impl Drop for Lease {
         let turn = &self.1;
         let verified = turn.verified.load(Ordering::SeqCst);
         let before_release = timing::micros(turn.started);
+        let workspace = turn.workspace.lock().ok().and_then(|mut slot| slot.take());
+        let mut unparked_workspace = None;
         let mut parked = false;
         if let Ok(mut slot) = self.0.current.lock() {
+            let live = if workspace.is_some() {
+                turn.engine.agent_is_available()
+            } else {
+                turn.engine.is_alive()
+            };
             if let Some(profile) = &turn.profile {
                 if verified
                     && turn.clean.load(Ordering::SeqCst)
                     && !turn.cancelled.load(Ordering::SeqCst)
                     && !self.0.closed.load(Ordering::SeqCst)
-                    && turn.engine.is_alive()
+                    && live
                 {
-                    self.0.idle.park(&turn.engine, profile);
+                    self.0.idle.park(&turn.engine, profile, workspace);
                     parked = true;
+                } else {
+                    unparked_workspace = workspace;
                 }
+            } else {
+                unparked_workspace = workspace;
             }
             slot.take();
+        } else {
+            unparked_workspace = workspace;
         }
         if !parked {
-            turn.engine.shutdown();
+            idle::shutdown_engine(&turn.engine, unparked_workspace);
         }
         if turn.profile.is_some() {
             let total = timing::micros(turn.started);
@@ -417,11 +434,35 @@ impl Lease {
     ) -> Result<String, AcpError> {
         self.check()?;
         let profile = AcpService::resolve_profile(profiles, Some(&profiles.active_profile_id))?;
-        let workspace = tempfile::Builder::new()
-            .prefix("dawnsight-question-")
-            .tempdir()
-            .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
         let analysis = catalog.is_none();
+        let ephemeral_codex = profile.kind == super::AgentKind::Codex;
+        let keep_connected =
+            !analysis && ephemeral_codex && self.1.profile.as_ref() == Some(profile);
+        let checked_out = self
+            .1
+            .workspace
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let (workspace, already_connected) = match checked_out {
+            Some(dir)
+                if keep_connected
+                    && self.1.engine.agent_is_available()
+                    && idle::is_empty_dir(dir.path()) =>
+            {
+                (dir, true)
+            }
+            stale => {
+                if stale.is_some() {
+                    idle::shutdown_engine(&self.1.engine, stale);
+                }
+                let dir = tempfile::Builder::new()
+                    .prefix("dawnsight-question-")
+                    .tempdir()
+                    .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
+                (dir, false)
+            }
+        };
         let (evidence, server) = match catalog {
             Some(catalog) => {
                 let (dir, server) = private_server(catalog, frames.is_some())
@@ -441,6 +482,7 @@ impl Lease {
                     prompt,
                     server,
                     &session,
+                    already_connected,
                 )
             },
             evidence,
@@ -448,14 +490,30 @@ impl Lease {
             analysis,
         );
         let cleanup = Instant::now();
-        let detached = self.disconnect(&session);
+        if keep_connected && result.is_ok() && self.1.engine.agent_is_available() {
+            let closed = self.close_session(&session);
+            if closed && self.1.engine.agent_is_available() && idle::is_empty_dir(workspace.path())
+            {
+                if let Ok(mut slot) = self.1.workspace.lock() {
+                    *slot = Some(workspace);
+                    self.1.clean.store(true, Ordering::SeqCst);
+                }
+            } else {
+                tracing::debug!(closed, "private connected codex will not be reused");
+                self.disconnect_client();
+                drop(workspace);
+            }
+        } else {
+            let detached = self.disconnect(&session, ephemeral_codex);
+            drop(workspace);
+            if !analysis && result.is_ok() && detached && self.1.profile.as_ref() == Some(profile) {
+                self.1.clean.store(true, Ordering::SeqCst);
+            }
+        }
         self.1
             .timing
             .cleanup
             .store(timing::micros(cleanup), Ordering::Relaxed);
-        if !analysis && result.is_ok() && detached && self.1.profile.as_ref() == Some(profile) {
-            self.1.clean.store(true, Ordering::SeqCst);
-        }
         result
     }
 
@@ -522,7 +580,45 @@ impl Lease {
         result
     }
 
-    fn disconnect(&self, session: &Mutex<Option<String>>) -> bool {
+    fn close_session(&self, session: &Mutex<Option<String>>) -> bool {
+        let engine = &self.1.engine;
+        if !engine.is_alive() {
+            return false;
+        }
+        let generation = engine.generation();
+        session
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .is_some_and(|id| {
+                engine
+                    .request_on_generation(
+                        "session/close",
+                        json!({"sessionId":id}),
+                        Duration::from_secs(2),
+                        generation,
+                    )
+                    .is_ok_and(|result| result["success"] == true)
+            })
+    }
+
+    fn disconnect_client(&self) -> bool {
+        let engine = &self.1.engine;
+        if !engine.is_alive() {
+            return false;
+        }
+        let generation = engine.generation();
+        engine
+            .request_on_generation(
+                "client/disconnect",
+                Value::Null,
+                Duration::from_secs(2),
+                generation,
+            )
+            .is_ok_and(|result| result["success"] == true)
+    }
+
+    fn disconnect(&self, session: &Mutex<Option<String>>, ephemeral: bool) -> bool {
         let engine = &self.1.engine;
         if !engine.is_alive() {
             return false;
@@ -533,22 +629,36 @@ impl Lease {
                 .request_on_generation(method, params, Duration::from_secs(2), generation)
                 .is_ok_and(|result| result["success"] == true)
         };
-        let deleted = session
+        // Codex ephemeral threads have no on-disk rollout, so session/delete
+        // (thread/archive) fails while session/close (thread/unsubscribe) cleanly
+        // detaches the thread.
+        let end_method = if ephemeral {
+            "session/close"
+        } else {
+            "session/delete"
+        };
+        let ended = session
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
-            .is_some_and(|id| teardown("session/delete", json!({"sessionId":id})));
+            .is_some_and(|id| teardown(end_method, json!({"sessionId":id})));
         // Always disconnect, even when deletion isn't supported. Only an
         // acknowledged clean detach makes the sidecar eligible for reuse.
         let detached = teardown("client/disconnect", Value::Null);
-        if !deleted || !detached {
-            tracing::debug!(deleted, detached, "private engine will not be reused");
+        if !ended || !detached {
+            tracing::debug!(
+                end_method,
+                ended,
+                detached,
+                "private engine will not be reused"
+            );
         }
-        deleted && detached
+        ended && detached
     }
 
     // Stick to the selected transport and generation. A cancellation during
     // connect must never start a replacement process or use a saved session.
+    #[allow(clippy::too_many_arguments)]
     fn run_prompt(
         &self,
         workspace: &std::path::Path,
@@ -561,19 +671,24 @@ impl Lease {
         }: PrivatePrompt,
         server: Option<Value>,
         session: &Mutex<Option<String>>,
+        already_connected: bool,
     ) -> Result<(), AcpError> {
         self.check()?;
         let engine = &self.1.engine;
-        let runtime = AcpService::runtime_for(profile)?;
-        let params = IsolatedSession::connection_params(workspace, profile, &runtime, None);
         let timing = &self.1.timing;
-        let before = engine.generation();
-        let start = Instant::now();
-        engine.ensure_running()?;
-        timing.spawn.store(timing::micros(start), Ordering::Relaxed);
-        self.check()?;
-        let generation = engine.generation();
-        timing.reused.store(before == generation, Ordering::Relaxed);
+        let generation = if already_connected {
+            timing.reused.store(true, Ordering::Relaxed);
+            engine.generation()
+        } else {
+            let before = engine.generation();
+            let start = Instant::now();
+            engine.ensure_running()?;
+            timing.spawn.store(timing::micros(start), Ordering::Relaxed);
+            self.check()?;
+            let generation = engine.generation();
+            timing.reused.store(before == generation, Ordering::Relaxed);
+            generation
+        };
         let request = |method: &str, params| {
             self.check()?;
             let started = Instant::now();
@@ -587,7 +702,11 @@ impl Lease {
             timing.request(method, timing::micros(started));
             result
         };
-        request("client/connect", params)?;
+        if !already_connected {
+            let runtime = AcpService::runtime_for(profile)?;
+            let params = IsolatedSession::connection_params(workspace, profile, &runtime, None);
+            request("client/connect", params)?;
+        }
         let analysis = server.is_none();
         let mut options = json!({
             "resumeSessionId":null, "mcpServers":server.into_iter().collect::<Vec<_>>(), "trustedMcpTools":[],
@@ -826,6 +945,7 @@ impl EpisodeSession<'_> {
                         },
                         None,
                         &self.session,
+                        false,
                     )
                 }
             },
@@ -841,7 +961,8 @@ impl Drop for EpisodeSession<'_> {
     fn drop(&mut self) {
         // A complete local replay has no connection to tear down.
         if self.generation.is_some() || self.session.get_mut().is_ok_and(|id| id.is_some()) {
-            self.lease.disconnect(&self.session);
+            self.lease
+                .disconnect(&self.session, self.profile.kind == super::AgentKind::Codex);
         }
     }
 }
