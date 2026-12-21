@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
 
+assert.equal(process.argv[2], "app-server", "native Codex must start in app-server mode");
+
 const threadId = "native-steer-fixture-thread";
 const turnId = "native-steer-fixture-turn";
 const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\n");

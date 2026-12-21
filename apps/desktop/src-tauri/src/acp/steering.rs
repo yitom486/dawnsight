@@ -5,6 +5,11 @@ use std::sync::{
 
 use serde_json::Value;
 
+/// Only the opened handle can confirm in-turn injection. A queue starts a later turn.
+pub(super) fn allows_injection(opened: &Value) -> bool {
+    opened.pointer("/controls/steering").and_then(Value::as_str) == Some("inject")
+}
+
 #[derive(Default)]
 pub(super) struct SteeringGate {
     nonce: AtomicU64,
@@ -83,6 +88,20 @@ pub(super) fn confirms_live_turn(note: &Value, session_id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_explicit_session_injection_enables_steering() {
+        assert!(allows_injection(&json!({"controls":{"steering":"inject"}})));
+        for opened in [
+            json!({}),
+            json!({"capabilities":{"steering":"inject"}}),
+            json!({"controls":{"steering":"queue"}}),
+            json!({"controls":{"steering":true}}),
+            json!({"controls":{"steering":"unknown"}}),
+        ] {
+            assert!(!allows_injection(&opened));
+        }
+    }
 
     #[test]
     fn gate_rejects_unstarted_and_stale_turns() {

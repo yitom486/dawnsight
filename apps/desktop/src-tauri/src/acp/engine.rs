@@ -137,7 +137,6 @@ struct Shared {
     update_sink: Mutex<Option<mpsc::Sender<Value>>>,
     alive: AtomicBool,
     upstream_disconnected: AtomicBool,
-    steering_runtimes: Mutex<(u64, Vec<String>)>,
     /// Incremented on every fresh spawn. Lets the service tell a live
     /// engine from a respawned one holding no client or sessions.
     gen: AtomicU64,
@@ -162,7 +161,6 @@ impl SidecarEngine {
                 update_sink: Mutex::new(None),
                 alive: AtomicBool::new(false),
                 upstream_disconnected: AtomicBool::new(false),
-                steering_runtimes: Mutex::default(),
                 gen: AtomicU64::new(0),
             }),
         }
@@ -189,16 +187,6 @@ impl SidecarEngine {
     /// Current engine generation (0 = never spawned).
     pub fn generation(&self) -> u64 {
         self.shared.gen.load(Ordering::SeqCst)
-    }
-
-    pub fn supports_steering(&self, runtime: &str, generation: u64) -> bool {
-        self.shared
-            .steering_runtimes
-            .lock()
-            .ok()
-            .is_some_and(|capabilities| {
-                capabilities.0 == generation && capabilities.1.iter().any(|id| id == runtime)
-            })
     }
 
     /// Install the notification sink for the current call (prompt / load).
@@ -337,24 +325,6 @@ impl SidecarEngine {
                         match method {
                             "ready" => {
                                 tracing::info!("acp-engine ready");
-                            }
-                            "dawnsight/runtime_capabilities" => {
-                                if let Some(runtimes) =
-                                    value.pointer("/params/steering").and_then(Value::as_array)
-                                {
-                                    if let Ok(mut capabilities) = shared.steering_runtimes.lock() {
-                                        if generation >= capabilities.0 {
-                                            *capabilities = (
-                                                generation,
-                                                runtimes
-                                                    .iter()
-                                                    .filter_map(Value::as_str)
-                                                    .map(str::to_owned)
-                                                    .collect(),
-                                            );
-                                        }
-                                    }
-                                }
                             }
                             "session/update"
                             | "permission/request"

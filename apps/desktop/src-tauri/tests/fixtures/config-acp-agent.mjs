@@ -5,6 +5,7 @@ const [log, mode] = process.argv.slice(2);
 let model = "fixture-model";
 let effort = "high";
 let pendingQuestion = null;
+let pendingPermission = null;
 function configOptions() {
   const levels = model === "fixture-model-3" ? [] : model === "fixture-model-2" ? ["medium", "max"] : ["low", "high"];
   return [
@@ -19,6 +20,26 @@ function send(message) {
 }
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result: answer } = JSON.parse(line);
+  if (id === "fixture-permission" && !method && pendingPermission) {
+    const { promptId, sessionId } = pendingPermission;
+    pendingPermission = null;
+    send({ method: "session/update", params: { sessionId, update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DECISION:" + answer?.outcome?.optionId },
+    } } });
+    send({ id: promptId, result: { stopReason: "end_turn" } });
+    continue;
+  }
+  if (method === "session/prompt" && params.prompt?.some((block) => block.text === "fixture approval")) {
+    pendingPermission = { promptId: id, sessionId: params.sessionId };
+    send({ id: "fixture-permission", method: "session/request_permission", params: {
+      sessionId: params.sessionId, toolCall: { toolCallId: "check-approval", title: "Fixture read", kind: "read" },
+      options: [
+        { optionId: "yes", name: "Allow once", kind: "allow_once" },
+        { optionId: "no", name: "Reject once", kind: "reject_once" },
+      ],
+    } });
+    continue;
+  }
   if (id === "fixture-question" && !method && pendingQuestion) {
     const { promptId, sessionId } = pendingQuestion;
     pendingQuestion = null;
@@ -39,7 +60,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   appendFileSync(log, JSON.stringify({ method, params }) + "\n");
   if (id === undefined) continue;
   let result = {};
-  if (method === "initialize") result = { protocolVersion: 1, agentInfo: { name: "fixture", version: "1" }, agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } }, authMethods: [] };
+  if (method === "initialize") result = { protocolVersion: 1, agentInfo: { name: "fixture", version: "1" }, agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {}, delete: {} } }, authMethods: [] };
   if (method === "initialize" && mode === "av") {
     result.agentCapabilities.promptCapabilities = { image: true, audio: true };
   }

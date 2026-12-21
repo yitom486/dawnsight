@@ -109,13 +109,13 @@ pub struct LiveSession {
     /// Engine generation that owns this session. A respawned engine holds
     /// no client or sessions, so a stale generation invalidates it.
     pub engine_gen: u64,
+    inject_steering: bool,
 }
 
 #[derive(Clone)]
 struct AgentConnection {
     profile_id: String,
     runtime: EngineRuntime,
-    resolved_runtime: EngineRuntime,
     workspace: PathBuf,
     env: HashMap<String, String>,
     generation: u64,
@@ -281,8 +281,8 @@ impl AcpService {
             return status;
         }
         status.adapter_found = true;
-        // The engine runtime registry is the only lineup source: ids, names,
-        // launch specs and auth probes all come from `runtimes/list`. The app
+        // The engine runtime registry is the only lineup source. It supplies
+        // ids, names and auth probes, and owns built-in launch specs. The app
         // keeps no agent matrix of its own; anything the engine does not
         // report is not offered, so stale app-side copies can never resurface
         // as duplicate dropdown rows.
@@ -478,7 +478,7 @@ impl AcpService {
         workspace: &std::path::Path,
         profile: &super::model::AgentProfileInput,
         on_event: &mut dyn FnMut(AcpEvent),
-    ) -> Result<EngineRuntime, AcpError> {
+    ) -> Result<(), AcpError> {
         on_event(AcpEvent::Started);
         on_event(AcpEvent::Progress {
             message: format!("正在连接 Agent 运行时（{}）…", profile.name),
@@ -515,14 +515,7 @@ impl AcpService {
         let primary_result =
             self.call_with_updates("client/connect", build_params(runtime, fallback), on_event);
         match primary_result {
-            Ok(value) => {
-                let resolved = value
-                    .get("resolvedRuntime")
-                    .and_then(Value::as_str)
-                    .map(|id| EngineRuntime::Builtin(id.to_string()))
-                    .unwrap_or_else(|| runtime.clone());
-                Ok(resolved)
-            }
+            Ok(_) => Ok(()),
             Err(primary_error) => {
                 if let Some(fallback_id) = fallback {
                     tracing::warn!(
@@ -544,7 +537,7 @@ impl AcpService {
                         build_params(&fallback_runtime, None),
                         on_event,
                     );
-                    return fallback_result.map(|_| fallback_runtime).map_err(|error| {
+                    return fallback_result.map(|_| ()).map_err(|error| {
                         tracing::warn!(
                             code = ?error.code,
                             details = ?error.details,
@@ -615,6 +608,7 @@ impl AcpService {
             json!({
                 // The sidecar only requests PTC when the agent advertises it and codeMode is "on".
                 "codeMode": code_mode.wire_value(),
+                "permissionMode": "manual",
                 "resumeSessionId": resume_session_id,
                 "mcpServers": mcp_servers,
             }),
@@ -720,6 +714,7 @@ impl AcpService {
             profile_id: profile.id.clone(),
             cwd: workspace.to_path_buf(),
             model_options,
+            inject_steering: super::steering::allows_injection(&result),
             engine_gen: self.engine.generation(),
         };
         tracing::debug!(
@@ -778,12 +773,11 @@ impl AcpService {
         if let Ok(mut guard) = self.connected_runtime.lock() {
             *guard = None;
         }
-        let resolved_runtime = self.engine_connect(runtime, workspace, profile, on_event)?;
+        self.engine_connect(runtime, workspace, profile, on_event)?;
         if let Ok(mut guard) = self.connected_runtime.lock() {
             *guard = Some(AgentConnection {
                 profile_id: profile.id.clone(),
                 runtime: runtime.clone(),
-                resolved_runtime,
                 workspace: workspace.to_path_buf(),
                 env: profile.env.clone(),
                 generation: self.engine.generation(),
@@ -1200,15 +1194,9 @@ impl AcpService {
             })
             .map_err(|_| AcpError::internal(Some("spawn prompt worker failed")))?;
 
-        let active_runtime = self
-            .connected_runtime
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|conn| conn.resolved_runtime.clone()))
-            .unwrap_or_else(|| runtime.clone());
         let can_steer = kind == PromptKind::FreeChat
-            && matches!(&active_runtime, EngineRuntime::Builtin(id)
-                if self.engine.supports_steering(id, session.engine_gen));
+            && session.inject_steering
+            && session.engine_gen == self.engine.generation();
         let mut steering_lease = None;
         let mut full_text = super::turn::Reply::new(&session.session_id);
         let mut finished = false;
@@ -2147,6 +2135,7 @@ mod tests {
             profile_id: "opencode".to_string(),
             cwd: PathBuf::from("C:\\ghost"),
             model_options: None,
+            inject_steering: false,
             // Never-spawned engine sits at generation 0; any recorded
             // session from a dead engine is stale by construction.
             engine_gen: u64::MAX,
@@ -2365,6 +2354,7 @@ mod tests {
             profile_id: "antigravity-cli".to_string(),
             cwd: ws_a.clone(),
             model_options: None,
+            inject_steering: false,
             engine_gen: 1,
         };
 
@@ -2682,14 +2672,21 @@ mod tests {
                 "engine lineup missing {expected}: {ids:?}"
             );
         }
-        // Launch specs ride along (pool + UI spawn from these, not defaults).
+        // The registry returns product metadata. The sidecar resolves the
+        // executable at connect time (verified by the native Codex fixture).
         let codex = status
             .profiles
             .iter()
             .find(|profile| profile.id == "codex")
             .expect("codex entry");
-        assert!(!codex.command.trim().is_empty());
-        assert!(!codex.args.is_empty());
+        assert!(codex.command.is_empty() && codex.args.is_empty());
+        let profile = serde_json::from_value(serde_json::to_value(codex).unwrap()).unwrap();
+        let runtime = AcpService::runtime_for(&profile).unwrap();
+        assert_eq!(runtime, EngineRuntime::Builtin("codex-native".to_string()));
+        assert_eq!(
+            AcpService::acp_fallback_runtime_for(&runtime),
+            Some("codex-acp")
+        );
         service.close_session_for_shutdown();
     }
 
