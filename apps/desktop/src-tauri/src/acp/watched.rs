@@ -211,6 +211,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let turn = &self.1;
         let verified = turn.verified.load(Ordering::SeqCst);
+        let before_release = timing::micros(turn.started);
         let mut parked = false;
         if let Ok(mut slot) = self.0.current.lock() {
             if let Some(profile) = &turn.profile {
@@ -236,7 +237,10 @@ impl Drop for Lease {
                 target: "dawnsight::watched",
                 total_us = total,
                 prepare_us = turn.prepared.load(Ordering::Relaxed),
-                verify_us = if end == 0 { 0 } else { total.saturating_sub(end) },
+                verify_us = if end == 0 { 0 } else { before_release.saturating_sub(end) },
+                release_us = total.saturating_sub(before_release),
+                story_us = turn.timing.story.load(Ordering::Relaxed),
+                offer_us = turn.timing.offer.load(Ordering::Relaxed),
                 acp = %turn.timing.report(),
                 verified,
                 cancelled = turn.cancelled.load(Ordering::SeqCst),
@@ -284,6 +288,20 @@ impl Lease {
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn record_story(&self, start: Instant) {
+        self.1
+            .timing
+            .story
+            .store(timing::micros(start), Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_offer(&self, start: Instant) {
+        self.1
+            .timing
+            .offer
+            .fetch_add(timing::micros(start), Ordering::Relaxed);
     }
 
     /// Called after the host has checked the result and playback scope.

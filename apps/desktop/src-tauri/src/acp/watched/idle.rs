@@ -103,6 +103,38 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_requires_both_acknowledgements_and_consumes_the_session() {
+        let peer = r#"
+            const lines = require("readline").createInterface({input: process.stdin});
+            let session;
+            lines.on("line", line => {
+                const {id, method, params} = JSON.parse(line);
+                let success = false;
+                if (method === "session/delete") {
+                    if (session) process.exit(1);
+                    session = params.sessionId;
+                    success = session !== "delete-failed";
+                } else if (method === "client/disconnect") {
+                    success = !!session && session !== "disconnect-failed";
+                    session = undefined;
+                }
+                console.log(JSON.stringify({id, result: {success}}));
+            });
+        "#;
+        let engine = SidecarEngine::for_test("node".into(), vec!["-e".into(), peer.into()]);
+        engine.ensure_running().unwrap();
+        let turns = Arc::new(Turns::default());
+        let p = profile("a");
+        turns.idle.park(&engine, &p);
+        let lease = turns.acquire("q".into(), Some(&p)).unwrap();
+        for id in ["delete-failed", "disconnect-failed", "ok"] {
+            let session = Mutex::new(Some(id.to_owned()));
+            assert_eq!(lease.disconnect(&session), id == "ok");
+            assert!(session.into_inner().unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn expiry_only_reaps_idle_processes_and_never_crosses_profiles() {
         let idle = Arc::new(Idle::default());
         let p = profile("a");

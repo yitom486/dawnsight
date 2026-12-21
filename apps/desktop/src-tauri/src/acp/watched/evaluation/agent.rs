@@ -87,9 +87,7 @@ fn watched_evaluation_agent() {
             f.correct();
         }
         let sample = Sample::prepare(&f, case);
-        let lease = turns
-            .begin_question(case.id.to_owned(), &profiles)
-            .unwrap();
+        let lease = turns.begin_question(case.id.to_owned(), &profiles).unwrap();
         let start = Instant::now();
         let response = lease.ask(&profiles, &settings, sample.prompt, sample.catalog, None);
         let reads = lease.1.reads.lock().unwrap().clone();

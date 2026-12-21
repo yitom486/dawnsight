@@ -5,6 +5,8 @@ use std::sync::atomic::AtomicU64;
 #[derive(Default)]
 pub(super) struct Timing {
     pub(super) reused: AtomicBool,
+    pub(super) story: AtomicU64,
+    pub(super) offer: AtomicU64,
     pub(super) spawn: AtomicU64,
     pub(super) connect: AtomicU64,
     pub(super) open: AtomicU64,
