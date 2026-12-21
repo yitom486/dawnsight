@@ -312,13 +312,16 @@ fn archive_priority_requires_exact_authorized_live_dialogue_and_never_expands_lo
     let mut db = dawnsight_library::Database::open_in_memory().unwrap();
     db.record_playback([("local", false, 0, 2800), ("local", false, 4000, 200_000)])
         .unwrap();
-    let hints = HashMap::from([
-        ((0, 800, "背景台词0"), 901),
-        ((1000, 1800, "改过的台词"), 902),
-        ((2000, 2799, "背景台词2"), 903),
-        ((3000, 3800, "背景台词3"), 904),
-        ((195000, 195800, "背景台词195"), 905),
-    ]);
+    let hints = DialogueHints {
+        cues: HashMap::from([
+            ((0, 800, "背景台词0"), HintRef::Witness(901)),
+            ((1000, 1800, "改过的台词"), HintRef::Witness(902)),
+            ((2000, 2799, "背景台词2"), HintRef::Witness(903)),
+            ((3000, 3800, "背景台词3"), HintRef::Witness(904)),
+            ((195000, 195800, "背景台词195"), HintRef::Witness(905)),
+        ]),
+        aliases: Vec::new(),
+    };
     let prepare = |query: WatchedQuery, mode| {
         WatchedOffer::prepare(
             &f.snapshot,
@@ -332,16 +335,69 @@ fn archive_priority_requires_exact_authorized_live_dialogue_and_never_expands_lo
         .unwrap()
     };
     let strict = prepare(WatchedQuery::ask("小林"), WatchMode::Strict);
-    assert_eq!(strict.hint_ids().collect::<Vec<_>>(), [901]);
+    assert_eq!(
+        strict.hint_ids().collect::<Vec<_>>(),
+        [HintRef::Witness(901)]
+    );
     let input = cues(&strict.prompt());
     assert_eq!(input.len(), 96);
     assert_eq!(input[0]["quote"], "背景台词0");
     assert!(!strict.prompt().contains("改过的台词"));
     let again = prepare(WatchedQuery::ask("小林"), WatchMode::Rewatch);
-    assert_eq!(again.hint_ids().collect::<Vec<_>>(), [905, 901]);
+    assert_eq!(
+        again.hint_ids().collect::<Vec<_>>(),
+        [HintRef::Witness(905), HintRef::Witness(901)]
+    );
     let local = prepare(WatchedQuery::local("小林").unwrap(), WatchMode::Rewatch);
     assert_eq!(local.hint_ids().count(), 0);
     assert!(local.local_page(&f.active, 0).unwrap().is_none());
+
+    // Verified alias hints boost authorized live cues without leaking into
+    // the prompt text or affecting local literal search.
+    let mut alias_ep = episode("alias-boost", 1, 200, |i| match i {
+        21 => "投递地定在青屿，寄件人是周禾。".into(),
+        11 => "周岚把包裹寄到了北川。".into(),
+        _ => format!("背景对白{i}"),
+    });
+    alias_ep.snapshot.anchor.as_mut().unwrap().position_ms = 190_000;
+    let mut alias_db = dawnsight_library::Database::open_in_memory().unwrap();
+    alias_db
+        .record_playback([("local", false, 0, 200_000)])
+        .unwrap();
+    let alias_hints = DialogueHints {
+        cues: HashMap::new(),
+        aliases: vec![AliasHint {
+            id: 77,
+            term: "周禾",
+        }],
+    };
+    let boosted = WatchedOffer::prepare(
+        &alias_ep.snapshot,
+        &alias_ep.active,
+        &alias_ep.turn().revision,
+        WatchMode::Strict,
+        alias_db.watched("local").unwrap(),
+        &WatchedQuery::ask("阿禾最后把包裹寄到了哪里？"),
+        &alias_hints,
+    )
+    .unwrap();
+    assert_eq!(boosted.hint_ids().collect::<Vec<_>>(), [HintRef::Alias(77)]);
+    assert!(boosted.prompt().contains("投递地定在青屿，寄件人是周禾。"));
+    let local_alias = WatchedOffer::prepare(
+        &alias_ep.snapshot,
+        &alias_ep.active,
+        &alias_ep.turn().revision,
+        WatchMode::Strict,
+        alias_db.watched("local").unwrap(),
+        &WatchedQuery::local("阿禾").unwrap(),
+        &alias_hints,
+    )
+    .unwrap();
+    assert_eq!(local_alias.hint_ids().count(), 0);
+    assert!(local_alias
+        .local_page(&alias_ep.active, 0)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -396,9 +452,11 @@ fn watched_retrieval_comparison() {
         let mut recalled = 0;
         let mut total = 0;
         for (q, target) in cases {
-            let mut hints = HashMap::new();
+            let mut hints = DialogueHints::default();
             if step >= 1 && q.contains("小林") {
-                hints.insert((240_000, 240_800, "门铃响了。"), 7);
+                hints
+                    .cues
+                    .insert((240_000, 240_800, "门铃响了。"), HintRef::Witness(7));
             }
             let question = if step < 2 {
                 q.replace(['「', '」'], "")

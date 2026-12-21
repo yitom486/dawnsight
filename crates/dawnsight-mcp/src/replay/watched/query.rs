@@ -44,7 +44,7 @@ impl WatchedQuery {
         anchor: u64,
         coverage: &WatchCoverage,
         hints: &DialogueHints<'_>,
-    ) -> (Vec<Cue>, Vec<i64>) {
+    ) -> (Vec<Cue>, Vec<HintRef>) {
         if !self.is_local() {
             return rank::ranked(cues, &self.question, anchor, coverage, hints);
         }

@@ -46,8 +46,8 @@ pub use story_memory::{
     StoryArchiveSnapshot, StoryBatchWriteReport, StoryChapterSummary, StoryClaimInput,
     StoryClaimRecord, StoryClearReport, StoryEntityInput, StoryEntityRecord, StoryEvidenceInput,
     StoryEvidenceRecord, StoryItemOutcome, StoryMemoryWriteSummary, StoryQueryParams,
-    StoryQueryResult, UserStoryClaimUpdate, UserStoryEntityUpdate, USER_SOURCE_TAG,
-    VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
+    StoryQueryResult, UserStoryClaimUpdate, UserStoryEntityUpdate, WatchedCharacterAliasRow,
+    USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
     VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use subtitle_index::{

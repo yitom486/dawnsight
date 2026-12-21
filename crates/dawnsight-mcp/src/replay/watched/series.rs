@@ -83,7 +83,7 @@ impl SeriesOffer {
         Ok(Self { current, parts })
     }
 
-    pub fn hint_ids(&self) -> impl Iterator<Item = i64> + '_ {
+    pub fn hint_ids(&self) -> impl Iterator<Item = HintRef> + '_ {
         self.parts.iter().flat_map(|(_, part)| part.hint_ids())
     }
 

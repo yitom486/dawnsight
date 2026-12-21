@@ -8,8 +8,9 @@ mod watched;
 pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
 pub(crate) use watched::catalog;
 pub use watched::{
-    DialogueHints, FrameInbox, FrameRequest, SeriesOffer, SeriesPlan, WatchMode, WatchedCatalog,
-    WatchedOffer, WatchedPreview, WatchedQuery, LOCAL_PAGE_SIZE, MAX_WATCHED_RESPONSE_BYTES,
+    AliasHint, DialogueHints, FrameInbox, FrameRequest, HintRef, SeriesOffer, SeriesPlan,
+    WatchMode, WatchedCatalog, WatchedOffer, WatchedPreview, WatchedQuery, LOCAL_PAGE_SIZE,
+    MAX_WATCHED_RESPONSE_BYTES,
 };
 mod sources;
 #[cfg(test)]

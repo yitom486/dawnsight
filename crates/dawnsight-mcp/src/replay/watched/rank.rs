@@ -183,13 +183,73 @@ fn promote(hits: &mut Vec<usize>, i: usize, n: usize) -> bool {
     true
 }
 
+fn mentions_term(haystack_lower: &str, needle_lower: &str) -> bool {
+    if needle_lower.chars().count() < 2 {
+        return false;
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    haystack_lower.match_indices(needle_lower).any(|(i, _)| {
+        !(needle_lower.starts_with(word) && haystack_lower[..i].ends_with(word)
+            || needle_lower.ends_with(word)
+                && haystack_lower[i + needle_lower.len()..].starts_with(word))
+    })
+}
+
+fn alias_hits(
+    cues: &[Cue],
+    question: &str,
+    anchor: u64,
+    aliases: &[AliasHint<'_>],
+) -> Vec<(usize, i64)> {
+    if aliases.is_empty() {
+        return Vec::new();
+    }
+    let normalized: Vec<(i64, String)> = aliases
+        .iter()
+        .map(|a| (a.id, a.term.trim().to_lowercase()))
+        .filter(|(_, term)| term.chars().count() >= 2)
+        .collect();
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    let mut query_terms = HashSet::new();
+    terms(question, 2, |term| {
+        query_terms.insert(term.to_owned());
+    });
+    let mut matched: Vec<(usize, i64, usize)> = Vec::new();
+    for (i, cue) in cues.iter().enumerate() {
+        let lower = cue.text.to_lowercase();
+        let Some(&(alias_id, _)) = normalized
+            .iter()
+            .find(|(_, term)| mentions_term(&lower, term))
+        else {
+            continue;
+        };
+        let mut overlap = HashSet::new();
+        if !query_terms.is_empty() {
+            terms(&cue.text, 2, |term| {
+                if query_terms.contains(term) {
+                    overlap.insert(term.to_owned());
+                }
+            });
+        }
+        matched.push((i, alias_id, overlap.len()));
+    }
+    matched.sort_by_key(|&(i, _, overlap)| (Reverse(overlap), cues[i].end_ms.abs_diff(anchor)));
+    matched
+        .into_iter()
+        .take(6)
+        .map(|(i, id, _)| (i, id))
+        .collect()
+}
+
 pub(super) fn ranked(
     mut cues: Vec<Cue>,
     question: &str,
     anchor: u64,
     coverage: &WatchCoverage,
     hints: &DialogueHints<'_>,
-) -> (Vec<Cue>, Vec<i64>) {
+) -> (Vec<Cue>, Vec<HintRef>) {
     cues.sort_by_key(|c| c.start_ms);
     let mut near = (0..cues.len()).collect::<Vec<_>>();
     near.sort_by_key(|&i| cues[i].end_ms.abs_diff(anchor));
@@ -203,19 +263,36 @@ pub(super) fn ranked(
     for (n, i) in quoted_hits(&cues, question, &near).into_iter().enumerate() {
         promote(&mut hits, i, n);
     }
-    // A mark can prioritize an existing line, never supply a new quote.
-    // Keep the strongest literal hit first, then interleave up to four
-    // witnesses, nearest first. Only these dependencies need revalidation.
     let mut hint_ids = Vec::new();
-    if !hints.is_empty() {
+    let mut promoted_aliases = 0;
+    for (i, alias_id) in alias_hits(&cues, question, anchor, &hints.aliases) {
+        if promote(&mut hits, i, promoted_aliases) {
+            promoted_aliases += 1;
+            let token = HintRef::Alias(alias_id);
+            if !hint_ids.contains(&token) {
+                hint_ids.push(token);
+            }
+        }
+    }
+    // A mark or verified claim can prioritize an existing line, never supply
+    // a new quote. Keep the strongest literal hit first, then interleave up to
+    // four cues, nearest first. Only these dependencies need revalidation.
+    let mut promoted_cues = 0;
+    if !hints.cues.is_empty() {
         for &i in &near {
             let cue = &cues[i];
-            let Some(&id) = hints.get(&(cue.start_ms, cue.end_ms, cue.text.as_str())) else {
+            let Some(&id) = hints
+                .cues
+                .get(&(cue.start_ms, cue.end_ms, cue.text.as_str()))
+            else {
                 continue;
             };
-            if promote(&mut hits, i, hint_ids.len()) {
-                hint_ids.push(id);
-                if hint_ids.len() == 4 {
+            if promote(&mut hits, i, promoted_cues) {
+                promoted_cues += 1;
+                if !hint_ids.contains(&id) {
+                    hint_ids.push(id);
+                }
+                if promoted_cues == 4 {
                     break;
                 }
             }
