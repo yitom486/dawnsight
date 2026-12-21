@@ -101,9 +101,20 @@ impl Database {
         series: &str,
         scope: StorySpoilerScope,
     ) -> DatabaseResult<Vec<CharacterKnowledge>> {
+        self.character_knowledge_matching(series, scope, |_, _, _| true)
+    }
+
+    /// Only collect witnesses relevant to this question. Labels are hints,
+    /// not authorization: the caller must still verify each source and track.
+    pub fn character_knowledge_matching(
+        &self,
+        series: &str,
+        scope: StorySpoilerScope,
+        include: impl Fn(i64, &str, &str) -> bool,
+    ) -> DatabaseResult<Vec<CharacterKnowledge>> {
         let sql = format!(
             "SELECT k.id,k.claim_id,k.entity_id,k.season,k.episode,k.start_ms,k.end_ms,
-            k.media_key,k.choice_id,k.quote,c.revealed_season,c.revealed_episode,c.revealed_ms
+            k.media_key,k.choice_id,k.quote,c.revealed_season,c.revealed_episode,c.revealed_ms,e.display_name,c.title
             FROM story_character_knowledge k JOIN story_claims c ON c.id=k.claim_id
             JOIN story_entities e ON e.id=k.entity_id
             WHERE {VALID} AND k.fact={FACT} AND EXISTS (
@@ -117,8 +128,12 @@ impl Database {
             .map_err(|e| map_read_error("prepare character knowledge", e))?;
         let rows = stmt
             .query_map([series], |r| {
+                let id = r.get(0)?;
+                if !include(id, &r.get::<_, String>(13)?, &r.get::<_, String>(14)?) {
+                    return Ok(None);
+                }
                 let k = CharacterKnowledge {
-                    id: r.get(0)?,
+                    id,
                     claim_id: r.get(1)?,
                     entity_id: r.get(2)?,
                     season: r.get(3)?,

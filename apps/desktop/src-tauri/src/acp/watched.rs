@@ -1,5 +1,7 @@
 //! One private ACP connection per watched-dialogue question. Never install
 //! a chapter auto-approver or publish raw updates to the chat transcript.
+mod idle;
+mod timing;
 use super::{
     config,
     isolated::IsolatedSession,
@@ -115,6 +117,7 @@ impl Calls {
 pub(crate) struct Turns {
     current: Mutex<Option<Arc<Turn>>>,
     closed: AtomicBool,
+    idle: Arc<idle::Idle>,
 }
 
 struct Turn {
@@ -122,6 +125,13 @@ struct Turn {
     cancelled: AtomicBool,
     spend: Mutex<Spend>,
     engine: SidecarEngine,
+    profile: Option<super::AgentProfileInput>,
+    clean: AtomicBool,
+    timing: timing::Timing,
+    started: Instant,
+    prepared: std::sync::atomic::AtomicU64,
+    answered: std::sync::atomic::AtomicU64,
+    verified: AtomicBool,
     #[cfg(test)]
     reads: Mutex<Vec<String>>,
 }
@@ -130,6 +140,23 @@ pub(crate) struct Lease(Arc<Turns>, Arc<Turn>);
 
 impl Turns {
     pub fn begin(self: &Arc<Self>, id: String) -> Result<Lease, AcpError> {
+        self.acquire(id, None)
+    }
+
+    pub(crate) fn begin_question(
+        self: &Arc<Self>,
+        id: String,
+        profiles: &AgentProfilesHint,
+    ) -> Result<Lease, AcpError> {
+        let profile = AcpService::resolve_profile(profiles, Some(&profiles.active_profile_id))?;
+        self.acquire(id, Some(profile))
+    }
+
+    fn acquire(
+        self: &Arc<Self>,
+        id: String,
+        profile: Option<&super::AgentProfileInput>,
+    ) -> Result<Lease, AcpError> {
         let mut current = self.current.lock().map_err(|_| AcpError::internal(None))?;
         if self.closed.load(Ordering::SeqCst) {
             return Err(AcpError::cancelled());
@@ -137,11 +164,22 @@ impl Turns {
         if current.is_some() {
             return Err(AcpError::busy());
         }
+        let started = Instant::now();
+        let engine = profile
+            .and_then(|p| self.idle.checkout(p))
+            .unwrap_or_default();
         let turn = Arc::new(Turn {
             id,
             cancelled: AtomicBool::new(false),
             spend: Mutex::default(),
-            engine: SidecarEngine::new(),
+            engine,
+            profile: profile.cloned(),
+            clean: AtomicBool::default(),
+            timing: timing::Timing::default(),
+            started,
+            prepared: Default::default(),
+            answered: Default::default(),
+            verified: AtomicBool::default(),
             #[cfg(test)]
             reads: Mutex::default(),
         });
@@ -165,14 +203,45 @@ impl Turns {
                 turn.engine.shutdown();
             }
         }
+        self.idle.close();
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.1.engine.shutdown();
+        let turn = &self.1;
+        let verified = turn.verified.load(Ordering::SeqCst);
+        let mut parked = false;
         if let Ok(mut slot) = self.0.current.lock() {
+            if let Some(profile) = &turn.profile {
+                if verified
+                    && turn.clean.load(Ordering::SeqCst)
+                    && !turn.cancelled.load(Ordering::SeqCst)
+                    && !self.0.closed.load(Ordering::SeqCst)
+                    && turn.engine.is_alive()
+                {
+                    self.0.idle.park(&turn.engine, profile);
+                    parked = true;
+                }
+            }
             slot.take();
+        }
+        if !parked {
+            turn.engine.shutdown();
+        }
+        if turn.profile.is_some() {
+            let total = timing::micros(turn.started);
+            let end = turn.answered.load(Ordering::Relaxed);
+            tracing::info!(
+                target: "dawnsight::watched",
+                total_us = total,
+                prepare_us = turn.prepared.load(Ordering::Relaxed),
+                verify_us = if end == 0 { 0 } else { total.saturating_sub(end) },
+                acp = %turn.timing.report(),
+                verified,
+                cancelled = turn.cancelled.load(Ordering::SeqCst),
+                "watched question"
+            );
         }
     }
 }
@@ -217,6 +286,11 @@ impl Lease {
         }
     }
 
+    /// Called after the host has checked the result and playback scope.
+    pub(crate) fn verified(&self) {
+        self.1.verified.store(true, Ordering::SeqCst);
+    }
+
     pub fn ask(
         &self,
         profiles: &AgentProfilesHint,
@@ -225,7 +299,10 @@ impl Lease {
         catalog: WatchedCatalog,
         frames: Option<&mut FrameReader<'_>>,
     ) -> Result<String, AcpError> {
-        self.private_prompt(
+        self.1
+            .prepared
+            .store(timing::micros(self.1.started), Ordering::Relaxed);
+        let result = self.private_prompt(
             profiles,
             settings,
             PrivatePrompt {
@@ -235,7 +312,11 @@ impl Lease {
             },
             Some(catalog),
             frames,
-        )
+        );
+        self.1
+            .answered
+            .store(timing::micros(self.1.started), Ordering::Relaxed);
+        result
     }
 
     pub(crate) fn episode_session<'a>(
@@ -348,7 +429,15 @@ impl Lease {
             frames,
             analysis,
         );
-        self.disconnect(&session);
+        let cleanup = Instant::now();
+        let detached = self.disconnect(&session);
+        self.1
+            .timing
+            .cleanup
+            .store(timing::micros(cleanup), Ordering::Relaxed);
+        if !analysis && result.is_ok() && detached && self.1.profile.as_ref() == Some(profile) {
+            self.1.clean.store(true, Ordering::SeqCst);
+        }
         result
     }
 
@@ -415,35 +504,29 @@ impl Lease {
         result
     }
 
-    fn disconnect(&self, session: &Mutex<Option<String>>) {
+    fn disconnect(&self, session: &Mutex<Option<String>>) -> bool {
         let engine = &self.1.engine;
-        if engine.is_alive() {
-            let gen_id = engine.generation();
-            if let Some(id) = session.lock().ok().and_then(|mut slot| slot.take()) {
-                if let Err(error) = engine.request_on_generation(
-                    "session/delete",
-                    json!({"sessionId":id}),
-                    Duration::from_secs(2),
-                    gen_id,
-                ) {
-                    if error
-                        .details
-                        .as_deref()
-                        .is_some_and(|e| e.starts_with("engine -32601:"))
-                    {
-                        tracing::debug!("private session deletion unsupported, disconnecting");
-                    } else {
-                        tracing::warn!(code=?error.code,"private session cleanup unconfirmed");
-                    }
-                }
-            }
-            let _ = engine.request_on_generation(
-                "client/disconnect",
-                Value::Null,
-                Duration::from_secs(2),
-                gen_id,
-            );
+        if !engine.is_alive() {
+            return false;
         }
+        let generation = engine.generation();
+        let teardown = |method, params| {
+            engine
+                .request_on_generation(method, params, Duration::from_secs(2), generation)
+                .is_ok_and(|result| result["success"] == true)
+        };
+        let deleted = session
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .is_some_and(|id| teardown("session/delete", json!({"sessionId":id})));
+        // Always disconnect, even when deletion isn't supported. Only an
+        // acknowledged clean detach makes the sidecar eligible for reuse.
+        let detached = teardown("client/disconnect", Value::Null);
+        if !deleted || !detached {
+            tracing::debug!(deleted, detached, "private engine will not be reused");
+        }
+        deleted && detached
     }
 
     // Stick to the selected transport and generation. A cancellation during
@@ -465,11 +548,26 @@ impl Lease {
         let engine = &self.1.engine;
         let runtime = AcpService::runtime_for(profile)?;
         let params = IsolatedSession::connection_params(workspace, profile, &runtime, None);
+        let timing = &self.1.timing;
+        let before = engine.generation();
+        let start = Instant::now();
         engine.ensure_running()?;
+        timing.spawn.store(timing::micros(start), Ordering::Relaxed);
+        self.check()?;
         let generation = engine.generation();
-        let request = |method, params| {
+        timing.reused.store(before == generation, Ordering::Relaxed);
+        let request = |method: &str, params| {
             self.check()?;
-            engine.request_on_generation(method, params, Duration::from_secs(90), generation)
+            let started = Instant::now();
+            if method == "session/prompt" {
+                if let Ok(mut slot) = timing.prompt_start.lock() {
+                    *slot = Some(started);
+                }
+            }
+            let result =
+                engine.request_on_generation(method, params, Duration::from_secs(90), generation);
+            timing.request(method, timing::micros(started));
+            result
         };
         request("client/connect", params)?;
         let analysis = server.is_none();
@@ -618,8 +716,9 @@ impl Lease {
                     return Err(AcpError::bad_request("字幕补录不允许调用额外工具"));
                 }
                 calls.observe(update)?;
-                #[cfg(test)]
                 if update["sessionUpdate"] == "tool_call" {
+                    self.1.timing.tools.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
                     self.1
                         .reads
                         .lock()
@@ -629,7 +728,11 @@ impl Lease {
                 continue;
             }
             let stream = reply.get_or_insert_with(|| Reply::new(id.as_deref().unwrap_or_default()));
+            let first = stream.text.is_empty();
             stream.update(params);
+            if first && !stream.text.is_empty() {
+                self.1.timing.text();
+            }
             if stream.text.len()
                 > if analysis {
                     32768

@@ -166,10 +166,13 @@ async fn run(
     };
     // Register before dispatching blocking work so an immediate cancel
     // finds the request even when the worker queue is saturated.
-    let lease = app
-        .state::<AppState>()
-        .watched_chat
-        .begin(q.request_id.clone())?;
+    let state = app.state::<AppState>();
+    let lease = match &agent {
+        Some((profiles, _)) => state
+            .watched_chat
+            .begin_question(q.request_id.clone(), profiles)?,
+        None => state.watched_chat.begin(q.request_id.clone())?,
+    };
     let previous = {
         let state = app.state::<AppState>();
         let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
@@ -403,6 +406,7 @@ async fn run(
             return Err(search::expired());
         }
         let Some((preview, plan)) = answer else {
+            lease.verified();
             return Ok(None);
         };
         let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
@@ -416,6 +420,7 @@ async fn run(
             story,
             search: retrieval.search,
         }));
+        lease.verified();
         Ok(Some(ResultPreview {
             spend: lease.spend(),
             answer: preview,

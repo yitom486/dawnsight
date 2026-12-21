@@ -1706,7 +1706,6 @@ impl Repository<'_> {
                 }
             }
 
-            let evidence = self.load_claim_evidence(id, params_in.scope)?;
             if let Some(eid) = subject_id {
                 referenced_entity_ids.insert(eid);
             }
@@ -1731,13 +1730,14 @@ impl Repository<'_> {
                 occurred_ms,
                 confidence,
                 source_agent,
-                evidence,
+                evidence: Vec::new(),
             });
             if matched_claims.len() >= limit {
                 break;
             }
         }
 
+        self.populate_evidence(&mut matched_claims, params_in.scope)?;
         let has_filter = !requested_entity_keys.is_empty() || query_needle.is_some();
         let filtered_entities: Vec<StoryEntityRecord> = all_entities
             .into_iter()
@@ -1883,45 +1883,98 @@ impl Repository<'_> {
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
-    fn load_claim_evidence(
+    // One indexed lookup per batch, not one prepared statement execution per
+    // claim. Bind ids as JSON so the SQL and SQLite parameter count are fixed.
+    fn evidence_batch(
         &self,
-        claim_id: i64,
+        ids: &[i64],
         scope: StorySpoilerScope,
-    ) -> DatabaseResult<Vec<StoryEvidenceRecord>> {
+    ) -> DatabaseResult<HashMap<i64, Vec<StoryEvidenceRecord>>> {
         let mut stmt = self
             .connection
             .prepare_cached(
-                "SELECT season_number, episode_number, start_ms, end_ms, quote, media_type
+                "SELECT season_number, episode_number, start_ms, end_ms, quote, media_type, claim_id
                  FROM story_evidence
-                 WHERE claim_id = ?1
-                 ORDER BY season_number ASC, episode_number ASC, start_ms ASC",
+                 WHERE claim_id IN (SELECT value FROM json_each(?1))
+                 ORDER BY claim_id, season_number, episode_number, start_ms, id",
             )
             .map_err(|error| map_read_error("prepare story evidence query", error))?;
-        let rows = stmt
-            .query_map(params![claim_id], |row| {
-                Ok(StoryEvidenceRecord {
-                    season: u32::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
-                    episode: u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                    start_ms: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
-                    end_ms: row
-                        .get::<_, Option<i64>>(3)?
-                        .and_then(|v| u64::try_from(v).ok()),
-                    quote: row.get(4)?,
-                    media_type: row.get(5)?,
-                })
-            })
+        let mut rows = stmt
+            .query([serde_json::json!(ids).to_string()])
             .map_err(|error| map_read_error("query story evidence", error))?;
-        let mut items = Vec::new();
-        for row in rows {
-            let item = row.map_err(|error| map_read_error("read story evidence", error))?;
+        let mut grouped = HashMap::<i64, Vec<StoryEvidenceRecord>>::new();
+        let read = |e| map_read_error("read story evidence", e);
+        while let Some(row) = rows.next().map_err(read)? {
+            let item = StoryEvidenceRecord {
+                season: u32::try_from(row.get::<_, i64>(0).map_err(read)?).unwrap_or(0),
+                episode: u32::try_from(row.get::<_, i64>(1).map_err(read)?).unwrap_or(0),
+                start_ms: u64::try_from(row.get::<_, i64>(2).map_err(read)?).unwrap_or(0),
+                end_ms: row
+                    .get::<_, Option<i64>>(3)
+                    .map_err(read)?
+                    .and_then(|v| u64::try_from(v).ok()),
+                quote: row.get(4).map_err(read)?,
+                media_type: row.get(5).map_err(read)?,
+            };
             let cutoff_ms = item.end_ms.unwrap_or(item.start_ms);
             if scope.allows_moment(item.season, item.episode, item.start_ms)
                 && scope.allows_moment(item.season, item.episode, cutoff_ms)
             {
-                items.push(item);
+                let id = row.get::<_, i64>(6).map_err(read)?;
+                grouped.entry(id).or_default().push(item);
             }
         }
-        Ok(items)
+        Ok(grouped)
+    }
+
+    fn populate_evidence(
+        &self,
+        claims: &mut [StoryClaimRecord],
+        scope: StorySpoilerScope,
+    ) -> DatabaseResult<()> {
+        for chunk in claims.chunks_mut(256) {
+            let ids: Vec<_> = chunk.iter().map(|c| c.id).collect();
+            let mut by_id = self.evidence_batch(&ids, scope)?;
+            for claim in chunk {
+                claim.evidence = by_id.remove(&claim.id).unwrap_or_default();
+            }
+        }
+        Ok(())
+    }
+
+    /// Internal input to watched-dialogue validation, never a response. Include
+    /// every normalized title collision (even claims without a witness). The
+    /// host must check *all* evidence before deciding whether a title is unique.
+    pub fn load_witness_archive(
+        &self,
+        series: &str,
+        ids: &HashSet<i64>,
+    ) -> DatabaseResult<StoryArchiveSnapshot> {
+        let read = |e| map_read_error("read witness titles", e);
+        let tx = self.connection.unchecked_transaction().map_err(read)?;
+        let selected = {
+            let mut stmt = tx
+                .prepare("SELECT id, title FROM story_claims WHERE series_stable_id = ?1")
+                .map_err(read)?;
+            let mut rows = stmt.query([series]).map_err(read)?;
+            let mut labels = Vec::new();
+            let mut wanted = HashSet::new();
+            while let Some(row) = rows.next().map_err(read)? {
+                let id: i64 = row.get(0).map_err(read)?;
+                let key = normalize_story_key(&row.get::<_, String>(1).map_err(read)?);
+                if ids.contains(&id) {
+                    wanted.insert(key.clone());
+                }
+                labels.push((id, key));
+            }
+            labels
+                .into_iter()
+                .filter_map(|(id, key)| wanted.contains(&key).then_some(id))
+                .collect::<Vec<_>>()
+        };
+        let snapshot = self.archive_rows(series, StorySpoilerScope::FullSeries, Some(&selected))?;
+        tx.commit().map_err(read)?;
+        Ok(snapshot)
     }
 
     /// Load the full spoiler-filtered archive snapshot for the desktop 「剧情档案」 view.
@@ -1930,11 +1983,25 @@ impl Repository<'_> {
         series_stable_id: &str,
         scope: StorySpoilerScope,
     ) -> DatabaseResult<StoryArchiveSnapshot> {
+        self.archive_rows(series_stable_id, scope, None)
+    }
+
+    fn archive_rows(
+        &self,
+        series_stable_id: &str,
+        scope: StorySpoilerScope,
+        selected: Option<&[i64]>,
+    ) -> DatabaseResult<StoryArchiveSnapshot> {
         require_text(series_stable_id, "剧集标识不能为空")?;
         let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
 
+        let summary = if selected.is_some() {
+            "NULL"
+        } else {
+            "e.summary"
+        };
         let entity_sql = format!(
-            "SELECT e.id, e.kind, e.display_name, e.summary,
+            "SELECT e.id, e.kind, e.display_name, {summary},
                     e.first_seen_season, e.first_seen_episode, e.first_seen_ms, e.source
              FROM story_entities e
              WHERE e.series_stable_id = ?1 AND {ENTITY_SPOILER_WHERE_SQL}
@@ -1975,27 +2042,29 @@ impl Repository<'_> {
             entities.push(row.map_err(|error| map_read_error("read archive entity", error))?);
         }
 
-        let alias_sql = format!(
-            "SELECT a.entity_id, a.alias
-             FROM story_entity_aliases a
-             WHERE a.series_stable_id = ?1 AND {ALIAS_SPOILER_WHERE_SQL}
-             ORDER BY a.id ASC"
-        );
         let mut aliases_by_entity: HashMap<i64, Vec<String>> = HashMap::new();
-        let mut alias_stmt = self
-            .connection
-            .prepare(&alias_sql)
-            .map_err(|error| map_read_error("prepare archive aliases query", error))?;
-        let alias_rows = alias_stmt
-            .query_map(
-                params![series_stable_id, mode, max_s, max_e, max_ms],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .map_err(|error| map_read_error("query archive aliases", error))?;
-        for row in alias_rows {
-            let (entity_id, alias) =
-                row.map_err(|error| map_read_error("read archive alias", error))?;
-            aliases_by_entity.entry(entity_id).or_default().push(alias);
+        if selected.is_none() {
+            let alias_sql = format!(
+                "SELECT a.entity_id, a.alias
+                 FROM story_entity_aliases a
+                 WHERE a.series_stable_id = ?1 AND {ALIAS_SPOILER_WHERE_SQL}
+                 ORDER BY a.id ASC"
+            );
+            let mut alias_stmt = self
+                .connection
+                .prepare(&alias_sql)
+                .map_err(|error| map_read_error("prepare archive aliases query", error))?;
+            let alias_rows = alias_stmt
+                .query_map(
+                    params![series_stable_id, mode, max_s, max_e, max_ms],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )
+                .map_err(|error| map_read_error("query archive aliases", error))?;
+            for row in alias_rows {
+                let (entity_id, alias) =
+                    row.map_err(|error| map_read_error("read archive alias", error))?;
+                aliases_by_entity.entry(entity_id).or_default().push(alias);
+            }
         }
 
         let mut entity_name_by_id: HashMap<i64, String> = HashMap::new();
@@ -2015,15 +2084,17 @@ impl Repository<'_> {
                     c.confidence, c.source_agent
              FROM story_claims c
              WHERE c.series_stable_id = ?1 AND {CLAIM_SPOILER_WHERE_SQL}
+               AND (?6 IS NULL OR c.id IN (SELECT value FROM json_each(?6)))
              ORDER BY c.revealed_season DESC, c.revealed_episode DESC, c.revealed_ms DESC, c.id DESC"
         );
         let mut claim_stmt = self
             .connection
             .prepare(&claim_sql)
             .map_err(|error| map_read_error("prepare archive claims query", error))?;
+        let selection = selected.map(|ids| serde_json::json!(ids).to_string());
         let claim_rows = claim_stmt
             .query_map(
-                params![series_stable_id, mode, max_s, max_e, max_ms],
+                params![series_stable_id, mode, max_s, max_e, max_ms, selection],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -2074,7 +2145,6 @@ impl Repository<'_> {
             ) = row.map_err(|error| map_read_error("read archive claim", error))?;
             let subject_name = subject_id.and_then(|eid| entity_name_by_id.get(&eid).cloned());
             let object_name = object_id.and_then(|eid| entity_name_by_id.get(&eid).cloned());
-            let evidence = self.load_claim_evidence(id, scope)?;
             claims.push(StoryClaimRecord {
                 id,
                 kind,
@@ -2093,14 +2163,19 @@ impl Repository<'_> {
                 occurred_ms,
                 confidence,
                 source_agent,
-                evidence,
+                evidence: Vec::new(),
             });
         }
 
-        let indexed_subtitle_episodes =
-            self.count_indexed_subtitle_episodes(series_stable_id, scope)?;
-        let analyzed_chapter_episodes =
-            self.count_analyzed_chapter_episodes(series_stable_id, scope)?;
+        self.populate_evidence(&mut claims, scope)?;
+        let (indexed_subtitle_episodes, analyzed_chapter_episodes) = if selected.is_some() {
+            (0, 0)
+        } else {
+            (
+                self.count_indexed_subtitle_episodes(series_stable_id, scope)?,
+                self.count_analyzed_chapter_episodes(series_stable_id, scope)?,
+            )
+        };
 
         Ok(StoryArchiveSnapshot {
             entities,
@@ -2212,7 +2287,10 @@ impl Repository<'_> {
                 },
             )
             .map_err(|error| map_read_error("read updated story claim", error))?;
-        let evidence = self.load_claim_evidence(claim_id, StorySpoilerScope::FullSeries)?;
+        let evidence = self
+            .evidence_batch(&[claim_id], StorySpoilerScope::FullSeries)?
+            .remove(&claim_id)
+            .unwrap_or_default();
         Ok(StoryClaimRecord { evidence, ..row })
     }
 
@@ -2567,6 +2645,18 @@ mod tests {
             .load_story_archive("show", StorySpoilerScope::FullSeries)
             .unwrap();
         assert_eq!(all.claims.len(), 501);
+        for claim in &all.claims {
+            assert_eq!(claim.evidence.len(), 1);
+            assert_eq!(claim.evidence[0].episode, claim.revealed_episode);
+        }
+        let chosen = &all.claims[256];
+        let subset = db
+            .repository()
+            .load_witness_archive("show", &HashSet::from([chosen.id]))
+            .unwrap();
+        assert_eq!(subset.claims.len(), 1);
+        assert_eq!(subset.claims[0].id, chosen.id);
+        assert_eq!(subset.claims[0].evidence, chosen.evidence);
         let first = db
             .repository()
             .load_story_archive(

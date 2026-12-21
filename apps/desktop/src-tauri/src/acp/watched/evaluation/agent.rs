@@ -87,12 +87,14 @@ fn watched_evaluation_agent() {
             f.correct();
         }
         let sample = Sample::prepare(&f, case);
-        let lease = turns.begin(case.id.to_owned()).unwrap();
+        let lease = turns
+            .begin_question(case.id.to_owned(), &profiles)
+            .unwrap();
         let start = Instant::now();
         let response = lease.ask(&profiles, &settings, sample.prompt, sample.catalog, None);
         let reads = lease.1.reads.lock().unwrap().clone();
-        drop(lease);
         let mut result = json!({"fixture":env::var("DAWNSIGHT_EVAL_PEER").as_deref()==Ok("1"),"case":case.id,"tools":reads,"agent_ms":start.elapsed().as_millis(),
+            "acp":lease.1.timing.report(),
             "model_requested":settings.model_id,"prepare_us":sample.prepare_us,
             "mode":if case.mode()==WatchMode::Strict {"strict"} else {"rewatch"},
             "initial_hits":case.required.iter().filter(|p|sample.initial.contains(p)).count()});
@@ -108,6 +110,7 @@ fn watched_evaluation_agent() {
                     result["rejected"] = json!(reason);
                 }
                 Ok((selected, preview)) => {
+                    lease.verified();
                     result["citation_score"] = grade(case, &selected, &sample.initial);
                     result["review"] = json!({"question":case.question,"rubric":case.review,
                         "required":case.required,"segments":preview["segments"],
@@ -116,6 +119,7 @@ fn watched_evaluation_agent() {
             },
         }
         writeln!(report, "{result}").unwrap();
+        drop(lease);
         println!(
             "watched-agent {} calls={} ms={} valid={}",
             case.id,

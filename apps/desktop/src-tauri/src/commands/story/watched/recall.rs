@@ -105,7 +105,7 @@ impl StoryRecall {
         };
         let question = normalize_story_key(question);
         recall.witnesses = recall
-            .visible(db)?
+            .visible(db, Some(&question))?
             .into_iter()
             .filter(|(_, w)| {
                 mentions(&question, &w.actor) || (w.unique_title && mentions(&question, &w.title))
@@ -114,9 +114,18 @@ impl StoryRecall {
         Ok((!recall.witnesses.is_empty()).then_some(recall))
     }
 
-    fn visible(&self, db: &Database) -> Result<HashMap<i64, Witness>, LibraryError> {
+    fn visible(
+        &self,
+        db: &Database,
+        question: Option<&str>,
+    ) -> Result<HashMap<i64, Witness>, LibraryError> {
         let mut rows = db
-            .character_knowledge(&self.series, self.scope)
+            .character_knowledge_matching(&self.series, self.scope, |id, actor, title| {
+                match question {
+                    Some(q) => mentions(q, actor) || mentions(q, title),
+                    None => self.witnesses.contains_key(&id),
+                }
+            })
             .map_err(|e| map_db_error("read watched witnesses", e))?;
         rows.retain(|row| {
             self.tracks
@@ -134,11 +143,18 @@ impl StoryRecall {
                     .map_err(|e| map_db_error("read witness coverage", e))?,
             );
         }
-        let snapshot = Visibility {
+        let ids = rows.iter().map(|row| row.claim_id).collect();
+        let mut snapshot = db
+            .repository()
+            .load_witness_archive(&self.series, &ids)
+            .map_err(|e| map_db_error("load witness evidence", e))?;
+        // Filter the complete evidence of every candidate and title collision.
+        // Never assume that a matching name makes a claim visible.
+        Visibility {
             scope: self.scope,
             episodes,
         }
-        .archive(db, &self.series)?;
+        .filter(&mut snapshot);
         let mut names = HashSet::new();
         let mut ambiguous = HashSet::new();
         let mut actors = HashMap::new();
@@ -212,7 +228,7 @@ impl StoryRecall {
     }
 
     pub(crate) fn verify(&self, db: &Database) -> Result<(), LibraryError> {
-        let visible = self.visible(db)?;
+        let visible = self.visible(db, None)?;
         if self
             .witnesses
             .iter()
