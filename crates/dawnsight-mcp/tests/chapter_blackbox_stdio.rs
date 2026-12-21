@@ -2769,12 +2769,14 @@ fn watched_tools_are_turn_scoped_read_only_and_revocable() {
     let mut call = |tool: &str, args| driver.call(tool, args, "lookup", &mut log);
     let page = text_payload(&call(SEARCH, json!({"query":"ticket","limit":1})));
     assert_eq!(page["cues"][0]["ref"], "a");
+    assert_eq!(page["total"], 3);
     assert_eq!(page["nextOffset"], 1);
     let next = text_payload(&call(
         SEARCH,
         json!({"query":"ticket","season":1,"episode":1,"offset":page["nextOffset"]}),
     ));
     assert_eq!(next["cues"].as_array().unwrap().len(), 1);
+    assert_eq!(next["total"], 2);
     assert!(next["nextOffset"].is_null());
     let around = text_payload(&call(
         CONTEXT,
