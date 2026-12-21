@@ -267,6 +267,21 @@ pub struct StoryQueryResult {
     pub ambiguous_aliases: Vec<AmbiguousAliasNotice>,
 }
 
+/// Dated character and optional alias row for watched-dialogue host filtering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedCharacterAliasRow {
+    pub entity_id: i64,
+    pub display_name: String,
+    pub first_seen_season: u32,
+    pub first_seen_episode: u32,
+    pub first_seen_ms: u64,
+    pub alias_id: Option<i64>,
+    pub alias: Option<String>,
+    pub revealed_season: Option<u32>,
+    pub revealed_episode: Option<u32>,
+    pub revealed_ms: Option<u64>,
+}
+
 /// Full spoiler-filtered archive snapshot for the desktop 「剧情档案」 view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoryArchiveSnapshot {
@@ -1950,6 +1965,16 @@ impl Repository<'_> {
         series: &str,
         ids: &HashSet<i64>,
     ) -> DatabaseResult<StoryArchiveSnapshot> {
+        self.load_matching_claim_archive(series, |id, _| ids.contains(&id))
+    }
+
+    /// Load only claims matched by `include` plus all normalized title
+    /// collisions, with batched evidence and full entity visibility inputs.
+    pub fn load_matching_claim_archive(
+        &self,
+        series: &str,
+        include: impl Fn(i64, &str) -> bool,
+    ) -> DatabaseResult<StoryArchiveSnapshot> {
         let read = |e| map_read_error("read witness titles", e);
         let tx = self.connection.unchecked_transaction().map_err(read)?;
         let selected = {
@@ -1961,8 +1986,9 @@ impl Repository<'_> {
             let mut wanted = HashSet::new();
             while let Some(row) = rows.next().map_err(read)? {
                 let id: i64 = row.get(0).map_err(read)?;
-                let key = normalize_story_key(&row.get::<_, String>(1).map_err(read)?);
-                if ids.contains(&id) {
+                let title = row.get::<_, String>(1).map_err(read)?;
+                let key = normalize_story_key(&title);
+                if include(id, &title) {
                     wanted.insert(key.clone());
                 }
                 labels.push((id, key));
@@ -1972,9 +1998,68 @@ impl Repository<'_> {
                 .filter_map(|(id, key)| wanted.contains(&key).then_some(id))
                 .collect::<Vec<_>>()
         };
+        if selected.is_empty() {
+            tx.commit().map_err(read)?;
+            return Ok(StoryArchiveSnapshot {
+                entities: Vec::new(),
+                claims: Vec::new(),
+                indexed_subtitle_episodes: 0,
+                analyzed_chapter_episodes: 0,
+            });
+        }
         let snapshot = self.archive_rows(series, StorySpoilerScope::FullSeries, Some(&selected))?;
         tx.commit().map_err(read)?;
         Ok(snapshot)
+    }
+
+    /// Load dated character entities and their optional dated aliases for
+    /// host-side watch-coverage filtering and ambiguity checks.
+    pub fn load_watched_character_aliases(
+        &self,
+        series: &str,
+    ) -> DatabaseResult<Vec<WatchedCharacterAliasRow>> {
+        let read = |e| map_read_error("read watched character aliases", e);
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT e.id, e.display_name,
+                        e.first_seen_season, e.first_seen_episode, e.first_seen_ms,
+                        a.id, a.alias,
+                        a.revealed_season, a.revealed_episode, a.revealed_ms
+                 FROM story_entities e
+                 LEFT JOIN story_entity_aliases a
+                   ON a.entity_id = e.id AND a.series_stable_id = e.series_stable_id
+                 WHERE e.series_stable_id = ?1
+                   AND e.kind = 'character'
+                   AND e.first_seen_season IS NOT NULL
+                   AND e.first_seen_episode IS NOT NULL
+                   AND e.first_seen_ms IS NOT NULL
+                 ORDER BY e.id ASC, a.id ASC",
+            )
+            .map_err(read)?;
+        let rows = stmt
+            .query_map([series], |row| {
+                Ok(WatchedCharacterAliasRow {
+                    entity_id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    first_seen_season: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    first_seen_episode: u32::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                    first_seen_ms: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    alias_id: row.get(5)?,
+                    alias: row.get(6)?,
+                    revealed_season: row
+                        .get::<_, Option<i64>>(7)?
+                        .and_then(|v| u32::try_from(v).ok()),
+                    revealed_episode: row
+                        .get::<_, Option<i64>>(8)?
+                        .and_then(|v| u32::try_from(v).ok()),
+                    revealed_ms: row
+                        .get::<_, Option<i64>>(9)?
+                        .and_then(|v| u64::try_from(v).ok()),
+                })
+            })
+            .map_err(read)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(read)
     }
 
     /// Load the full spoiler-filtered archive snapshot for the desktop 「剧情档案」 view.

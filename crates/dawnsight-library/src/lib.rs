@@ -36,9 +36,9 @@ pub use database::{
     StoryMemoryWriteSummary, StoryQueryParams, StoryQueryResult, StorySpoilerScope,
     SubtitleCitation, SubtitleCueInput, SubtitleImport, SubtitleIndexSourceRecord, SubtitleLinks,
     SubtitleName, SubtitleSearchHit, SubtitleTitle, UserStoryClaimUpdate, UserStoryEntityUpdate,
-    WatchCoverage, WatchFeedItemRecord, CURRENT_SCHEMA_VERSION, SPOILER_LOOKAHEAD_GRACE_MS,
-    USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS,
-    VALID_EVIDENCE_MEDIA_TYPES,
+    WatchCoverage, WatchFeedItemRecord, WatchedCharacterAliasRow, CURRENT_SCHEMA_VERSION,
+    SPOILER_LOOKAHEAD_GRACE_MS, USER_SOURCE_TAG, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
+    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 pub use database::{ReportArchive, ReportVersion};
 pub use error::{LibraryError, LibraryErrorCode};

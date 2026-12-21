@@ -276,6 +276,82 @@ fn corrected_witness_invalidates_old_answer_even_with_live_subtitles() {
     assert!(f.prepare(case).1.is_none());
 }
 
+#[test]
+fn seeded_watched_alias_recalls_cross_episode_target_into_initial_offer() {
+    use dawnsight_library::{StoryAliasInput, StoryEntityInput};
+
+    let mut f = Fixture::new();
+    let case = CASES.iter().find(|c| c.id == "alias").unwrap();
+    let has_target = |offer: &SeriesOffer| {
+        let prompt = offer.prompt();
+        let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        assert_eq!(input["question"], case.question);
+        input["cues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cue| cue["quote"] == line((2, 21)))
+    };
+
+    // Baseline without alias memory: episode 2 line for 周禾 is not yet in initial cues.
+    let (before_offer, before_recall) = f.prepare(case);
+    assert!(before_recall.is_none());
+    assert!(!has_target(&before_offer));
+
+    // Unwatched future alias (revealed after strict anchor 200s) must stay hidden.
+    f.db.record_story_memory(
+        fixture::SERIES,
+        &[StoryEntityInput {
+            kind: "character".into(),
+            name: "周禾".into(),
+            aliases: vec![StoryAliasInput {
+                alias: "阿禾".into(),
+                revealed_season: Some(1),
+                revealed_episode: Some(2),
+                revealed_ms: Some(220_000),
+            }],
+            summary: Some("不应注入的档案摘要".into()),
+            first_seen_season: Some(1),
+            first_seen_episode: Some(1),
+            first_seen_ms: Some(8_000),
+            source: "chat".into(),
+        }],
+        &[],
+    )
+    .unwrap();
+    let (future_offer, future_recall) = f.prepare(case);
+    assert!(future_recall.is_none());
+    assert!(!has_target(&future_offer));
+
+    // Once the alias reveal is within watched coverage (S01E01 8s), the cross-episode
+    // target line enters the initial offer directly without mutating the user question.
+    f.db.record_story_memory(
+        fixture::SERIES,
+        &[StoryEntityInput {
+            kind: "character".into(),
+            name: "周禾".into(),
+            aliases: vec![StoryAliasInput {
+                alias: "阿禾".into(),
+                revealed_season: Some(1),
+                revealed_episode: Some(1),
+                revealed_ms: Some(8_000),
+            }],
+            summary: Some("不应注入的档案摘要".into()),
+            first_seen_season: Some(1),
+            first_seen_episode: Some(1),
+            first_seen_ms: Some(8_000),
+            source: "chat".into(),
+        }],
+        &[],
+    )
+    .unwrap();
+    let (after_offer, after_recall) = f.prepare(case);
+    let proof = after_recall.expect("watched alias should retain recall proof");
+    proof.verify(&f.db).unwrap();
+    assert!(!after_offer.prompt().contains("不应注入的档案摘要"));
+    assert!(has_target(&after_offer));
+}
+
 pub(super) fn desktop_binary() -> std::io::Result<std::path::PathBuf> {
     let path = std::env::var_os("DAWNSIGHT_MCP_COMMAND")
         .map(std::path::PathBuf::from)

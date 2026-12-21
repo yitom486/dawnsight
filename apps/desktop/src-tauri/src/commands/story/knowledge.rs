@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(count(900, "rewatch"), 1);
         // The same mark may rank only the exact selected track. A title
         // can match, but neither the summary nor a partial actor name can.
-        use crate::mcp::replay::WatchMode;
+        use crate::mcp::replay::{HintRef, WatchMode};
         let recall = |media: &str, track: &str, at, question: &str| {
             watched::StoryRecall::load(
                 &db,
@@ -485,8 +485,10 @@ mod tests {
         assert!(recall(&key, &choice, 2000, "甲找到什么").is_none());
         let proof = recall(&key, &choice, 2000, "线索是什么").unwrap();
         let hints = |ep| watched::StoryRecall::hints(Some(&proof), Some(ep));
-        assert!(hints((1, 2)).is_empty());
-        let id = hints((1, 1))[&(1000, 2000, "我知道了")];
+        assert!(hints((1, 2)).cues.is_empty());
+        let HintRef::Witness(id) = hints((1, 1)).cues[&(1000, 2000, "我知道了")] else {
+            panic!("expected witness hint");
+        };
         proof.verify(&db).unwrap();
         let mut hidden = initial;
         hidden.entities.clear();

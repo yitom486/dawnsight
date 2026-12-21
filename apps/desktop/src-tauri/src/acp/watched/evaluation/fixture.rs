@@ -16,7 +16,7 @@ use std::fs;
 pub(super) type Point = (u32, u64); // episode, second (season 1)
 pub(super) const ANCHOR: u64 = 200;
 pub(super) const LENGTH: u64 = 240;
-const SERIES: &str = "local:watched-evaluation";
+pub(super) const SERIES: &str = "local:watched-evaluation";
 
 pub(super) struct Case {
     pub id: &'static str,

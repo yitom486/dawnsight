@@ -15,9 +15,26 @@ pub use query::WatchedQuery;
 use serde_json::json;
 pub use series::{SeriesOffer, SeriesPlan};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HintRef {
+    Witness(i64),
+    Claim(i64),
+    Alias(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AliasHint<'a> {
+    pub id: i64,
+    pub term: &'a str,
+}
+
 /// Per-selected-track priorities. The caller verifies the archive and track.
 /// The replay boundary independently checks each complete live cue.
-pub type DialogueHints<'a> = HashMap<(u64, u64, &'a str), i64>;
+#[derive(Default)]
+pub struct DialogueHints<'a> {
+    pub cues: HashMap<(u64, u64, &'a str), HintRef>,
+    pub aliases: Vec<AliasHint<'a>>,
+}
 
 pub const LOCAL_PAGE_SIZE: usize = 6;
 const MAX_SELECTION: usize = LOCAL_PAGE_SIZE;
@@ -34,7 +51,7 @@ pub struct WatchedOffer {
     query: WatchedQuery,
     has_visible: bool,
     sampled: HashSet<String>,
-    hint_ids: Vec<i64>,
+    hint_ids: Vec<HintRef>,
     local: Vec<Cue>,
     // Only AI turns can publish a filtered, private lookup catalog.
     visible: Option<Vec<Cue>>,
@@ -95,7 +112,7 @@ impl WatchedOffer {
         })
     }
 
-    pub fn hint_ids(&self) -> impl Iterator<Item = i64> + '_ {
+    pub fn hint_ids(&self) -> impl Iterator<Item = HintRef> + '_ {
         self.hint_ids.iter().copied()
     }
 
