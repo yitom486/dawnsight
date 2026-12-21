@@ -1,6 +1,6 @@
 # Dawnsight — AI Video Reader
 
-> 当前版本 0.5.3 · Windows x64 / macOS arm64 / Linux x64
+> 最新正式版 [0.5.3](https://github.com/yitom486/dawnsight/releases/tag/v0.5.3) · 0.5.4 候选验证中 · Windows x64 / macOS arm64 / Linux x64
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 

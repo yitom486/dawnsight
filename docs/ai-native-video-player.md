@@ -277,8 +277,10 @@ python3 scripts/test-replay-desktop.py --research-cut
 
 ### ACP 回合、审批和用量
 
-Dawnsight 使用 [ACP Client 0.4.9](https://github.com/yitom486/acp-client/tree/a758a2d2fe8ccbed1a5413e888dc6dbe7901e2e9) 和 [Montree Chat 0.5.0](https://github.com/yitom486/montree-chat/tree/dbde125a25d644aa8a128cafbc454cd47519cad8)。升级后需重新构建内置边车。播放、搜索和手动笔记仍可独立工作。
+Dawnsight 使用 [TypeScript ACP Client 0.4.11](https://github.com/yitom486/acp-client/tree/af62a744c69640f4ab2e997483eee4898bcba584) 和 [Montree Chat 0.5.0](https://github.com/yitom486/montree-chat/tree/dbde125a25d644aa8a128cafbc454cd47519cad8)。升级后需重新构建内置边车。播放、搜索和手动笔记仍可独立工作。
 
+- [中途追加指令](../apps/desktop/src-tauri/src/acp/steering.rs)以新建或恢复会话返回的 `controls.steering` 为准。仅当值为 `inject` 且自由聊天收到本轮实时事件时开放。仅支持排队、能力未知或回放历史时不开放。会话结束后旧回合令牌失效。
+- 主聊天以 `permissionMode: "manual"` 启动边车会话，让审批请求交给 Dawnsight。应用继续按用户选择的审批模式处理，边车不额外记住授权。
 - [回合处理](../apps/desktop/src-tauri/src/acp/turn.rs)只接收当前会话的实时更新。明确要求撤回草稿的重试保留已完成消息和工具记录。后台结构化任务取最后一条回答继续做原有证据核验。报告切换模型后重新检查图像与原声能力。
 - [审批卡](../apps/desktop/src/features/acp/components/PermissionPrompt.tsx)可翻页核对同时到达的请求。回复按请求 ID 匹配，同名请求独立处理。断开连接或切换助手会清空待审批项，审批信息不随历史恢复。
 - [用量显示](../packages/chat-ui/src/spend.ts)按模型回报计算。缓存读写、新输入和输出分别统计，推理只计一次。窗口占用量不计入消耗。单步快照和部分请求缺失会标注，未上报时不估算。只有全部请求都提供累计费用才显示美元数，实际费用以服务商账单为准。

@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-## Current (0.5.3 — Monorepo workspace; player chain unchanged since Phase 1)
+## Current (0.5.4 — Monorepo workspace; player chain unchanged since Phase 1)
 
 Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
 - `apps/desktop/`：Tauri 2 桌面应用壳（React 前端 + `src-tauri` 原生窗口 / 命令胶水）

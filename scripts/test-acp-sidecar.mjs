@@ -83,17 +83,21 @@ async function call(method, params = {}) {
 try {
   assert.equal((await call("ping")).message, "pong");
   assert.equal(notes.find((n) => n.method === "ready")?.params.version, version);
-  const advertised = await waitNotice("dawnsight/runtime_capabilities");
-  assert.ok(advertised.params.steering.includes("codex-native"));
-  assert.ok(advertised.params.steering.includes("claude-native"));
-  assert.ok(!advertised.params.steering.includes("codex-acp"));
+  const checkControls = async (opened, steering) => {
+    const live = await call("session/capabilities", { sessionId: opened.sessionId });
+    assert.equal(live.sessionId, opened.sessionId);
+    assert.equal(opened.controls.steering, steering);
+    assert.deepEqual(live.controls, opened.controls);
+  };
   assert.ok((await call("runtimes/list")).runtimes.some((runtime) => runtime.id === "codex-native"));
   const connect = (mode = "native") => call("client/connect", {
     runtime: "custom", workspaceRoot: workspace, hostCapabilities: { elicitation: { form: true, url: true } },
     customCommand: process.execPath, customArgs: [fixture, join(workspace, "fixture.ndjson"), mode],
   });
   assert.equal((await connect()).status, "connected");
-  const opened = await call("session/open", { mcpServers: [], codeMode: "on" });
+  await assert.rejects(call("session/open", { permissionMode: "invalid" }), /Invalid permissionMode/);
+  const opened = await call("session/open", { mcpServers: [], codeMode: "on", permissionMode: "manual" });
+  await checkControls(opened, "queue");
   const openedModes = () => readFileSync(join(workspace, "fixture.ndjson"), "utf8").trim().split("\n")
     .map((line) => JSON.parse(line))
     .filter((row) => row.method === "session/new" || row.method === "session/resume")
@@ -104,6 +108,18 @@ try {
   const prompt = (sessionId) => call("session/prompt", { sessionId, promptText: "fixture ping", timeoutMs: 5000 });
   assert.equal((await prompt(opened.sessionId)).result.stopReason, "end_turn");
   assert.ok(notes.some((n) => n.method === "session/update" && n.params.update?.content?.text === "ENGINE_OK"));
+  const approval = call("session/prompt", { sessionId: opened.sessionId, promptText: "fixture approval", timeoutMs: 10000 });
+  try {
+    const request = (await waitNotice("permission/request")).params;
+    assert.equal(request.sessionId, opened.sessionId);
+    const decision = { requestId: request.requestId, outcome: { outcome: "selected", optionId: "no" } };
+    await call("permission/respond", decision);
+    assert.equal((await approval).result.stopReason, "end_turn");
+    await waitNotice("session/update", (p) => p.sessionId === opened.sessionId && p.update?.content?.text === "DECISION:no");
+    await assert.rejects(call("permission/respond", decision), /-32007/);
+  } finally {
+    void approval.catch(() => {});
+  }
   const waiting = call("session/prompt", { sessionId: opened.sessionId, promptText: "fixture question", timeoutMs: 10000 });
   try {
     const question = (await waitNotice("elicitation/request")).params;
@@ -120,6 +136,7 @@ try {
   assert.equal((await connect()).status, "connected");
   const resumed = await call("session/open", { resumeSessionId: opened.sessionId, mcpServers: [] });
   assert.equal(resumed.restoreMethod, "resume");
+  await checkControls(resumed, "queue");
   assert.equal(resumed.sessionId, opened.sessionId);
   assert.equal((await prompt(resumed.sessionId)).result.stopReason, "end_turn");
   await call("client/disconnect");
@@ -146,12 +163,17 @@ try {
   if (nativeSteeringFixtureAvailable) {
     await call("client/disconnect");
     assert.equal((await call("client/connect", { runtime: "codex-native", workspaceRoot: workspace })).status, "connected");
-    const { sessionId, capabilities } = await call("session/open", {});
+    const codex = await call("session/open", { permissionMode: "manual" });
+    await checkControls(codex, "inject");
+    assert.equal(codex.controls.rewind, "conversation");
+    const { sessionId, capabilities } = codex;
     assert.equal(capabilities.audioPromptSupport, "unsupported");
     for (const value of ["av", "text"]) {
       const selected = await call("session/set_config", { sessionId, configId: "model", value });
       assert.equal(selected.capabilities.audioPromptSupport, value === "av" ? "supported" : "unsupported");
       assert.equal(selected.capabilities.audioPrompts, value === "av");
+      const live = await call("session/capabilities", { sessionId });
+      assert.equal(live.capabilities.audioPrompts, value === "av");
     }
     await assert.rejects(call("session/steer", { sessionId, promptText: "not yet" }), /no steerable turn/i);
     const current = call("session/prompt", { sessionId, promptText: "start" });
@@ -163,7 +185,10 @@ try {
     await call("client/disconnect");
     console.log("Native Codex fixture: steering stayed within one turn; inactive turn rejected");
     assert.equal((await call("client/connect", { runtime: "claude-native", workspaceRoot: workspace })).status, "connected");
-    const claude = await call("session/open", {});
+    await assert.rejects(call("session/capabilities", { sessionId }), /-32004/);
+    const claude = await call("session/open", { permissionMode: "manual" });
+    await checkControls(claude, "inject");
+    assert.equal(claude.controls.rewind, "files");
     const claudeTurn = call("session/prompt", { sessionId: claude.sessionId, promptText: "start" });
     await waitNotice("session/update", (params) => params.sessionId === claude.sessionId && params.update?.kind === "quota");
     await waitNotice("session/update", (params) => params.update?.content?.text === "CLAUDE_STEER_READY");
