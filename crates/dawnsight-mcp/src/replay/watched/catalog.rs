@@ -160,7 +160,7 @@ impl WatchedCatalog {
                 if !(1..=24).contains(&limit) || query.chars().count() > 120 {
                     return Err(INVALID.into());
                 }
-                let mut hits = self
+                let matches: Vec<_> = self
                     .lines
                     .iter()
                     .map(|line| &line.cue)
@@ -169,10 +169,13 @@ impl WatchedCatalog {
                             && episode.is_none_or(|e| Some(e) == c.episode)
                             && (query.is_empty() || c.quote.to_lowercase().contains(&query))
                     })
-                    .skip(offset);
-                let cues: Vec<_> = hits.by_ref().take(limit).collect();
-                let next = hits.next().and_then(|_| offset.checked_add(limit));
-                Ok(json!({"cues":cues,"nextOffset":next}))
+                    .collect();
+                let total = matches.len();
+                let cues: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
+                let next = offset
+                    .checked_add(cues.len())
+                    .filter(|&end| !cues.is_empty() && end < total);
+                Ok(json!({"cues":cues,"total":total,"nextOffset":next}))
             }
             TOOL_WATCHED_CONTEXT => {
                 let Context { key, radius } = serde_json::from_value(args).map_err(|_| INVALID)?;
@@ -225,7 +228,7 @@ struct Context {
 
 pub(crate) fn tool_json(name: &str) -> Option<Value> {
     let (description, schema) = match name {
-        TOOL_SEARCH_WATCHED => ("按时间搜索本轮已看台词。query 为不区分大小写的连续原文，省略可浏览。跨集时可按季或集筛选。nextOffset 为空表示末页。",json!({
+        TOOL_SEARCH_WATCHED => ("按关键词搜索本轮已看台词（不区分大小写，连续原文），返回命中页与已授权命中总数 total。已知相关原句 ref 时优先用 dawnsight_watched_context 展开前后句；非必要勿省略 query 逐页通读。跨集时可按季或集筛选，nextOffset 为空表示末页。",json!({
             "type":"object","additionalProperties":false,"properties":{
                 "query":{"type":"string","maxLength":120},"season":{"type":"integer","minimum":0},
                 "episode":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},
@@ -238,7 +241,7 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
                 "position":{"type":"string","enum":["early","middle","late"],"default":"middle"}
             }
         })),
-        TOOL_WATCHED_CONTEXT => ("按本轮初始或补查的 ref 查看同集同一连续已看区间的前后台词，radius 为每侧句数。",json!({
+        TOOL_WATCHED_CONTEXT => ("按本轮初始或补查的 ref 查看同集同一连续已看区间的前后台词，radius 为每侧句数（0–6），适合补全代词指代、动作结果与对话承接。",json!({
             "type":"object","additionalProperties":false,"required":["ref"],"properties":{
                 "ref":{"type":"string"},"radius":{"type":"integer","minimum":0,"maximum":6,"default":2}
             }
