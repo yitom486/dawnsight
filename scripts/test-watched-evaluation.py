@@ -56,6 +56,14 @@ def run(binary, home):
         raise RuntimeError("Unexpected fixture citation scores")
     if [r["tools"] for r in rows] != [[search], [search, context], [search]]:
         raise RuntimeError("Tool activity was not recorded accurately")
+    if [r["acp"]["tools"] for r in rows] != [1, 2, 1]:
+        raise RuntimeError("Timing counters differ from tool activity")
+    if [r["acp"]["reused"] for r in rows] != [False, True, True]:
+        raise RuntimeError("Expected one cold and two warm private questions")
+    if not (rows[0]["acp"]["connect_us"] > 0 and rows[1]["acp"]["connect_us"] == 0 and rows[2]["acp"]["connect_us"] == 0):
+        raise RuntimeError("Expected warm private Codex questions to skip reconnect")
+    if not all(r["acp"]["prompt_us"] > 0 and r["acp"]["first_text_us"] > 0 for r in rows):
+        raise RuntimeError("Missing per-question timing data")
     if [r["citation_score"]["outside_initial"] for r in rows] != [1, 1, 0]:
         raise RuntimeError("Unexpected number of supplemental citations")
     if not rows[0]["review"]["interpretation"] or not rows[2]["citation_score"]["abstained"]:

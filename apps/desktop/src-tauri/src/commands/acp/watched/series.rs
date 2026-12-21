@@ -249,6 +249,7 @@ pub(super) fn prepare(
         selected.push((ep, snapshot));
     }
     // Resolve all opaque tokens before considering any archive dependencies.
+    let story_start = std::time::Instant::now();
     let recall = if retrieval.query.is_local() {
         None
     } else {
@@ -262,6 +263,7 @@ pub(super) fn prepare(
         )
         .map_err(|_| invalid())?
     };
+    lease.record_story(story_start);
     let mut offers = Vec::new();
     for (ep, snapshot) in selected {
         lease.check()?;
@@ -279,6 +281,7 @@ pub(super) fn prepare(
             .watched(&media_key(file))
             .map_err(|_| invalid())?;
         let coverage = retrieval.coverage(coverage, file, catalog.resources.as_ref())?;
+        let offer_start = std::time::Instant::now();
         let offer = WatchedOffer::prepare(
             &snapshot,
             &media,
@@ -289,6 +292,7 @@ pub(super) fn prepare(
             &StoryRecall::hints(recall.as_ref(), Some(ep)),
         )
         .map_err(|_| invalid())?;
+        lease.record_offer(offer_start);
         if ep != current && !offer.has_visible_dialogue() {
             return Err(AcpError::bad_request(
                 "所选剧集中没有完整看过的台词，请调整范围",

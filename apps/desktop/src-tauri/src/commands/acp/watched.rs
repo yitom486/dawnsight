@@ -166,10 +166,13 @@ async fn run(
     };
     // Register before dispatching blocking work so an immediate cancel
     // finds the request even when the worker queue is saturated.
-    let lease = app
-        .state::<AppState>()
-        .watched_chat
-        .begin(q.request_id.clone())?;
+    let state = app.state::<AppState>();
+    let lease = match &agent {
+        Some((profiles, _)) => state
+            .watched_chat
+            .begin_question(q.request_id.clone(), profiles)?,
+        None => state.watched_chat.begin(q.request_id.clone())?,
+    };
     let previous = {
         let state = app.state::<AppState>();
         let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
@@ -273,6 +276,7 @@ async fn run(
             let coverage = db.watched(&media_key(&file)).map_err(|_| unreadable())?;
             let coverage =
                 retrieval.coverage(coverage, &file, app.path().resource_dir().ok().as_ref())?;
+            let story_start = std::time::Instant::now();
             let recall = if local {
                 None
             } else {
@@ -287,11 +291,13 @@ async fn run(
                 )
                 .map_err(|_| rejected())?
             };
+            lease.record_story(story_start);
             let visual_track = if q.allow_frames {
                 Some(track(&q.subtitle_choice_id).ok_or_else(rejected)?)
             } else {
                 None
             };
+            let offer_start = std::time::Instant::now();
             let mut offer = WatchedOffer::prepare(
                 &snapshot,
                 &media,
@@ -302,6 +308,7 @@ async fn run(
                 &StoryRecall::hints(recall.as_ref(), None),
             )
             .map_err(|_| AcpError::bad_request("无法核验本集字幕，请检查视频和所选字幕"))?;
+            lease.record_offer(offer_start);
             if !offer.has_visible_dialogue() {
                 return Err(AcpError::bad_request("当前范围内还没有完整看过的台词"));
             }
@@ -403,6 +410,7 @@ async fn run(
             return Err(search::expired());
         }
         let Some((preview, plan)) = answer else {
+            lease.verified();
             return Ok(None);
         };
         let mut slot = state.replays.watched.lock().map_err(|_| stale())?;
@@ -416,6 +424,7 @@ async fn run(
             story,
             search: retrieval.search,
         }));
+        lease.verified();
         Ok(Some(ResultPreview {
             spend: lease.spend(),
             answer: preview,
