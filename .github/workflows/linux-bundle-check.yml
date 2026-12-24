@@ -1,10 +1,8 @@
 name: Linux bundle check
 
-# Builds Linux packages without signing or publishing and checks
-# that the bundled acp-engine sidecar survives packaging: present, executable,
-# resolvable by ldd and able to start. v0.4.2 shipped without Linux because
-# linuxdeploy rewrote the sidecar's rpath and broke it; this catches that class
-# of failure without going through the release workflow.
+# Builds Linux packages without signing or publishing and checks that
+# bundled FFmpeg/ffprobe and libmpv survive packaging and no legacy Bun
+# acp-engine sidecar is shipped now that ACP runs in-process via turnforge.
 
 on:
   workflow_dispatch:
@@ -22,7 +20,7 @@ on:
       - "apps/desktop/src-tauri/tauri*.conf.json"
       - "apps/desktop/src-tauri/build.rs"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
-      - "scripts/build-acp-engine.mjs"
+      - "apps/desktop/src-tauri/src/acp/native_engine/**"
       - "package.json"
   push:
     branches: [master]
@@ -33,7 +31,7 @@ on:
       - "apps/desktop/src-tauri/tauri*.conf.json"
       - "apps/desktop/src-tauri/build.rs"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
-      - "scripts/build-acp-engine.mjs"
+      - "apps/desktop/src-tauri/src/acp/native_engine/**"
       - "package.json"
 
 permissions:
@@ -82,9 +80,6 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
-      - name: Build ACP engine sidecar
-        run: node scripts/build-acp-engine.mjs
-
       - name: Build Linux bundles
         working-directory: apps/desktop
         env:
@@ -95,7 +90,7 @@ jobs:
         if: inputs.include_rpm
         run: sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
 
-      - name: Check bundled acp-engine, FFmpeg and libmpv
+      - name: Check bundled FFmpeg, libmpv and absence of legacy acp-engine
         shell: bash
         env:
           CHECK_RPM: ${{ inputs.include_rpm && 'true' || 'false' }}
@@ -109,24 +104,11 @@ jobs:
 
           check_bundle() {
             local label="$1" root="$2"
-            local engine="$root/usr/share/dawnsight/acp-engine"
             local ffdir="$root/usr/lib/Dawnsight/ffmpeg"
             local mpvdir="$root/usr/lib/Dawnsight/mpv"
             echo "== $label"
-            if [ -e "$root/usr/bin/acp-engine" ]; then
-              echo "::error::$label still ships usr/bin/acp-engine (linuxdeploy will rewrite it)"
-              exit 1
-            fi
-            if [ ! -x "$engine" ]; then
-              echo "::error::$label is missing an executable usr/share/dawnsight/acp-engine"
-              exit 1
-            fi
-            ldd "$engine"
-            local out
-            out="$(timeout 20 "$engine" </dev/null 2>/dev/null || true)"
-            echo "$out" | head -3
-            if ! grep -q '"method":"ready"' <<<"$out"; then
-              echo "::error::$label acp-engine did not report ready"
+            if [ -e "$root/usr/bin/acp-engine" ] || [ -e "$root/usr/share/dawnsight/acp-engine" ]; then
+              echo "::error::$label unexpectedly ships legacy Bun acp-engine sidecar"
               exit 1
             fi
 

@@ -16,7 +16,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   let result = {};
   switch (method) {
     case "initialize":
-      result = { serverInfo: { name: "native-codex-fixture", version: "1.0.0" } };
+      result = { userAgent: "native-codex-fixture/1.0.0", serverInfo: { name: "native-codex-fixture", version: "1.0.0" } };
       break;
     case "model/list":
       result = { data: ["text", "av"].map((model) => ({
@@ -31,14 +31,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       result = { requiresOpenaiAuth: false };
       break;
     case "thread/start":
-      result = { thread: { id: threadId }, model: "text" };
+      result = {
+        thread: { id: threadId, cwd: params.cwd },
+        model: params.model || "text",
+        sandbox: { type: params.sandbox === "workspace-write" ? "workspaceWrite" : "readOnly" },
+        approvalPolicy: params.approvalPolicy,
+      };
+      break;
+    case "thread/unsubscribe":
+      result = { status: "unsubscribed" };
       break;
     case "turn/start":
       assert.equal(active, false);
       assert.equal(params.threadId, threadId);
       active = true;
-      result = { turn: { id: turnId } };
-      setTimeout(() => notice("item/agentMessage/delta", { threadId, turnId, delta: "STEER_READY" }), 30);
+      result = { turn: { id: turnId, status: "inProgress" } };
+      setTimeout(() => notice("item/agentMessage/delta", { threadId, turnId, itemId: "msg-1", delta: "STEER_READY" }), 30);
       break;
     case "turn/steer":
       assert.equal(active, true);
@@ -46,8 +54,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.expectedTurnId, turnId);
       assert.equal(params.input[0].text, "only this chapter");
       active = false;
+      result = { turnId };
       setTimeout(() => {
-        notice("item/agentMessage/delta", { threadId, turnId, delta: "STEER_APPLIED" });
+        notice("item/agentMessage/delta", { threadId, turnId, itemId: "msg-2", delta: "STEER_APPLIED" });
         notice("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
       }, 30);
       break;
