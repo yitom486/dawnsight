@@ -112,7 +112,9 @@ runs:
         path: |
           apps/desktop/src-tauri/native/ffmpeg/ffmpeg
           apps/desktop/src-tauri/native/ffmpeg/ffprobe
-        key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v2-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION', '.github/actions/setup-native-tools/build-ffmpeg.sh') }}
+          apps/desktop/src-tauri/native/ffmpeg/lib*.so*
+          apps/desktop/src-tauri/native/ffmpeg/runtime
+        key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v3-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION', '.github/actions/setup-native-tools/build-ffmpeg.sh') }}
 
     - name: Install pinned FFmpeg (macOS)
       if: inputs.platform == 'macos' && steps.ffmpeg-unix-cache.outputs.cache-hit != 'true'
@@ -144,7 +146,7 @@ runs:
       run: |
         set -euo pipefail
         sudo apt-get update
-        sudo apt-get install -y nasm pkg-config libssl-dev libbz2-dev zlib1g-dev \
+        sudo apt-get install -y nasm pkg-config patchelf libssl-dev libbz2-dev zlib1g-dev \
           libjitterentropy3-dev libzstd-dev libwebp-dev libx265-dev libnuma-dev libaom-dev
         bash .github/actions/setup-native-tools/build-ffmpeg.sh
 
@@ -168,7 +170,9 @@ runs:
         path: |
           apps/desktop/src-tauri/native/ffmpeg/ffmpeg
           apps/desktop/src-tauri/native/ffmpeg/ffprobe
-        key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v2-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION', '.github/actions/setup-native-tools/build-ffmpeg.sh') }}
+          apps/desktop/src-tauri/native/ffmpeg/lib*.so*
+          apps/desktop/src-tauri/native/ffmpeg/runtime
+        key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v3-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION', '.github/actions/setup-native-tools/build-ffmpeg.sh') }}
 
     - name: Install libmpv (macOS)
       if: inputs.platform == 'macos'
@@ -179,8 +183,9 @@ runs:
       run: |
         brew install mpv pkg-config
         mkdir -p apps/desktop/src-tauri/native/mpv/runtime
-        # brew 的 libmpv*.dylib 多为指向 Cellar 的 symlink；tauri_build 打包资源时
-        # 跟随 symlink 可能 Permission denied。解引用成可读写实体文件。
+        # Stage only the single Mach-O install-name dylib (e.g. libmpv.2.dylib)
+        # so the bundle never ships duplicate copies of libmpv.dylib and libmpv.2.dylib.
+        # Link-time `-lmpv` resolves via pkg-config against Homebrew's lib dir.
         python3 - <<'PY'
         import os
         import shutil
@@ -191,18 +196,19 @@ runs:
         src = Path(prefix) / "lib"
         dst = Path("apps/desktop/src-tauri/native/mpv/runtime")
         dst.mkdir(parents=True, exist_ok=True)
-        staged = False
-        for path in sorted(src.glob("libmpv*.dylib")):
-            target = path.resolve()
-            out = dst / path.name
-            if out.exists() or out.is_symlink():
-                out.unlink()
-            shutil.copy2(target, out)
-            os.chmod(out, 0o755)
-            print(f"staged {out} <- {target} ({out.stat().st_size} bytes)")
-            staged = True
-        if not staged:
-            raise SystemExit(f"no libmpv*.dylib under {src}")
+        for old in dst.glob("libmpv*.dylib"):
+            old.unlink()
+        link_lib = src / "libmpv.dylib"
+        if not link_lib.exists():
+            raise SystemExit(f"missing {link_lib}")
+        otool_lines = subprocess.check_output(["otool", "-D", str(link_lib)], text=True).splitlines()
+        soname = Path(otool_lines[1].strip()).name if len(otool_lines) > 1 and otool_lines[1].strip() else link_lib.name
+        source = (src / soname) if (src / soname).exists() else link_lib
+        target = source.resolve()
+        out = dst / soname
+        shutil.copy2(target, out)
+        os.chmod(out, 0o755)
+        print(f"staged {out} <- {target} ({out.stat().st_size} bytes)")
         PY
         ls -la apps/desktop/src-tauri/native/mpv/runtime/
 
@@ -220,16 +226,16 @@ runs:
           libx11-dev \
           patchelf
         mkdir -p apps/desktop/src-tauri/native/mpv/runtime
-        shopt -s nullglob
-        staged=0
-        for lib in /usr/lib/x86_64-linux-gnu/libmpv.so*; do
-          # -L 解引用，避免把指向系统路径的 symlink 交给 tauri resources
-          cp -L "$lib" apps/desktop/src-tauri/native/mpv/runtime/
-          chmod a+rX "apps/desktop/src-tauri/native/mpv/runtime/$(basename "$lib")"
-          staged=1
-        done
-        if [ "$staged" -ne 1 ]; then
-          echo "no libmpv.so* found under /usr/lib/x86_64-linux-gnu" >&2
+        rm -f apps/desktop/src-tauri/native/mpv/runtime/libmpv.so*
+        # Stage only the ELF SONAME (e.g. libmpv.so.2) to avoid shipping three
+        # dereferenced copies (libmpv.so, libmpv.so.2, libmpv.so.2.5.0).
+        # Link-time `-lmpv` resolves via pkg-config / system libmpv-dev.
+        soname=$(readelf -d /usr/lib/x86_64-linux-gnu/libmpv.so \
+          | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -n 1)
+        if [ -z "$soname" ] || [ ! -e "/usr/lib/x86_64-linux-gnu/$soname" ]; then
+          echo "could not resolve libmpv SONAME under /usr/lib/x86_64-linux-gnu" >&2
           exit 1
         fi
+        cp -L "/usr/lib/x86_64-linux-gnu/$soname" "apps/desktop/src-tauri/native/mpv/runtime/$soname"
+        chmod a+rX "apps/desktop/src-tauri/native/mpv/runtime/$soname"
         ls -la apps/desktop/src-tauri/native/mpv/runtime/

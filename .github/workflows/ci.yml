@@ -43,8 +43,13 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
-      - name: Test resumable native dependency download
-        run: node --test scripts/fetch-pinned-archive.test.mjs
+      - name: Test utility and Agent harness scripts
+        run: >-
+          node --test
+          scripts/fetch-pinned-archive.test.mjs
+          scripts/test-acp-genui.test.mjs
+          scripts/test-acp-mcp-tool-priority.test.mjs
+          scripts/chapter-agent-e2e-fixture.test.mjs
 
       - name: Lint frontend and contracts
         run: bun run lint:all
@@ -128,6 +133,12 @@ jobs:
       - name: Run MCP stdio blackbox tests (Linux)
         if: matrix.platform == 'linux'
         run: cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
+
+      - name: Run offline watched-dialogue ACP evaluation (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          cargo build --locked -p dawnsight-app --bin dawnsight-app
+          python3 scripts/test-watched-evaluation.py
 
       - name: Run Rust unit tests (Windows / macOS)
         if: matrix.platform != 'linux'

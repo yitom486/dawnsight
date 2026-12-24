@@ -3,8 +3,7 @@
     "externalBin": [],
     "resources": {
       "native/mpv/runtime/": "mpv/",
-      "native/ffmpeg/ffprobe": "ffmpeg/ffprobe",
-      "native/ffmpeg/ffmpeg": "ffmpeg/ffmpeg"
+      "native/ffmpeg/runtime/": "ffmpeg/"
     },
     "linux": {
       "appimage": {
