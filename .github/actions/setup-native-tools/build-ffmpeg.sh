@@ -24,7 +24,7 @@ extract_source() {
 
 jobs=$(nproc)
 lib="/usr/lib/$(gcc -print-multiarch)"
-for codec in webp webpmux x265 numa aom; do
+for codec in webp webpmux x265 aom; do
   cp "$lib/lib$codec.a" "$prefix/lib/"
 done
 if [[ -f "$lib/libsharpyuv.a" ]]; then
@@ -72,7 +72,15 @@ for libpath in "$stage"/lib/lib*.so.*; do
   patchelf --force-rpath --set-rpath '$ORIGIN' "$out/$soname"
   staged_libs+=("$out/$soname")
 done
-[[ "${#staged_libs[@]}" -gt 0 ]] || { echo "No shared FFmpeg libraries staged" >&2; exit 1; }
+# Ubuntu's libnuma.a uses local-exec TLS (incompatible with -shared); bundle the
+# tiny (~52 KiB, libc-only) libnuma SONAME alongside libavcodec.so instead.
+numa_soname=$(readelf -d "$lib/libnuma.so" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -n 1)
+[[ -n "$numa_soname" && -e "$lib/$numa_soname" ]] || { echo "Missing libnuma SONAME under $lib" >&2; exit 1; }
+install -m 0755 "$(readlink -f "$lib/$numa_soname")" "$out/$numa_soname"
+strip --strip-unneeded "$out/$numa_soname"
+patchelf --force-rpath --set-rpath '$ORIGIN' "$out/$numa_soname"
+staged_libs+=("$out/$numa_soname")
+[[ "${#staged_libs[@]}" -gt 1 ]] || { echo "No shared FFmpeg libraries staged" >&2; exit 1; }
 
 for tool in ffmpeg ffprobe; do
   install -m 0755 "$stage/bin/$tool" "$out/$tool"
@@ -87,14 +95,14 @@ for bin in "$out/ffmpeg" "$out/ffprobe" "${staged_libs[@]}"; do
     exit 1
   fi
   deps=$(LD_LIBRARY_PATH="" ldd "$bin")
-  if grep -E 'not found|lib(x26[45]|aom|webp|sharpyuv|mp3lame|numa)' <<<"$deps"; then
+  if grep -E 'not found|lib(x26[45]|aom|webp|sharpyuv|mp3lame)' <<<"$deps"; then
     echo "Missing dependency or dynamically linked codec in $bin" >&2
     exit 1
   fi
-  # Every FFmpeg library dependency must resolve to our sibling $out directory.
-  if grep -E 'lib(avcodec|avformat|avfilter|avutil|swscale|swresample)\.so' <<<"$deps" \
+  # Every FFmpeg library and libnuma dependency must resolve to our sibling $out directory.
+  if grep -E 'lib(avcodec|avformat|avfilter|avutil|swscale|swresample|numa)\.so' <<<"$deps" \
       | grep -vF "=> $out/"; then
-    echo "FFmpeg library dependency escaped sibling directory in $bin" >&2
+    echo "Bundled library dependency escaped sibling directory in $bin" >&2
     exit 1
   fi
 done
