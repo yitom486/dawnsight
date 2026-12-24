@@ -1,4 +1,4 @@
-# Dawnsight 0.5.4
+# Dawnsight 0.5.5
 
 Dawnsight is distributed under the GNU General Public License version 3.
 See the accompanying GPL text (LICENSE in the repository) for terms and
@@ -6,8 +6,8 @@ the disclaimer of warranty. Third-party software retains its own licenses.
 
 ## Sources and build instructions
 
-- [Application source, lockfiles and build scripts](https://github.com/yitom486/dawnsight/tree/v0.5.4)
-  and [native tool setup](https://github.com/yitom486/dawnsight/tree/v0.5.4/.github/actions/setup-native-tools).
+- [Application source, lockfiles and build scripts](https://github.com/yitom486/dawnsight/tree/v0.5.5)
+  and [native tool setup](https://github.com/yitom486/dawnsight/tree/v0.5.5/.github/actions/setup-native-tools).
 - [mpv / libmpv](https://github.com/mpv-player/mpv/blob/master/Copyright)
   is normally GPL-2.0-or-later. Windows uses
   [mpv e8673660ab](https://github.com/mpv-player/mpv/tree/e8673660ab)
@@ -21,13 +21,13 @@ the disclaimer of warranty. Third-party software retains its own licenses.
   macOS uses [Martin Riedl](https://ffmpeg.martin-riedl.de/) builds of
   [FFmpeg 9.0.2](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz).
   Linux uses unmodified [FFmpeg 9.0.3](https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz).
-  [Source URLs and SHA-256 pins](https://github.com/yitom486/dawnsight/blob/v0.5.4/apps/desktop/src-tauri/native/ffmpeg/VERSION)
+  [Source URLs and SHA-256 pins](https://github.com/yitom486/dawnsight/blob/v0.5.5/apps/desktop/src-tauri/native/ffmpeg/VERSION)
   include x264 and LAME. Additional codec sources are
   [x265](https://bitbucket.org/multicoreware/x265_git), [WebP](https://chromium.googlesource.com/webm/libwebp/),
   [AOM](https://aomedia.googlesource.com/aom/) and [numactl](https://github.com/numactl/numactl).
   The build script records the platform packages and configure flags.
 
-## ACP Client 0.4.9 and Montree Chat 0.5.0
+## Turnforge 0.1.8, ACP Client 0.1.3, Agentpools 0.2.0 and Montree Chat 0.5.1
 
 MIT License
 

@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-## Current (0.5.4 — Monorepo workspace; player chain unchanged since Phase 1)
+## Current (0.5.5 — Monorepo workspace; player chain unchanged since Phase 1; in-process Rust turnforge ACP engine)
 
 Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
 - `apps/desktop/`：Tauri 2 桌面应用壳（React 前端 + `src-tauri` 原生窗口 / 命令胶水）

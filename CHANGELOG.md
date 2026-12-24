@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.5 — 原生 Rust Agent 引擎、安装包瘦身与视觉焕新
+
+- **原生 Rust Agent 引擎**。移除外部 Bun `acp-engine` sidecar，改用进程内 Rust 引擎（`turnforge 0.1.8` + `acp-client 0.1.3` + `agentpools 0.2.0`）。引擎启动开销降至微秒级，不再额外常驻独立 JS 进程，并修复 `antigravity-cli`、`pi-native` 等内置运行时的方言与协议路由。
+- **安装包瘦身**。去除 60–105 MiB 的 Bun sidecar 体积，优化 Linux 随包共享 FFmpeg 9.0.3 与单 SONAME `libmpv` 打包策略（`.deb` 降至约 44 MiB）。
+- **AI 聊天交互与新图标**。升级 Montree Chat（`@yitom/chat-core` / `@yitom/chat-session` / `@yitom/chat-ui`）至 `0.5.1`，改进自适应流式吐字、气泡伸缩与滚动跟随；焕新 Dawnsight 极光深海圆润 `|▶` 全平台应用图标与标题栏 Logo。
+- **升级提示**。从 0.5.4 升级沿用 SQLite 架构版本 12。从 0.5.1 或更早版本升级前请退出应用并备份媒体库。
+- **分发与源码**。提供 [Dawnsight 源码](https://github.com/yitom486/dawnsight/tree/v0.5.5)、[GPLv3 许可](https://github.com/yitom486/dawnsight/blob/v0.5.5/LICENSE)和[第三方组件及其源码入口](https://github.com/yitom486/dawnsight/blob/v0.5.5/THIRD_PARTY_NOTICES.md)。
+
 ## 0.5.4 — 已看问答与会话控制
 
 - **跨集查找**。提问时，已看范围内有原片证据的人物别名和剧情事实可帮助优先找到相关台词。同名有歧义或证据失效时不采用。手动台词搜索仍按原文匹配。
