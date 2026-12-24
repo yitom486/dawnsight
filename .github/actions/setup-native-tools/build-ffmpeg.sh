@@ -50,7 +50,7 @@ extract_source linux
   cd "$work/linux"
   ./configure --prefix="$stage" \
     --disable-autodetect --disable-doc --disable-debug --disable-ffplay \
-    --disable-avdevice --disable-postproc \
+    --disable-avdevice \
     --enable-shared --disable-static --enable-pic --pkg-config-flags=--static \
     --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
     --enable-gpl --enable-version3 --enable-zlib --enable-bzlib --enable-iconv --enable-openssl \
