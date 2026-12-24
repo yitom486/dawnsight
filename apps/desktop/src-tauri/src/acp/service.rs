@@ -264,7 +264,7 @@ impl AcpService {
             message: String::new(),
             hint: String::new(),
             responses_only_note:
-                "Agent 经由 acp-engine sidecar 连接，模型经 Codex config.toml（Responses API）。"
+                "Agent 经由内置 Rust turnforge 引擎连接，模型经 Codex config.toml（Responses API）。"
                     .to_string(),
             session_active: false,
             busy: self.busy.load(Ordering::SeqCst),

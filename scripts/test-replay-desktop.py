@@ -456,8 +456,7 @@ def run(home, visual_only=False, comparison=None, watched_visual=False, backfill
                XDG_CONFIG_HOME=str(home/"config"), XDG_CACHE_HOME=str(home/"cache"),
                XDG_DATA_HOME=str(home/"data"), XDG_STATE_HOME=str(home/"state"),
                PATH=f"{home}/bin:{DESKTOP}/src-tauri/native/ffmpeg:/usr/bin:/bin",
-               LC_ALL="C.UTF-8", RUST_LOG="info",
-               DAWNSIGHT_ACP_ENGINE=str(next((DESKTOP/"src-tauri/bin").glob("acp-engine-*-unknown-linux-gnu"))))
+               LC_ALL="C.UTF-8", RUST_LOG="info")
     with ThreadingHTTPServer(("127.0.0.1", 1421), Handler) as server:
         server.video = video
         server.recall = comparison == "recall"

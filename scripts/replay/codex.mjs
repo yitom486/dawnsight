@@ -137,7 +137,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "initialize" || method === "turn/start") {
     appendFileSync(process.env.DAWNSIGHT_TEST_MARKERS + "/agent-calls", "1");
   }
-  if (method === "initialize") result = { serverInfo: { name: "replay-test", version: "1" } };
+  if (method === "initialize") result = { userAgent: "replay-test/1.0.0", serverInfo: { name: "replay-test", version: "1" } };
   if (method === "model/list") result = { data: ["backfill","research"].some(f => existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + f)) ?
     ["large", "small"].map(model => ({
       id: model, model, displayName: model, description: model, isDefault: model === "large",
@@ -145,7 +145,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       defaultReasoningEffort: "low", inputModalities: ["text"], supportsPersonality: false,
     })) : [] };
   if (method === "account/read") result = { requiresOpenaiAuth: false };
-  if (method === "thread/start" || method === "thread/resume") result = { thread: { id: threadId } };
+  if (method === "thread/unsubscribe") result = { status: "unsubscribed" };
+  if (method === "thread/start" || method === "thread/resume") result = {
+    thread: { id: threadId, cwd: params.cwd },
+    model: params.model || "replay-model",
+    sandbox: { type: params.sandbox === "workspace-write" ? "workspaceWrite" : "readOnly" },
+    approvalPolicy: params.approvalPolicy,
+  };
   if (method === "thread/start") {
     sequence = 0;
     evidence = params.config?.mcp_servers?.["dawnsight-watched"];
@@ -416,9 +422,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       notify("error", { willRetry: true, message: "fixture_retry_details" });
       notify("item/started", { item });
       notify("item/agentMessage/delta", { itemId: item.id, delta });
-      notify("thread/tokenUsage/updated", { tokenUsage: { last: {
+      const usage = {
         inputTokens: 80, cachedInputTokens: 32, outputTokens: 21, reasoningOutputTokens: 7, totalTokens: 101,
-      } } });
+      };
+      notify("thread/tokenUsage/updated", { tokenUsage: { last: usage, total: usage } });
       notify("item/completed", { item: { ...item, text: delta } });
       send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
     }, 50);

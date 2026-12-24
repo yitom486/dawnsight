@@ -17,8 +17,10 @@ pkg-config = "0.3"
 [dependencies]
 dawnsight-core.workspace = true
 dawnsight-ai.workspace = true
-agentpools = "0.1.11"
-agentpools-acp-engine = "0.1.11"
+agentpools = "0.2.0"
+turnforge = { version = "0.1.8", default-features = false, features = ["native", "runtime-events", "runtime-mcp", "native-events"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+futures-util = "0.3"
 dawnsight-library.workspace = true
 dawnsight-notes.workspace = true
 dawnsight-player.workspace = true

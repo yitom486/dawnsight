@@ -291,10 +291,9 @@ mod tests {
         assert!(!fixture.root.join("unused.jsonl").exists());
     }
 
-    /// The bundled production acp-client adapter talks to a raw ACP fixture.
-    /// Explicit opt-in requires a built sidecar, but no credentials or network.
+    /// The in-process Rust turnforge engine talks to a local raw ACP fixture.
+    /// Requires no credentials, no network, and no external sidecar binary.
     #[test]
-    #[ignore = "requires built acp-engine; uses a local raw ACP fixture only"]
     fn config_discovery_real_engine_raw_acp_config_options() {
         let fixture = Fixture::new();
         let script =
@@ -304,10 +303,7 @@ mod tests {
             "activeProfileId": "fixture", "profiles": [{ "id": "fixture", "name": "Fixture", "kind": "Custom",
                 "command": node.to_string_lossy(), "args": [script.to_string_lossy(), fixture.root.join("raw.jsonl").to_string_lossy()], "env": {} }]
         })).expect("custom fixture profile");
-        let engine = SidecarEngine::for_test(
-            super::super::resolve_engine_path().expect("built engine"),
-            vec![],
-        );
+        let engine = SidecarEngine::new();
         let options = discover_with_engine(&hint, "fixture", &fixture.root, engine)
             .expect("raw ACP directory")
             .options;
@@ -337,7 +333,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires built acp-engine; uses a local raw ACP fixture only"]
     fn config_discovery_real_engine_model_dependent_effort_get_and_set() {
         let fixture = Fixture::new();
         let script =
@@ -346,12 +341,7 @@ mod tests {
             "activeProfileId": "fixture", "profiles": [{ "id": "fixture", "name": "Fixture", "kind": "Custom",
                 "command": which::which("node").expect("Node fixture"), "args": [script, fixture.root.join("dependent.jsonl")], "env": {} }]
         })).expect("profile");
-        let engine = || {
-            SidecarEngine::for_test(
-                super::super::resolve_engine_path().expect("built engine"),
-                vec![],
-            )
-        };
+        let engine = SidecarEngine::new;
         let discovered = discover_with_selection(
             &hint,
             "fixture",

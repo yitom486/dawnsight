@@ -110,14 +110,6 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
-      # tauri.conf.json bundles bin/acp-engine as an externalBin; the app's
-      # build script fails without it. Compiled from @yitom/acp-client.
-      - name: Build ACP engine sidecar
-        run: node scripts/build-acp-engine.mjs
-
-      - name: Exercise compiled ACP sidecar
-        run: node scripts/test-acp-sidecar.mjs
-
       - name: Check Rust formatting
         if: matrix.platform == 'linux'
         run: cargo fmt --all --check
@@ -125,6 +117,9 @@ jobs:
       - name: Run Rust unit tests (Linux)
         if: matrix.platform == 'linux'
         run: cargo test --workspace --lib
+
+      - name: Run native Rust ACP fixture tests
+        run: cargo test --locked -p dawnsight-app --test native_acp_engine -- --test-threads=1
 
       - name: Test delta updates and fallback (Linux)
         if: matrix.platform == 'linux'
@@ -183,7 +178,7 @@ jobs:
             apps/desktop/package.json \
             package.json bun.lock Cargo.lock ':(glob)**/Cargo.toml' \
             ':(glob)rust-toolchain*' .cargo/ \
-            scripts/build-acp-engine.mjs scripts/fetch-pinned-archive.mjs scripts/tauri-dev.mjs \
+            scripts/fetch-pinned-archive.mjs scripts/tauri-dev.mjs \
             .github/workflows/ci.yml .github/workflows/release.yml \
             .github/actions/setup-native-tools/); then
             echo '::warning::Could not inspect changes. Building Windows debug installers.'
@@ -265,11 +260,6 @@ jobs:
         run: bun install --frozen-lockfile
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
-
-      # tauri.conf.json bundles bin/acp-engine as an externalBin; the app's
-      # build script fails without it. Compiled from @yitom/acp-client.
-      - name: Build ACP engine sidecar
-        run: node scripts/build-acp-engine.mjs
 
       - name: Run online E2E (no cookies)
         working-directory: apps/desktop/src-tauri

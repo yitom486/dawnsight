@@ -1,12 +1,11 @@
-//! ACP chat backend over the `acp-engine` sidecar.
+//! ACP chat backend over the in-process `turnforge` Rust engine.
 //!
-//! The ACP wire protocol, agent adapters and process lifecycle live in
-//! `@yitom/acp-client` (compiled to `bin/acp-engine`); this module only
-//! translates between the engine's JSON-RPC and the long-standing `acp_*`
-//! Tauri surface the frontend already uses.
+//! The ACP wire protocol, native CLI adapters, and process lifecycle live in
+//! `turnforge` (`acp-client`); this module translates between the internal
+//! engine contract and the `acp_*` Tauri surface the frontend uses.
 
 pub mod adapter;
-mod config;
+pub(crate) mod config;
 pub mod context;
 pub mod discovery;
 pub mod engine;
@@ -15,6 +14,7 @@ pub mod error;
 pub mod isolated;
 pub mod mcp_control;
 pub mod model;
+mod native_engine;
 pub mod prompt_revision;
 pub mod quota;
 pub mod service;
@@ -28,7 +28,7 @@ pub(crate) mod watched;
 pub mod workspace;
 
 pub use context::VideoPromptContext;
-pub use engine::{engine_binary_present, resolve_engine_path, SidecarEngine};
+pub use engine::{engine_binary_present, SidecarEngine};
 pub use environment::SessionEnvironment;
 pub use error::{AcpError, AcpErrorCode};
 pub use model::{

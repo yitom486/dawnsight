@@ -41,7 +41,6 @@ def run(binary, home):
     env = dict(PATH=str(commands), HOME=str(home), TMPDIR=str(home), LC_ALL="C.UTF-8",
                DAWNSIGHT_WATCHED_REPORT=str(report), DAWNSIGHT_WATCHED_EVAL="3",
                DAWNSIGHT_TEST_MARKERS=str(home), DAWNSIGHT_EVAL_PEER="1",
-               DAWNSIGHT_ACP_ENGINE=str(next((ROOT / "apps/desktop/src-tauri/bin").glob("acp-engine-*-unknown-linux-gnu"))),
                DAWNSIGHT_MCP_COMMAND=str(ROOT / "target/debug/dawnsight-app"))
     if "LD_LIBRARY_PATH" in os.environ:
         env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]

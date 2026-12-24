@@ -36,9 +36,6 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": [
-      "bin/acp-engine"
-    ],
     "resources": {
       "../../../LICENSE": "licenses/Dawnsight-GPL-3.0.txt",
       "../../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
