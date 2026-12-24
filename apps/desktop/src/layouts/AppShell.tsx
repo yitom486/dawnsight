@@ -34,7 +34,7 @@ import { usePlayerStore, useUiStore } from "@/features/player";
 import { formatBytes, useUpdaterStore, type UpdaterPhase } from "@/features/updater";
 import { errorMessage } from "@/lib/format";
 import { getStartupNotice, revealLogDir, type SystemStartupNotice } from "@/lib/system";
-import dawnsightLogo from "../../src-tauri/icons/dawnsight-cat-source.png";
+import dawnsightLogo from "../../src-tauri/icons/dawnsight-logo.png";
 
 // Source and installers share one repo: release.yml publishes to its Releases.
 const RELEASES_URL = "https://github.com/yitom486/dawnsight/releases";

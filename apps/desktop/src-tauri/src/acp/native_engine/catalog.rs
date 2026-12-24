@@ -41,11 +41,11 @@ pub(super) fn list_runtimes() -> Value {
         entries.push(json!({
             "id": recipe.id,
             "name": display_name(recipe.id),
-            "command": found_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| recipe.program.unwrap_or("").to_string()),
-            "args": recipe.acp_args,
+            // Built-in runtimes return empty command/args so `AcpService::runtime_for`
+            // routes them through `EngineRuntime::Builtin` (preserving provider
+            // dialects such as `Dialect::Antigravity` and native protocols like Pi).
+            "command": "",
+            "args": [],
             "found": found,
             "looksLoggedIn": looks_logged_in,
             "authHint": auth_hint(recipe.id),

@@ -26,7 +26,7 @@
         "@tauri-apps/api": "^2",
         "@tauri-apps/plugin-dialog": "^2.7.2",
         "@tauri-apps/plugin-opener": "^2",
-        "@yitom/chat-ui": "0.5.0",
+        "@yitom/chat-ui": "0.5.1",
         "katex": "^0.16.27",
         "lucide-react": "^1.37.0",
         "pptxgenjs": "4.0.1",
@@ -61,9 +61,9 @@
       "dependencies": {
         "@dawnsight/contracts": "workspace:*",
         "@dawnsight/ui": "workspace:*",
-        "@yitom/chat-core": "0.5.0",
-        "@yitom/chat-session": "0.5.0",
-        "@yitom/chat-ui": "0.5.0",
+        "@yitom/chat-core": "0.5.1",
+        "@yitom/chat-session": "0.5.1",
+        "@yitom/chat-ui": "0.5.1",
         "lucide-react": "^1.37.0",
       },
       "devDependencies": {
@@ -757,13 +757,13 @@
 
     "@vitest/utils": ["@vitest/utils@3.2.7", "", { "dependencies": { "@vitest/pretty-format": "3.2.7", "loupe": "^3.1.4", "tinyrainbow": "^2.0.0" } }, "sha512-x6BDOd7dyo3PFLY3I9/HJ25X/6OurhGXk2/B9gOZNPF7XDVjeBK4k01lQE5uvDpbuheErh91qYuE1E2OEjK3Rw=="],
 
-    "@yitom/chat-core": ["@yitom/chat-core@0.5.0", "", { "dependencies": { "@yitom/contracts": "^0.5.0", "hast-util-sanitize": "^5.0.2", "remark-github-blockquote-alert": "^2.1.0" } }, "sha512-TNViSAB2m3N4Mvf23QvRAvm8x7ZDWM8EWR0I0d0p6X9JVeglbnCw5jh0bweajltC7MpfIuTp5FLSuAfOGwI7jw=="],
+    "@yitom/chat-core": ["@yitom/chat-core@0.5.1", "", { "dependencies": { "@yitom/contracts": "^0.5.1", "hast-util-sanitize": "^5.0.2", "remark-github-blockquote-alert": "^2.1.0" } }, "sha512-EeIdiBHJrxelfOI2YADi1bDEXrhBB0dgRrDfRhUUhKswDchdVRRWVubBJhSkezKHQbOinUH8SV0xuLrUCKTgIw=="],
 
-    "@yitom/chat-session": ["@yitom/chat-session@0.5.0", "", { "dependencies": { "@agentclientprotocol/sdk": "^1.9.0", "@yitom/chat-core": "^0.5.0", "@yitom/chat-ui": "^0.5.0", "@yitom/contracts": "^0.5.0" }, "peerDependencies": { "react": "^19.2.0", "react-dom": "^19.2.0" } }, "sha512-GR/+y2yWQ9SoQZckSTuXw2amgATeZx+TRYki5gK1CiKVLAIeaU+Lczjr/TffxK0AnDCQbpcb6zSGixWJAgxRzA=="],
+    "@yitom/chat-session": ["@yitom/chat-session@0.5.1", "", { "dependencies": { "@agentclientprotocol/sdk": "^1.9.0", "@yitom/chat-core": "^0.5.1", "@yitom/chat-ui": "^0.5.1", "@yitom/contracts": "^0.5.1" }, "peerDependencies": { "react": "^19.2.0", "react-dom": "^19.2.0" } }, "sha512-a/dgkpIBSFcVnwB4ClQuh5+jLclvkkUS1g+OiYfM7e3rcou/lPbzwHXR4jVpW3RPfsQWBHhw47U8/YNwOH/IBA=="],
 
-    "@yitom/chat-ui": ["@yitom/chat-ui@0.5.0", "", { "dependencies": { "@assistant-ui/react": "^0.15.27", "@base-ui-components/react": "^1.0.0-rc.0", "@streamdown/cjk": "^1.0.4", "@streamdown/code": "2.0.0", "@streamdown/math": "^1.0.3", "@streamdown/mermaid": "1.0.3", "@yitom/chat-core": "^0.5.0", "@yitom/contracts": "^0.5.0", "class-variance-authority": "^0.7.1", "clsx": "^2.1.1", "katex": "^0.16.47", "lucide-react": "^1.35.0", "mermaid": "^11.17.2", "rehype-raw": "^7.0.0", "rehype-sanitize": "^6.0.0", "remark-breaks": "^4.0.0", "remark-gfm": "^4.0.1", "streamdown": "^2.7.0", "tailwind-merge": "^3.6.0" }, "peerDependencies": { "@openuidev/react-lang": "^1.2.1", "react": "^19.2.0", "react-dom": "^19.2.0" }, "optionalPeers": ["@openuidev/react-lang"] }, "sha512-3NJ83InvhI+x2czUCRqDRsQso9pI9g6M/7szDSS81JgDqWgbPDN5ZVddaxDn1ixQrg2O1yoIDwt+yRz1wB2ATA=="],
+    "@yitom/chat-ui": ["@yitom/chat-ui@0.5.1", "", { "dependencies": { "@assistant-ui/react": "^0.15.27", "@base-ui-components/react": "^1.0.0-rc.0", "@streamdown/cjk": "^1.0.4", "@streamdown/code": "2.0.0", "@streamdown/math": "^1.0.3", "@streamdown/mermaid": "1.0.3", "@yitom/chat-core": "^0.5.1", "@yitom/contracts": "^0.5.1", "class-variance-authority": "^0.7.1", "clsx": "^2.1.1", "katex": "^0.16.47", "lucide-react": "^1.35.0", "mermaid": "^11.17.2", "rehype-raw": "^7.0.0", "rehype-sanitize": "^6.0.0", "remark-breaks": "^4.0.0", "remark-gfm": "^4.0.1", "streamdown": "^2.7.0", "tailwind-merge": "^3.6.0" }, "peerDependencies": { "@openuidev/react-lang": "^1.2.1", "react": "^19.2.0", "react-dom": "^19.2.0" }, "optionalPeers": ["@openuidev/react-lang"] }, "sha512-SF/LfmwNiuGlYbDftmHctcMcJxazBIwCjJkPp15r3YyUmCNpGXbnKvcHx4+0JoZ5NeoSkw4cJjj6dX3IvSbVEQ=="],
 
-    "@yitom/contracts": ["@yitom/contracts@0.5.0", "", {}, "sha512-kssGwzxj9q7nwKdFFIk6wpyHOZhPG52b4aGriTQC+wAb43tbdNOoj1cwUXyy9m4Ytw/73byIDMgamuBBxCN7DA=="],
+    "@yitom/contracts": ["@yitom/contracts@0.5.1", "", {}, "sha512-AmJjRGtCmHb64I8rQUxRLz//u14BCRIF/9aDCcibAD5+zvhX3zA3MuK2NWAFtPMGL6C7ajlXed+MdIDWczKspQ=="],
 
     "ansi-regex": ["ansi-regex@5.0.1", "", {}, "sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ=="],
 

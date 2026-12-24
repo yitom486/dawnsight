@@ -2633,16 +2633,13 @@ mod tests {
         assert!(events.is_empty());
     }
 
-    /// Live contract: the status lineup comes from the engine runtime
-    /// registry (ids, names, launch specs), never from a hardcoded matrix.
-    /// Needs the engine binary. Run explicitly (the suite skips it by default).
+    /// Live contract: the status lineup comes from the built-in Rust engine
+    /// runtime registry (ids, names, empty launch specs), never from a
+    /// hardcoded matrix, and custom-kind built-ins such as `antigravity-cli`
+    /// and `pi-native` route through `EngineRuntime::Builtin` so provider
+    /// dialects and native protocols stay intact.
     #[test]
-    #[ignore = "needs acp-engine binary (~30s)"]
     fn status_lineup_comes_from_engine_registry() {
-        if !super::super::engine::engine_binary_present() {
-            eprintln!("SKIP: acp-engine binary missing");
-            return;
-        }
         let service = AcpService::new();
         let hint = AgentProfilesHint {
             active_profile_id: "codex".to_string(),
@@ -2664,28 +2661,58 @@ mod tests {
             "gemini",
             "copilot",
             "opencode",
-            "opencode-v2",
-            "agy",
+            "antigravity-cli",
+            "pi-native",
         ] {
             assert!(
                 ids.contains(&expected),
                 "engine lineup missing {expected}: {ids:?}"
             );
         }
-        // The registry returns product metadata. The sidecar resolves the
-        // executable at connect time (verified by the native Codex fixture).
+        // The registry returns product metadata; the native engine resolves
+        // executables and provider dialects at connect time.
+        for profile_id in ["codex", "antigravity-cli", "pi-native"] {
+            let entry = status
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .unwrap_or_else(|| panic!("{profile_id} entry missing"));
+            assert!(
+                entry.command.is_empty() && entry.args.is_empty(),
+                "{profile_id} must expose empty command/args so runtime_for selects Builtin"
+            );
+        }
         let codex = status
             .profiles
             .iter()
             .find(|profile| profile.id == "codex")
             .expect("codex entry");
-        assert!(codex.command.is_empty() && codex.args.is_empty());
-        let profile = serde_json::from_value(serde_json::to_value(codex).unwrap()).unwrap();
-        let runtime = AcpService::runtime_for(&profile).unwrap();
+        let codex_input = serde_json::from_value(serde_json::to_value(codex).unwrap()).unwrap();
+        let runtime = AcpService::runtime_for(&codex_input).unwrap();
         assert_eq!(runtime, EngineRuntime::Builtin("codex-native".to_string()));
         assert_eq!(
             AcpService::acp_fallback_runtime_for(&runtime),
             Some("codex-acp")
+        );
+        let agy = status
+            .profiles
+            .iter()
+            .find(|profile| profile.id == "antigravity-cli")
+            .expect("antigravity-cli entry");
+        let agy_input = serde_json::from_value(serde_json::to_value(agy).unwrap()).unwrap();
+        assert_eq!(
+            AcpService::runtime_for(&agy_input).unwrap(),
+            EngineRuntime::Builtin("antigravity-cli".to_string())
+        );
+        let pi = status
+            .profiles
+            .iter()
+            .find(|profile| profile.id == "pi-native")
+            .expect("pi-native entry");
+        let pi_input = serde_json::from_value(serde_json::to_value(pi).unwrap()).unwrap();
+        assert_eq!(
+            AcpService::runtime_for(&pi_input).unwrap(),
+            EngineRuntime::Builtin("pi-native".to_string())
         );
         service.close_session_for_shutdown();
     }
