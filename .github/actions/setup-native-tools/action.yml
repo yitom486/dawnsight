@@ -208,6 +208,12 @@ runs:
         out = dst / soname
         shutil.copy2(target, out)
         os.chmod(out, 0o755)
+        # Keep the unversioned linker symlink in native/mpv/ (outside runtime/)
+        # so build.rs links -lmpv without bundling a second copy into Resources/mpv/.
+        link_dst = Path("apps/desktop/src-tauri/native/mpv/libmpv.dylib")
+        if link_dst.exists() or link_dst.is_symlink():
+            link_dst.unlink()
+        link_dst.symlink_to(link_lib.resolve())
         print(f"staged {out} <- {target} ({out.stat().st_size} bytes)")
         PY
         ls -la apps/desktop/src-tauri/native/mpv/runtime/

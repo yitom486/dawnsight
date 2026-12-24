@@ -63,7 +63,9 @@ fn link_unix_mpv(expected_name: &str) {
     let exact_local = mpv_dir.join(expected_name);
     if exact_local.is_file() {
         link_with_search_path(&mpv_dir);
-        stage_runtime_dir(&mpv_dir, &exact_local);
+        if find_file(&runtime_dir, expected_name).is_none() {
+            stage_runtime_dir(&mpv_dir, &exact_local);
+        }
         return;
     }
 

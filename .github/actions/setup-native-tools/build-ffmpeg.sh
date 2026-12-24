@@ -50,7 +50,6 @@ extract_source linux
   cd "$work/linux"
   ./configure --prefix="$stage" \
     --disable-autodetect --disable-doc --disable-debug --disable-ffplay \
-    --disable-avdevice \
     --enable-shared --disable-static --enable-pic --pkg-config-flags=--static \
     --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
     --enable-gpl --enable-version3 --enable-zlib --enable-bzlib --enable-iconv --enable-openssl \
@@ -100,7 +99,7 @@ for bin in "$out/ffmpeg" "$out/ffprobe" "${staged_libs[@]}"; do
     exit 1
   fi
   # Every FFmpeg library and libnuma dependency must resolve to our sibling $out directory.
-  if grep -E 'lib(avcodec|avformat|avfilter|avutil|swscale|swresample|numa)\.so' <<<"$deps" \
+  if grep -E 'lib(avcodec|avdevice|avformat|avfilter|avutil|swscale|swresample|numa)\.so' <<<"$deps" \
       | grep -vF "=> $out/"; then
     echo "Bundled library dependency escaped sibling directory in $bin" >&2
     exit 1
