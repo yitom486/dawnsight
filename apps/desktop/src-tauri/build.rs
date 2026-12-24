@@ -60,13 +60,17 @@ fn link_unix_mpv(expected_name: &str) {
     println!("cargo:rerun-if-changed={}", mpv_dir.display());
     println!("cargo:rerun-if-changed={}", runtime_dir.display());
 
-    if let Some(local) = find_file(&mpv_dir, expected_name) {
+    let exact_local = mpv_dir.join(expected_name);
+    if exact_local.is_file() {
         link_with_search_path(&mpv_dir);
-        stage_runtime_dir(&mpv_dir, &local);
+        if find_file(&runtime_dir, expected_name).is_none() {
+            stage_runtime_dir(&mpv_dir, &exact_local);
+        }
         return;
     }
 
-    if find_file(&runtime_dir, expected_name).is_some() {
+    let exact_runtime = runtime_dir.join(expected_name);
+    if exact_runtime.is_file() {
         link_with_search_path(&runtime_dir);
         return;
     }
@@ -76,6 +80,9 @@ fn link_unix_mpv(expected_name: &str) {
             println!("cargo:rustc-link-search=native={}", path.display());
         }
         println!("cargo:rustc-link-lib=dylib=mpv");
+        if find_file(&runtime_dir, expected_name).is_some() {
+            emit_unix_mpv_rpath();
+        }
         return;
     }
 
@@ -88,6 +95,10 @@ fn link_unix_mpv(expected_name: &str) {
 fn link_with_search_path(dir: &Path) {
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib=dylib=mpv");
+    emit_unix_mpv_rpath();
+}
+
+fn emit_unix_mpv_rpath() {
     if env::var("TARGET").unwrap_or_default().contains("darwin") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Resources/mpv");
     } else {

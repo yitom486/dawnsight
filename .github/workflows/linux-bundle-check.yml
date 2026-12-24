@@ -18,7 +18,9 @@ on:
     paths:
       - ".github/workflows/linux-bundle-check.yml"
       - ".github/workflows/release.yml"
+      - ".github/actions/setup-native-tools/**"
       - "apps/desktop/src-tauri/tauri*.conf.json"
+      - "apps/desktop/src-tauri/build.rs"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "scripts/build-acp-engine.mjs"
       - "package.json"
@@ -27,7 +29,9 @@ on:
     paths:
       - ".github/workflows/linux-bundle-check.yml"
       - ".github/workflows/release.yml"
+      - ".github/actions/setup-native-tools/**"
       - "apps/desktop/src-tauri/tauri*.conf.json"
+      - "apps/desktop/src-tauri/build.rs"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "scripts/build-acp-engine.mjs"
       - "package.json"
@@ -91,7 +95,7 @@ jobs:
         if: inputs.include_rpm
         run: sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
 
-      - name: Check bundled acp-engine
+      - name: Check bundled acp-engine, FFmpeg and libmpv
         shell: bash
         env:
           CHECK_RPM: ${{ inputs.include_rpm && 'true' || 'false' }}
@@ -101,10 +105,13 @@ jobs:
           appimage="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
           deb="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' -print -quit)"
           test -n "$appimage" && test -n "$deb"
+          ls -lh "$appimage" "$deb"
 
-          check_engine() {
+          check_bundle() {
             local label="$1" root="$2"
             local engine="$root/usr/share/dawnsight/acp-engine"
+            local ffdir="$root/usr/lib/Dawnsight/ffmpeg"
+            local mpvdir="$root/usr/lib/Dawnsight/mpv"
             echo "== $label"
             if [ -e "$root/usr/bin/acp-engine" ]; then
               echo "::error::$label still ships usr/bin/acp-engine (linuxdeploy will rewrite it)"
@@ -122,15 +129,28 @@ jobs:
               echo "::error::$label acp-engine did not report ready"
               exit 1
             fi
+
+            # Verify shared FFmpeg/ffprobe work even under AppImage's LD_LIBRARY_PATH.
+            du -sh "$ffdir" "$mpvdir"
+            ls -lh "$ffdir" "$mpvdir"
+            LD_LIBRARY_PATH="$root/usr/lib" node .github/actions/setup-native-tools/check-ffmpeg.mjs "$ffdir"
+
+            # Verify libmpv is staged as a single SONAME file (no duplicate copies).
+            local mpv_count
+            mpv_count=$(find "$mpvdir" -maxdepth 1 -name 'libmpv.so*' | wc -l)
+            if [ "$mpv_count" -ne 1 ]; then
+              echo "::error::$label expected exactly 1 libmpv.so* file in $mpvdir, found $mpv_count"
+              exit 1
+            fi
           }
 
           work="$(mktemp -d)"
           (cd "$work" && "$appimage" --appimage-extract >/dev/null)
-          check_engine "AppImage" "$work/squashfs-root"
+          check_bundle "AppImage" "$work/squashfs-root"
 
           debroot="$(mktemp -d)"
           dpkg-deb -x "$deb" "$debroot"
-          check_engine "deb" "$debroot"
+          check_bundle "deb" "$debroot"
 
           if [[ "$CHECK_RPM" == true ]]; then
             rpm_bundle="$(find "$bundle/rpm" -maxdepth 1 -name '*.rpm' -print -quit)"
@@ -139,5 +159,5 @@ jobs:
             ls -lh "$rpm_bundle"
             rpmroot="$(mktemp -d)"
             (cd "$rpmroot" && rpm2cpio "$rpm_bundle" | cpio -id --quiet --no-absolute-filenames)
-            check_engine "RPM" "$rpmroot"
+            check_bundle "RPM" "$rpmroot"
           fi
