@@ -14,6 +14,7 @@ import App, {
 // workspace state and the element identity that owns the native bounds queue.
 vi.mock("@/features/player", async () => ({
   useUiStore: (await import("@/features/player/uiStore")).useUiStore,
+  usePlayerStore: (await import("@/features/player/store")).usePlayerStore,
   usePlayerEvents: vi.fn(),
   usePlayerHotkeys: vi.fn(),
   useProgressPersistence: vi.fn(),

@@ -61,6 +61,12 @@ pub struct PlayerSnapshot {
     /// yt-dlp duration for UI only — not proof that mpv demux succeeded.
     #[serde(default)]
     pub duration_hint_ms: Option<u64>,
+    /// True when native GPU video renders beneath the transparent WebView (React owns overlays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlay: Option<bool>,
+    /// Positive values delay cues without changing the playback clock.
+    #[serde(default)]
+    pub subtitle_delay_ms: i32,
     pub error: Option<PlayerError>,
 }
 
@@ -77,6 +83,8 @@ impl PlayerSnapshot {
             source_kind: None,
             playback_format_id: None,
             duration_hint_ms: None,
+            underlay: None,
+            subtitle_delay_ms: 0,
             error: None,
             replay: None,
             revision: 0,
@@ -101,6 +109,8 @@ mod tests {
             source_kind: Some(MediaSourceKind::Remote),
             playback_format_id: Some("22".into()),
             duration_hint_ms: Some(60_000),
+            underlay: None,
+            subtitle_delay_ms: 0,
             error: None,
             replay: None,
             revision: 0,
@@ -157,6 +167,10 @@ pub enum PlayerEvent {
     Ended,
     Error {
         error: PlayerError,
+    },
+    /// Active subtitle lines sampled from the playback clock (Underlay mode).
+    SubtitlesChanged {
+        lines: Vec<String>,
     },
     /// A single click on the default native video zone, after Win32 arbitration.
     SurfaceClick,

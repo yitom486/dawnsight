@@ -1,0 +1,786 @@
+//! Cross-platform `wgpu` GPU video presenter thread for `AlhazenFrameSource`.
+//!
+//! Renders `VideoFrame::Yuv` (GPU planar YUV->RGB conversion) and
+//! `VideoFrame::Bgra` with exact aspect-ratio letterboxing into the native
+//! underlay surface without blocking the Tauri UI thread or `PlayerService`.
+
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use alhazen_core::color::ColorMatrix;
+use alhazen_core::decode::{PixelLayout, YuvFrame};
+use alhazen_core::VideoFrame;
+use bytemuck::{Pod, Zeroable};
+use dawnsight_player::AlhazenFrameSource;
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use wgpu::util::DeviceExt;
+
+use crate::player::error::{PlayerError, PlayerErrorCode};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct VideoUniforms {
+    scale: [f32; 2],
+    mode: u32,
+    matrix: u32,
+    full_range: u32,
+    srgb_output: u32,
+    _pad: [u32; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SurfaceBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+enum PresenterCmd {
+    SetBounds(SurfaceBounds),
+    Shutdown,
+}
+
+/// Platform hook invoked on the presenter thread right before configuring /
+/// presenting or hiding the surface (e.g. Wayland subsurface position + detach).
+pub(super) trait SurfaceHook: Send + 'static {
+    fn on_bounds(&mut self, bounds: SurfaceBounds);
+    fn on_hide(&mut self);
+}
+
+pub(super) struct NoopHook;
+impl SurfaceHook for NoopHook {
+    fn on_bounds(&mut self, _bounds: SurfaceBounds) {}
+    fn on_hide(&mut self) {}
+}
+
+pub(super) struct GpuPresenter {
+    tx: mpsc::Sender<PresenterCmd>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct RawSurfaceHandles {
+    display: RawDisplayHandle,
+    window: RawWindowHandle,
+}
+
+// SAFETY: Raw handles are created on the UI thread, transferred once to the
+// dedicated GPU presenter thread, and destroyed before the parent window closes.
+unsafe impl Send for RawSurfaceHandles {}
+
+impl GpuPresenter {
+    pub(super) fn spawn(
+        display: RawDisplayHandle,
+        window: RawWindowHandle,
+        frame_source: AlhazenFrameSource,
+        hook: Box<dyn SurfaceHook>,
+    ) -> Result<Self, PlayerError> {
+        let (tx, rx) = mpsc::channel();
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+        let handles = RawSurfaceHandles { display, window };
+
+        let thread = thread::Builder::new()
+            .name("dawnsight-gpu-presenter".into())
+            .spawn(move || {
+                let mut state = match GpuState::init(handles, hook) {
+                    Ok(state) => {
+                        let _ = init_tx.send(Ok(()));
+                        state
+                    }
+                    Err(err) => {
+                        let _ = init_tx.send(Err(err));
+                        return;
+                    }
+                };
+                state.run_loop(rx, frame_source);
+            })
+            .map_err(|err| {
+                PlayerError::new(
+                    PlayerErrorCode::NativeWindowError,
+                    "无法启动视频渲染线程",
+                    Some(err.to_string()),
+                )
+            })?;
+
+        match init_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx,
+                thread: Some(thread),
+            }),
+            Ok(Err(details)) => {
+                let _ = thread.join();
+                Err(PlayerError::new(
+                    PlayerErrorCode::NativeWindowError,
+                    "无法初始化原生 GPU 视频渲染器",
+                    Some(details),
+                ))
+            }
+            Err(err) => {
+                let _ = thread.join();
+                Err(PlayerError::new(
+                    PlayerErrorCode::NativeWindowError,
+                    "视频渲染线程异常退出",
+                    Some(err.to_string()),
+                ))
+            }
+        }
+    }
+
+    pub(super) fn set_bounds(&self, bounds: SurfaceBounds) {
+        let _ = self.tx.send(PresenterCmd::SetBounds(bounds));
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        let _ = self.tx.send(PresenterCmd::Shutdown);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for GpuPresenter {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TextureSpec {
+    mode: u32,
+    w: u32,
+    h: u32,
+    cw: u32,
+    ch: u32,
+}
+
+struct VideoTextures {
+    spec: TextureSpec,
+    tex_y: wgpu::Texture,
+    tex_u: wgpu::Texture,
+    tex_v: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+struct GpuState {
+    // Keep platform hook alive as long as the `wgpu::Surface` lives.
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform_buf: wgpu::Buffer,
+    textures: Option<VideoTextures>,
+    hook: Box<dyn SurfaceHook>,
+    visible: bool,
+    configured: bool,
+    last_pts: Option<Duration>,
+    last_video_size: (u32, u32),
+    dirty: bool,
+    srgb_output: bool,
+    // Keep instance last so surface drops before instance.
+    _instance: wgpu::Instance,
+}
+
+impl GpuState {
+    fn init(handles: RawSurfaceHandles, hook: Box<dyn SurfaceHook>) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        // SAFETY: Handles come from the live Tauri window/subsurface and are
+        // dropped before parent destruction via `GpuPresenter::shutdown`.
+        let surface = unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(handles.display),
+                    raw_window_handle: handles.window,
+                })
+                .map_err(|err| format!("create_surface_unsafe: {err}"))?
+        };
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|err| format!("request_adapter: {err}"))?;
+
+        let info = adapter.get_info();
+        tracing::info!(
+            adapter = %info.name,
+            backend = ?info.backend,
+            "wgpu underlay presenter adapter ready"
+        );
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("dawnsight-video-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits:
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .map_err(|err| format!("request_device: {err}"))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !format_is_srgb(*f))
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| "surface reported no texture formats".to_string())?;
+        let srgb_output = format_is_srgb(format);
+
+        let alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+            wgpu::CompositeAlphaMode::Opaque
+        } else {
+            caps.alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+        };
+
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
+        };
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: 1,
+            height: 1,
+            present_mode,
+            alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("dawnsight-video-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("dawnsight-video-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dawnsight-video-uniforms"),
+            contents: bytemuck::bytes_of(&VideoUniforms {
+                scale: [1.0, 1.0],
+                mode: 0,
+                matrix: 0,
+                full_range: 0,
+                srgb_output: u32::from(srgb_output),
+                _pad: [0, 0],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("dawnsight-video-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                tex_entry(2),
+                tex_entry(3),
+                tex_entry(4),
+            ],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("dawnsight-video-pipeline-layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("dawnsight-video-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            pipeline,
+            bind_group_layout,
+            sampler,
+            uniform_buf,
+            textures: None,
+            hook,
+            visible: false,
+            configured: false,
+            last_pts: None,
+            last_video_size: (0, 0),
+            dirty: false,
+            srgb_output,
+            _instance: instance,
+        })
+    }
+
+    fn run_loop(&mut self, rx: mpsc::Receiver<PresenterCmd>, frame_source: AlhazenFrameSource) {
+        loop {
+            let timeout = if self.visible && frame_source.is_playing() {
+                Duration::from_millis(4)
+            } else if self.visible && frame_source.has_media() {
+                Duration::from_millis(20)
+            } else {
+                Duration::from_millis(50)
+            };
+
+            let mut latest_bounds = None;
+            let mut shutdown = false;
+
+            match rx.recv_timeout(timeout) {
+                Ok(PresenterCmd::SetBounds(b)) => latest_bounds = Some(b),
+                Ok(PresenterCmd::Shutdown) => shutdown = true,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => shutdown = true,
+            }
+
+            // Coalesce burst resize events so we only reconfigure once.
+            while let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    PresenterCmd::SetBounds(b) => latest_bounds = Some(b),
+                    PresenterCmd::Shutdown => shutdown = true,
+                }
+            }
+
+            if shutdown {
+                if self.visible {
+                    self.hook.on_hide();
+                }
+                break;
+            }
+
+            if let Some(bounds) = latest_bounds {
+                self.apply_bounds(bounds, &frame_source);
+            }
+
+            if self.visible && self.configured {
+                self.tick_frame(&frame_source);
+            }
+        }
+    }
+
+    fn apply_bounds(&mut self, bounds: SurfaceBounds, frame_source: &AlhazenFrameSource) {
+        if bounds.width < 2 || bounds.height < 2 {
+            if self.visible {
+                self.visible = false;
+                self.configured = false;
+                self.hook.on_hide();
+            }
+            return;
+        }
+
+        let px_w = ((bounds.width as f64) * bounds.scale).round().max(1.0) as u32;
+        let px_h = ((bounds.height as f64) * bounds.scale).round().max(1.0) as u32;
+
+        self.hook.on_bounds(bounds);
+        if !self.configured || self.config.width != px_w || self.config.height != px_h {
+            self.config.width = px_w;
+            self.config.height = px_h;
+            self.surface.configure(&self.device, &self.config);
+            self.configured = true;
+            frame_source.set_max_output_size(Some((px_w, px_h)));
+        }
+        self.visible = true;
+        self.dirty = true;
+    }
+
+    fn tick_frame(&mut self, frame_source: &AlhazenFrameSource) {
+        let frame = frame_source.current_frame();
+        if let Some(frame) = frame {
+            let pts = frame.pts();
+            let size = frame.size();
+            let changed = self.last_pts != Some(pts) || self.last_video_size != size;
+            if changed && self.upload_frame(&frame) {
+                self.last_pts = Some(pts);
+                self.last_video_size = size;
+                self.dirty = true;
+            }
+        } else if self.last_pts.is_some() {
+            self.last_pts = None;
+            self.last_video_size = (0, 0);
+            self.dirty = true;
+        }
+
+        if self.dirty {
+            self.render();
+            self.dirty = false;
+        }
+    }
+
+    fn ensure_textures(&mut self, spec: TextureSpec) {
+        if self.textures.as_ref().is_some_and(|t| t.spec == spec) {
+            return;
+        }
+        let y_format = if spec.mode == 0 {
+            wgpu::TextureFormat::Bgra8Unorm
+        } else {
+            wgpu::TextureFormat::R8Unorm
+        };
+        let tex_y = create_plane_tex(&self.device, "video-y", spec.w, spec.h, y_format);
+        let tex_u = create_plane_tex(
+            &self.device,
+            "video-u",
+            spec.cw.max(1),
+            spec.ch.max(1),
+            wgpu::TextureFormat::R8Unorm,
+        );
+        let tex_v = create_plane_tex(
+            &self.device,
+            "video-v",
+            spec.cw.max(1),
+            spec.ch.max(1),
+            wgpu::TextureFormat::R8Unorm,
+        );
+
+        let view_y = tex_y.create_view(&Default::default());
+        let view_u = tex_u.create_view(&Default::default());
+        let view_v = tex_v.create_view(&Default::default());
+
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dawnsight-video-bg"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&view_y),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&view_u),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&view_v),
+                },
+            ],
+        });
+
+        self.textures = Some(VideoTextures {
+            spec,
+            tex_y,
+            tex_u,
+            tex_v,
+            bind_group,
+        });
+    }
+
+    fn upload_frame(&mut self, frame: &VideoFrame) -> bool {
+        match frame {
+            VideoFrame::Bgra {
+                width,
+                height,
+                bgra,
+                ..
+            } => {
+                if *width == 0 || *height == 0 {
+                    return false;
+                }
+                self.ensure_textures(TextureSpec {
+                    mode: 0,
+                    w: *width,
+                    h: *height,
+                    cw: 1,
+                    ch: 1,
+                });
+                let Some(tex) = self.textures.as_ref() else {
+                    return false;
+                };
+                self.queue.write_texture(
+                    tex.tex_y.as_image_copy(),
+                    bgra,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(*width * 4),
+                        rows_per_image: Some(*height),
+                    },
+                    wgpu::Extent3d {
+                        width: *width,
+                        height: *height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.write_uniforms(*width, *height, 0, 0, 1);
+                true
+            }
+            VideoFrame::Yuv(yuv) => self.upload_yuv(yuv),
+            _ => false,
+        }
+    }
+
+    fn upload_yuv(&mut self, yuv: &YuvFrame) -> bool {
+        let Some(planes) = yuv.u8_planes() else {
+            return false;
+        };
+        if yuv.width == 0 || yuv.height == 0 {
+            return false;
+        }
+        let (cw, ch, mode) = match yuv.layout {
+            PixelLayout::I420 => (yuv.width.div_ceil(2), yuv.height.div_ceil(2), 1),
+            PixelLayout::I422 => (yuv.width.div_ceil(2), yuv.height, 1),
+            PixelLayout::I444 => (yuv.width, yuv.height, 1),
+            PixelLayout::I400 => (1, 1, 2),
+        };
+        self.ensure_textures(TextureSpec {
+            mode,
+            w: yuv.width,
+            h: yuv.height,
+            cw,
+            ch,
+        });
+        let Some(tex) = self.textures.as_ref() else {
+            return false;
+        };
+
+        upload_r8_plane(
+            &self.queue,
+            &tex.tex_y,
+            &planes[0],
+            yuv.strides[0],
+            yuv.width,
+            yuv.height,
+        );
+        if mode == 1 {
+            upload_r8_plane(&self.queue, &tex.tex_u, &planes[1], yuv.strides[1], cw, ch);
+            upload_r8_plane(&self.queue, &tex.tex_v, &planes[2], yuv.strides[2], cw, ch);
+        }
+
+        let matrix = match yuv.color.matrix {
+            ColorMatrix::Bt709 => 0,
+            ColorMatrix::Bt601 => 1,
+            ColorMatrix::Bt2020 => 2,
+        };
+        self.write_uniforms(
+            yuv.width,
+            yuv.height,
+            mode,
+            matrix,
+            u32::from(yuv.color.full_range),
+        );
+        true
+    }
+
+    fn write_uniforms(&self, vid_w: u32, vid_h: u32, mode: u32, matrix: u32, full_range: u32) {
+        let scale = fit_aspect_scale(vid_w, vid_h, self.config.width, self.config.height);
+        let uniforms = VideoUniforms {
+            scale,
+            mode,
+            matrix,
+            full_range,
+            srgb_output: u32::from(self.srgb_output),
+            _pad: [0, 0],
+        };
+        self.queue
+            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    fn render(&mut self) {
+        if self.last_video_size.0 > 0 && self.last_video_size.1 > 0 {
+            if let Some(tex) = self.textures.as_ref() {
+                let scale = fit_aspect_scale(
+                    self.last_video_size.0,
+                    self.last_video_size.1,
+                    self.config.width,
+                    self.config.height,
+                );
+                // Refresh aspect scale on resize even when frame PTS is unchanged.
+                self.queue
+                    .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&scale));
+                let _ = tex;
+            }
+        }
+
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => return,
+        };
+
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("dawnsight-video-encoder"),
+            });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("dawnsight-video-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(tex) = self.textures.as_ref() {
+                if self.last_pts.is_some() {
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, &tex.bind_group, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
+        }
+
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(frame);
+    }
+}
+
+fn tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn create_plane_tex(
+    device: &wgpu::Device,
+    label: &str,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn format_is_srgb(format: wgpu::TextureFormat) -> bool {
+    matches!(
+        format,
+        wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
+    )
+}
+
+fn upload_r8_plane(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    data: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    let needed = stride.saturating_mul(h);
+    if w == 0 || h == 0 || stride < w || data.len() < needed {
+        return;
+    }
+    queue.write_texture(
+        tex.as_image_copy(),
+        &data[..needed],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride as u32),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn fit_aspect_scale(vid_w: u32, vid_h: u32, surf_w: u32, surf_h: u32) -> [f32; 2] {
+    if vid_w == 0 || vid_h == 0 || surf_w == 0 || surf_h == 0 {
+        return [1.0, 1.0];
+    }
+    let vid_aspect = vid_w as f32 / vid_h as f32;
+    let surf_aspect = surf_w as f32 / surf_h as f32;
+    if vid_aspect > surf_aspect {
+        [1.0, surf_aspect / vid_aspect]
+    } else {
+        [vid_aspect / surf_aspect, 1.0]
+    }
+}

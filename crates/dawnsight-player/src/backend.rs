@@ -1,0 +1,84 @@
+//! Shared playback port. Concrete engines implement it in their own modules.
+use crate::error::PlayerError;
+use dawnsight_core::media_source::FileRevision;
+
+/// Network auth for remote CDN / page URLs (YouTube etc.). Never log cookie contents.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkPlaybackOpts {
+    pub referrer: Option<String>,
+    pub cookies_file: Option<String>,
+    /// Full path to yt-dlp.exe — when set, `path` should be the **page** URL.
+    pub ytdl_cli: Option<String>,
+    /// e.g. `18` or `137+bestaudio/best`
+    pub ytdl_format: Option<String>,
+    /// JS runtime name for the ytdl hook (`js-runtimes=`); injected by app.
+    pub js_runtime: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subtitle {
+    Embedded(i64),
+    Sidecar(FileRevision),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tracks {
+    pub(crate) audio: Option<i64>,
+    pub(crate) subtitle: Option<Subtitle>,
+    pub(crate) visible: bool,
+}
+
+/// Optional disk work that the host runs outside its PlayerService mutex.
+pub(crate) type SubtitlePreload = Box<dyn FnOnce() -> Result<(), PlayerError> + Send>;
+
+pub(crate) trait PlaybackBackend: Send + Sync {
+    fn open_media(
+        &self,
+        target: &str,
+        audio_url: Option<&str>,
+        network: NetworkPlaybackOpts,
+    ) -> Result<(), PlayerError>;
+    fn play(&self) -> Result<(), PlayerError>;
+    fn pause(&self) -> Result<(), PlayerError>;
+    fn stop(&self) -> Result<(), PlayerError>;
+    fn seek_ms(&self, position_ms: u64) -> Result<(), PlayerError>;
+    fn seek_exact_ms(&self, position_ms: u64) -> Result<(), PlayerError>;
+    fn set_volume(&self, volume: f64) -> Result<(), PlayerError>;
+    fn set_rate(&self, rate: f64) -> Result<(), PlayerError>;
+    fn duration_ms(&self) -> Result<u64, PlayerError>;
+    fn position_ms(&self) -> Result<u64, PlayerError>;
+    fn waiting(&self) -> Result<bool, PlayerError>;
+    fn paused(&self) -> Result<bool, PlayerError>;
+    fn playback_rate(&self) -> Result<f64, PlayerError>;
+    fn eof_reached(&self) -> Result<bool, PlayerError>;
+    fn drain_diagnostic_events(&self) -> bool;
+
+    fn clear_subtitle(&self) -> Result<(), PlayerError>;
+    fn preload_embedded(&self, _index: i64) -> Result<Option<SubtitlePreload>, PlayerError> {
+        Ok(None)
+    }
+    fn set_embedded_subtitle(&self, stream_index: i64) -> Result<(), PlayerError>;
+    fn set_external_subtitle(&self, path: &str) -> Result<(), PlayerError>;
+    fn set_embedded_audio(&self, stream_index: i64) -> Result<(), PlayerError>;
+    fn apply_subtitle_margin(&self, fullscreen: bool) -> Result<(), PlayerError>;
+    fn set_surface_mode(&self, fullscreen: bool) -> Result<(), PlayerError>;
+    fn forward_surface_event(&self, phase: &str, x: i32, y: i32) -> Result<(), PlayerError>;
+
+    fn load_episode(&self, file: &FileRevision, at: u64) -> Result<(), PlayerError>;
+    fn episode_ready(&self, file: &FileRevision) -> bool;
+    fn replay_tracks(&self) -> Result<Tracks, PlayerError>;
+    fn restore_tracks(&self, tracks: &Tracks) -> Result<(), PlayerError>;
+    fn select_replay_subtitle(&self, subtitle: &Subtitle) -> Result<(), PlayerError>;
+
+    /// Whether this backend renders beneath a transparent WebView (React draws overlays).
+    fn is_underlay(&self) -> bool {
+        false
+    }
+
+    /// Active subtitle lines sampled from the backend's playback clock (Underlay mode).
+    fn active_subtitle_lines(&self, _delay_ms: i32) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn shutdown(self: Box<Self>);
+}

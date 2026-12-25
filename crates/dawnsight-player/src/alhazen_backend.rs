@@ -1,0 +1,859 @@
+//! Production-oriented `PlaybackBackend` implementation powered by `alhazen-core`.
+//!
+//! Decouples the 60/120fps GPU frame consumer (`AlhazenFrameSource`) from
+//! `PlayerService`'s control mutex so rendering never stalls on IPC commands.
+
+#[cfg(alhazen_local_subtitles)]
+mod embedded;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use alhazen_core::{
+    audio::AudioOutputConfig, subtitle::SubtitleTrack, Error as EngineError, FrameFormat, Player,
+    PlayerConfig, PlayerEvent as EngineEvent, PlayerState as EngineState, Source, VideoFrame,
+};
+use dawnsight_core::media_source::FileRevision;
+
+use crate::backend::{NetworkPlaybackOpts, PlaybackBackend, Subtitle, Tracks};
+use crate::error::PlayerError;
+
+struct FrameSlot {
+    player: Option<Arc<Player>>,
+    max_output_size: Option<(u32, u32)>,
+}
+
+/// Lock-light handle passed to the native GPU presenter thread.
+#[derive(Clone)]
+pub struct AlhazenFrameSource {
+    slot: Arc<Mutex<FrameSlot>>,
+}
+
+impl AlhazenFrameSource {
+    pub(crate) fn new() -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(FrameSlot {
+                player: None,
+                max_output_size: None,
+            })),
+        }
+    }
+
+    /// Return the frame due right now by the audio master clock.
+    pub fn current_frame(&self) -> Option<VideoFrame> {
+        let player = self.slot.lock().ok()?.player.clone()?;
+        player.current_frame()
+    }
+
+    /// True while active playback expects continuous frame updates.
+    pub fn is_playing(&self) -> bool {
+        let Ok(guard) = self.slot.lock() else {
+            return false;
+        };
+        let Some(player) = guard.player.as_ref() else {
+            return false;
+        };
+        matches!(
+            player.state(),
+            EngineState::Playing | EngineState::Buffering | EngineState::Loading
+        )
+    }
+
+    /// True when a media instance is currently attached (even if paused).
+    pub fn has_media(&self) -> bool {
+        self.slot
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.player.is_some())
+    }
+
+    /// Update the desired max render dimensions in physical pixels so decoders
+    /// scale down before upload when possible.
+    pub fn set_max_output_size(&self, size: Option<(u32, u32)>) {
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.max_output_size = size;
+            if let Some(player) = guard.player.as_ref() {
+                player.set_max_output_size(size);
+            }
+        }
+    }
+
+    fn set_player(&self, player: Option<Arc<Player>>) {
+        if let Ok(mut guard) = self.slot.lock() {
+            if let (Some(p), Some(size)) = (player.as_ref(), guard.max_output_size) {
+                p.set_max_output_size(Some(size));
+            }
+            guard.player = player;
+        }
+    }
+
+    fn max_output_size(&self) -> Option<(u32, u32)> {
+        self.slot.lock().ok().and_then(|g| g.max_output_size)
+    }
+}
+
+struct AlhazenInner {
+    player: Option<Arc<Player>>,
+    next_event: Option<Box<dyn Fn() -> Option<EngineEvent> + Send>>,
+    current_path: Option<String>,
+    subtitle: Option<LoadedSubtitle>,
+    #[cfg(alhazen_local_subtitles)]
+    embedded: Option<Arc<embedded::EmbeddedTracks>>,
+    volume: f64,
+    rate: f64,
+}
+
+pub(crate) struct AlhazenBackend {
+    inner: Mutex<AlhazenInner>,
+    frame_source: AlhazenFrameSource,
+    audio_output: AudioOutputConfig,
+}
+
+impl AlhazenBackend {
+    pub(crate) fn new() -> (Self, AlhazenFrameSource) {
+        Self::with_audio_output(AudioOutputConfig::Default)
+    }
+
+    fn with_audio_output(audio_output: AudioOutputConfig) -> (Self, AlhazenFrameSource) {
+        let frame_source = AlhazenFrameSource::new();
+        let backend = Self {
+            audio_output,
+            inner: Mutex::new(AlhazenInner {
+                player: None,
+                next_event: None,
+                current_path: None,
+                subtitle: None,
+                #[cfg(alhazen_local_subtitles)]
+                embedded: None,
+                volume: 100.0,
+                rate: 1.0,
+            }),
+            frame_source: frame_source.clone(),
+        };
+        (backend, frame_source)
+    }
+
+    fn open_source_inner(
+        &self,
+        target: &str,
+        autoplay: bool,
+        start_ms: Option<u64>,
+    ) -> Result<(), PlayerError> {
+        let source = if target.starts_with("http://") || target.starts_with("https://") {
+            Source::parse(target).map_err(map_engine_error)?
+        } else {
+            Source::File(PathBuf::from(target))
+        };
+
+        #[cfg(alhazen_local_subtitles)]
+        let embedded = match &source {
+            Source::File(path) => FileRevision::read(path)
+                .ok()
+                .map(embedded::EmbeddedTracks::new)
+                .map(Arc::new),
+            _ => None,
+        };
+        let max_output_size = self.frame_source.max_output_size();
+        let make_config = |audio_output| PlayerConfig {
+            autoplay: false,
+            audio_output,
+            prefer_hardware: true,
+            auto_fallback: true,
+            max_output_size,
+            // Prefer planar YUV (GPU shader converts directly with 3x lower bandwidth),
+            // falling back to BGRA automatically when needed.
+            frame_formats: vec![FrameFormat::Yuv, FrameFormat::Bgra],
+            ..Default::default()
+        };
+
+        let player = match Player::open(source.clone(), make_config(self.audio_output.clone())) {
+            Ok(player) => player,
+            Err(primary_err) => {
+                tracing::warn!(
+                    error = %primary_err,
+                    "alhazen open with audio failed; retrying with audio disabled"
+                );
+                Player::open(source, make_config(AudioOutputConfig::Disabled))
+                    .map_err(map_engine_error)?
+            }
+        };
+
+        let events = player.events();
+        let player = Arc::new(player);
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
+        player.set_volume((guard.volume / 100.0).clamp(0.0, 1.0) as f32);
+        player.set_speed(guard.rate.clamp(0.25, 4.0));
+        if let Some(ms) = start_ms.filter(|ms| *ms > 0) {
+            if player.is_seekable() {
+                player.seek(Duration::from_millis(ms));
+            }
+        }
+        if autoplay {
+            player.play();
+        }
+        let stats = player.stats();
+        tracing::info!(
+            target = %target,
+            backend = ?stats.video_backend,
+            has_video = player.has_video(),
+            has_audio = player.has_audio(),
+            duration_ms = player.duration().map(|d| d.as_millis() as u64).unwrap_or(0),
+            "alhazen media opened"
+        );
+        self.frame_source.set_player(Some(player.clone()));
+        guard.player = Some(player);
+        guard.next_event = Some(Box::new(move || events.try_recv().ok()));
+        guard.current_path = Some(target.to_string());
+        #[cfg(alhazen_local_subtitles)]
+        {
+            guard.embedded = embedded;
+        }
+        // A new media instance must explicitly select its own track, including replay loads.
+        guard.subtitle = None;
+        Ok(())
+    }
+
+    #[cfg(alhazen_local_subtitles)]
+    fn embedded(&self) -> Result<Arc<embedded::EmbeddedTracks>, PlayerError> {
+        self.inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?
+            .embedded
+            .clone()
+            .ok_or_else(embedded::unsupported)
+    }
+
+    fn install_subtitle(&self, selection: Subtitle) -> Result<(), PlayerError> {
+        let player = self.current_player()?;
+        let track = match &selection {
+            Subtitle::Sidecar(revision) => Arc::new(load_sidecar(revision)?),
+            #[cfg(alhazen_local_subtitles)]
+            Subtitle::Embedded(index) => self.embedded()?.get(*index)?,
+            #[cfg(not(alhazen_local_subtitles))]
+            Subtitle::Embedded(_) => {
+                return Err(PlayerError::new(
+                    crate::PlayerErrorCode::UnsupportedMedia,
+                    "当前播放器暂不支持内嵌字幕，请选择外挂字幕",
+                    None,
+                ))
+            }
+        };
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
+        if !guard
+            .player
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &player))
+        {
+            return Err(PlayerError::playback(Some(
+                "media changed during subtitle loading",
+            )));
+        }
+        guard.subtitle = Some(LoadedSubtitle { selection, track });
+        Ok(())
+    }
+
+    fn current_player(&self) -> Result<Arc<Player>, PlayerError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
+        guard
+            .player
+            .clone()
+            .ok_or_else(|| PlayerError::playback(Some("alhazen player not loaded")))
+    }
+}
+
+fn map_engine_error(error: EngineError) -> PlayerError {
+    let details = error.to_string();
+    match error {
+        EngineError::Unsupported(_)
+        | EngineError::UnsupportedContainer
+        | EngineError::UnsupportedCodec { .. } => PlayerError::unsupported(Some(&details)),
+        _ => PlayerError::load(Some(&details)),
+    }
+}
+
+/// Keep the revision of the bytes we parsed, even if the path is replaced later.
+struct LoadedSubtitle {
+    selection: Subtitle,
+    track: Arc<SubtitleTrack>,
+}
+
+fn subtitle_error(details: impl ToString) -> PlayerError {
+    PlayerError::new(
+        crate::PlayerErrorCode::PlaybackError,
+        "无法加载字幕，请检查文件是否有效",
+        Some(details.to_string()),
+    )
+}
+
+fn load_sidecar(revision: &FileRevision) -> Result<SubtitleTrack, PlayerError> {
+    let path = &revision.canonical;
+    let check = || {
+        if FileRevision::read(path).map_err(subtitle_error)? != *revision {
+            return Err(subtitle_error("subtitle revision changed"));
+        }
+        Ok(())
+    };
+    check()?;
+    let bytes = std::fs::read(path).map_err(subtitle_error)?;
+    check()?;
+    #[cfg(alhazen_local_subtitles)]
+    let track = SubtitleTrack::parse_bytes(&bytes);
+    #[cfg(not(alhazen_local_subtitles))]
+    let track = parse_subtitle_bytes(&path.to_string_lossy(), &bytes);
+    if track.cues().is_empty() {
+        return Err(subtitle_error("no usable subtitle cues"));
+    }
+    Ok(track)
+}
+
+/// Compatibility path for the published SRT-only engine.
+#[cfg(not(alhazen_local_subtitles))]
+fn parse_subtitle_bytes(path: &str, bytes: &[u8]) -> SubtitleTrack {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".vtt") {
+        let text = String::from_utf8_lossy(bytes);
+        let mut srt = String::with_capacity(text.len());
+        let mut idx = 1usize;
+        for block in text.replace("\r\n", "\n").split("\n\n") {
+            let lines: Vec<&str> = block
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if matches!(
+                lines
+                    .first()
+                    .and_then(|line| line.split_whitespace().next()),
+                Some("NOTE" | "STYLE" | "REGION" | "WEBVTT")
+            ) {
+                continue;
+            }
+            let Some(ts_pos) = lines.iter().take(2).position(|l| l.contains("-->")) else {
+                continue;
+            };
+            let ts = lines[ts_pos]
+                .split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace('.', ",");
+            // Normalize MM:SS,mmm -> 00:MM:SS,mmm for SRT parser compatibility.
+            let norm_part = |part: &str| -> String {
+                if part.matches(':').count() == 1 {
+                    format!("00:{part}")
+                } else {
+                    part.to_string()
+                }
+            };
+            let parts: Vec<&str> = ts.split("-->").map(str::trim).collect();
+            if parts.len() != 2 || ts_pos + 1 >= lines.len() {
+                continue;
+            }
+            srt.push_str(&format!(
+                "{idx}\n{} --> {}\n{}\n\n",
+                norm_part(parts[0]),
+                norm_part(parts[1]),
+                lines[ts_pos + 1..].join("\n")
+            ));
+            idx += 1;
+        }
+        SubtitleTrack::from_srt_bytes(srt.as_bytes())
+    } else {
+        SubtitleTrack::from_srt_bytes(bytes)
+    }
+}
+
+impl PlaybackBackend for AlhazenBackend {
+    fn open_media(
+        &self,
+        target: &str,
+        audio_url: Option<&str>,
+        _network: NetworkPlaybackOpts,
+    ) -> Result<(), PlayerError> {
+        if audio_url.is_some() {
+            return Err(PlayerError::unsupported(Some(
+                "alhazen backend does not yet support split DASH audio streams",
+            )));
+        }
+        self.open_source_inner(target, true, None)
+    }
+
+    fn play(&self) -> Result<(), PlayerError> {
+        self.current_player()?.play();
+        Ok(())
+    }
+
+    fn pause(&self) -> Result<(), PlayerError> {
+        self.current_player()?.pause();
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), PlayerError> {
+        self.frame_source.set_player(None);
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.player = None;
+            guard.next_event = None;
+            guard.current_path = None;
+            #[cfg(alhazen_local_subtitles)]
+            {
+                guard.embedded = None;
+            }
+            guard.subtitle = None;
+        }
+        Ok(())
+    }
+
+    fn seek_ms(&self, position_ms: u64) -> Result<(), PlayerError> {
+        let player = self.current_player()?;
+        if !player.is_seekable() {
+            return Err(PlayerError::playback(Some("source is not seekable")));
+        }
+        let target = Duration::from_millis(position_ms);
+        player.seek(player.duration().map_or(target, |end| target.min(end)));
+        Ok(())
+    }
+
+    fn seek_exact_ms(&self, position_ms: u64) -> Result<(), PlayerError> {
+        self.seek_ms(position_ms)
+    }
+
+    fn set_volume(&self, volume: f64) -> Result<(), PlayerError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
+        guard.volume = volume.clamp(0.0, 100.0);
+        if let Some(player) = guard.player.as_ref() {
+            player.set_volume((guard.volume / 100.0) as f32);
+        }
+        Ok(())
+    }
+
+    fn set_rate(&self, rate: f64) -> Result<(), PlayerError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
+        guard.rate = rate.clamp(0.25, 4.0);
+        if let Some(player) = guard.player.as_ref() {
+            player.set_speed(guard.rate);
+        }
+        Ok(())
+    }
+
+    fn duration_ms(&self) -> Result<u64, PlayerError> {
+        let player = self.current_player()?;
+        Ok(player.duration().unwrap_or_default().as_millis() as u64)
+    }
+
+    fn position_ms(&self) -> Result<u64, PlayerError> {
+        let player = self.current_player()?;
+        Ok(player.position().as_millis() as u64)
+    }
+
+    fn waiting(&self) -> Result<bool, PlayerError> {
+        let player = self.current_player()?;
+        Ok(matches!(
+            player.state(),
+            EngineState::Loading | EngineState::Buffering
+        ))
+    }
+
+    fn paused(&self) -> Result<bool, PlayerError> {
+        let player = self.current_player()?;
+        Ok(matches!(player.state(), EngineState::Paused))
+    }
+
+    fn playback_rate(&self) -> Result<f64, PlayerError> {
+        let player = self.current_player()?;
+        Ok(player.speed())
+    }
+
+    fn eof_reached(&self) -> Result<bool, PlayerError> {
+        let player = self.current_player()?;
+        Ok(matches!(player.state(), EngineState::Ended))
+    }
+
+    fn drain_diagnostic_events(&self) -> bool {
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        let Some(next) = guard.next_event.as_ref() else {
+            return false;
+        };
+        let mut interrupted = false;
+        while let Some(ev) = next() {
+            match ev {
+                EngineEvent::Warning(msg) => {
+                    tracing::warn!(warning = %msg, "alhazen engine warning");
+                }
+                EngineEvent::Error(err) => {
+                    tracing::error!(error = %err, "alhazen engine error");
+                    interrupted = true;
+                }
+                EngineEvent::StateChanged(EngineState::Buffering) => {
+                    interrupted = true;
+                }
+                _ => {}
+            }
+        }
+        interrupted
+    }
+
+    fn clear_subtitle(&self) -> Result<(), PlayerError> {
+        self.inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?
+            .subtitle = None;
+        Ok(())
+    }
+
+    #[cfg(alhazen_local_subtitles)]
+    fn preload_embedded(
+        &self,
+        index: i64,
+    ) -> Result<Option<crate::backend::SubtitlePreload>, PlayerError> {
+        let tracks = self.embedded()?;
+        Ok(Some(Box::new(move || tracks.get(index).map(|_| ()))))
+    }
+
+    fn set_embedded_subtitle(&self, stream_index: i64) -> Result<(), PlayerError> {
+        self.install_subtitle(Subtitle::Embedded(stream_index))
+    }
+
+    fn set_external_subtitle(&self, path: &str) -> Result<(), PlayerError> {
+        let revision = FileRevision::read(Path::new(path)).map_err(subtitle_error)?;
+        self.install_subtitle(Subtitle::Sidecar(revision))
+    }
+
+    #[cfg(alhazen_local_audio_tracks)]
+    fn set_embedded_audio(&self, stream_index: i64) -> Result<(), PlayerError> {
+        let player = self.current_player()?;
+        let stream = usize::try_from(stream_index)
+            .ok()
+            .and_then(|index| player.streams().get(index))
+            .filter(|stream| stream.kind == alhazen_core::demux::StreamKind::Audio)
+            .ok_or_else(|| PlayerError::unsupported(Some("invalid audio stream index")))?;
+        player.set_audio_track(stream.id).map_err(|error| {
+            PlayerError::new(
+                crate::PlayerErrorCode::UnsupportedMedia,
+                "无法切换到所选音轨，请检查音轨或音频输出",
+                Some(error.to_string()),
+            )
+        })
+    }
+
+    #[cfg(not(alhazen_local_audio_tracks))]
+    fn set_embedded_audio(&self, _stream_index: i64) -> Result<(), PlayerError> {
+        Err(PlayerError::unsupported(Some(
+            "alhazen-core 0.9.2 does not yet expose local multi-audio switching",
+        )))
+    }
+
+    fn apply_subtitle_margin(&self, _fullscreen: bool) -> Result<(), PlayerError> {
+        Ok(())
+    }
+
+    fn set_surface_mode(&self, _fullscreen: bool) -> Result<(), PlayerError> {
+        Ok(())
+    }
+
+    fn forward_surface_event(&self, _phase: &str, _x: i32, _y: i32) -> Result<(), PlayerError> {
+        Ok(())
+    }
+
+    fn load_episode(&self, file: &FileRevision, at: u64) -> Result<(), PlayerError> {
+        let path = file.canonical.to_string_lossy().into_owned();
+        self.open_source_inner(&path, false, Some(at))
+    }
+
+    fn episode_ready(&self, file: &FileRevision) -> bool {
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        let target = file.canonical.to_string_lossy();
+        guard.current_path.as_deref() == Some(target.as_ref()) && guard.player.is_some()
+    }
+
+    fn replay_tracks(&self) -> Result<Tracks, PlayerError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
+        #[cfg(alhazen_local_audio_tracks)]
+        let audio = guard.player.as_ref().and_then(|player| {
+            let id = player.selected_audio_track()?;
+            let index = player
+                .streams()
+                .iter()
+                .position(|s| s.id == id && s.kind == alhazen_core::demux::StreamKind::Audio)?;
+            i64::try_from(index).ok()
+        });
+        #[cfg(not(alhazen_local_audio_tracks))]
+        let audio = None;
+        Ok(Tracks {
+            audio,
+            subtitle: guard.subtitle.as_ref().map(|s| s.selection.clone()),
+            visible: guard.subtitle.is_some(),
+        })
+    }
+
+    fn restore_tracks(&self, tracks: &Tracks) -> Result<(), PlayerError> {
+        if let Some(index) = tracks.audio {
+            self.set_embedded_audio(index)?;
+        }
+        if !tracks.visible {
+            return self.clear_subtitle();
+        }
+        let subtitle = tracks
+            .subtitle
+            .as_ref()
+            .ok_or_else(|| subtitle_error("missing replay subtitle"))?;
+        self.select_replay_subtitle(subtitle)
+    }
+
+    fn select_replay_subtitle(&self, subtitle: &Subtitle) -> Result<(), PlayerError> {
+        self.install_subtitle(subtitle.clone())
+    }
+
+    fn is_underlay(&self) -> bool {
+        true
+    }
+
+    fn active_subtitle_lines(&self, delay_ms: i32) -> Vec<String> {
+        let Ok(guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let (Some(player), Some(subtitle)) = (guard.player.as_ref(), guard.subtitle.as_ref())
+        else {
+            return Vec::new();
+        };
+        let offset = Duration::from_millis(u64::from(delay_ms.unsigned_abs()));
+        let pos = if delay_ms >= 0 {
+            // Clamping to zero would show a cue starting at 0 before its delayed onset.
+            let Some(pos) = player.position().checked_sub(offset) else {
+                return Vec::new();
+            };
+            pos
+        } else {
+            player.position().saturating_add(offset)
+        };
+        subtitle
+            .track
+            .active_at(pos)
+            .map(|cue| {
+                #[cfg(alhazen_local_subtitles)]
+                {
+                    cue.plain_text().into_owned()
+                }
+                #[cfg(not(alhazen_local_subtitles))]
+                {
+                    cue.text.clone()
+                }
+            })
+            .filter(|line| !line.trim().is_empty())
+            .collect()
+    }
+
+    fn shutdown(self: Box<Self>) {
+        let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlayerErrorCode;
+    use std::path::Path;
+
+    const VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek.webm");
+    const SRT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek.srt");
+
+    #[test]
+    fn invalid_selections_preserve_the_active_track() {
+        let (backend, _) = AlhazenBackend::new();
+        backend.open_source_inner(VIDEO, false, None).unwrap();
+        backend.set_external_subtitle(SRT).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["开场"]);
+        assert_eq!(
+            backend.set_embedded_subtitle(9).unwrap_err().code,
+            PlayerErrorCode::UnsupportedMedia
+        );
+        let error = backend.set_external_subtitle(VIDEO).unwrap_err();
+        assert!(!error.message.contains(VIDEO));
+        assert_eq!(backend.active_subtitle_lines(0), ["开场"]);
+        backend.clear_subtitle().unwrap();
+        assert!(backend.active_subtitle_lines(0).is_empty());
+    }
+
+    #[test]
+    fn loading_an_episode_resets_subtitles_and_restore_checks_the_revision() {
+        let (backend, _) = AlhazenBackend::new();
+        backend.open_source_inner(VIDEO, false, None).unwrap();
+        backend.set_external_subtitle(SRT).unwrap();
+        let mut saved = backend.replay_tracks().unwrap();
+        backend
+            .load_episode(&FileRevision::read(Path::new(VIDEO)).unwrap(), 1300)
+            .unwrap();
+        assert!(backend.active_subtitle_lines(0).is_empty());
+        backend.restore_tracks(&saved).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["第二句", "重叠"]);
+        backend.clear_subtitle().unwrap();
+        let Some(Subtitle::Sidecar(revision)) = &mut saved.subtitle else {
+            panic!("missing revision")
+        };
+        revision.len += 1;
+        assert!(backend.restore_tracks(&saved).is_err());
+        assert!(backend.active_subtitle_lines(0).is_empty());
+    }
+
+    #[test]
+    fn webvtt_metadata_never_becomes_dialogue() {
+        let (backend, _) = AlhazenBackend::new();
+        backend.open_source_inner(VIDEO, false, None).unwrap();
+        backend
+            .set_external_subtitle(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/seek.vtt"
+            ))
+            .unwrap();
+        let lines = backend.active_subtitle_lines(0);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("开场"));
+    }
+
+    #[cfg(alhazen_local_subtitles)]
+    #[test]
+    fn local_subtitles_use_native_parsers_and_plain_text() {
+        let (backend, _) = AlhazenBackend::new();
+        backend.open_source_inner(VIDEO, false, None).unwrap();
+        backend
+            .set_external_subtitle(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/seek.vtt"
+            ))
+            .unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["开场 & 欢迎"]);
+        backend.seek_ms(500).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["开场 & 欢迎", "重叠"]);
+        backend.seek_ms(1000).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["重叠"]);
+        backend.seek_ms(0).unwrap();
+        backend
+            .set_external_subtitle(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/seek.ass"
+            ))
+            .unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["开场\n第二行"]);
+    }
+}
+
+#[cfg(all(test, alhazen_local_subtitles, alhazen_local_audio_tracks))]
+mod audio_tests {
+    use super::*;
+    const DUAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dual-audio.mkv");
+
+    #[test]
+    fn switching_audio_preserves_subtitles_and_replay_selection() {
+        let out = alhazen_core::audio::NullOutput::new(48_000, 2);
+        let (backend, _) = AlhazenBackend::with_audio_output(AudioOutputConfig::Null(out));
+        backend.open_source_inner(DUAL, false, Some(2250)).unwrap();
+        backend.set_embedded_subtitle(2).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["中文 · 第 2 段"]);
+        backend.set_embedded_audio(3).unwrap();
+        let selected = backend.replay_tracks().unwrap();
+        assert_eq!(selected.audio, Some(3));
+        assert_eq!(selected.subtitle, Some(Subtitle::Embedded(2)));
+        assert!(backend.paused().unwrap());
+        assert_eq!(backend.position_ms().unwrap(), 2250);
+        for index in [-1, 0, 2, 7, 42, i64::MAX] {
+            assert!(backend.set_embedded_audio(index).is_err());
+            assert_eq!(backend.replay_tracks().unwrap(), selected);
+        }
+        backend.set_embedded_audio(1).unwrap();
+        backend.set_embedded_subtitle(4).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["English · Part 2"]);
+        backend.restore_tracks(&selected).unwrap();
+        assert_eq!(backend.replay_tracks().unwrap(), selected);
+        assert_eq!(backend.active_subtitle_lines(0), ["中文 · 第 2 段"]);
+        backend.clear_subtitle().unwrap();
+        let hidden = backend.replay_tracks().unwrap();
+        backend.set_embedded_audio(1).unwrap();
+        backend.restore_tracks(&hidden).unwrap();
+        assert_eq!(backend.replay_tracks().unwrap(), hidden);
+    }
+
+    #[test]
+    fn dual_fixture_switches_the_audible_channel_during_playback() {
+        let output = alhazen_core::audio::NullOutput::new(48_000, 2);
+        let (backend, frames) =
+            AlhazenBackend::with_audio_output(AudioOutputConfig::Null(output.clone()));
+        backend.open_source_inner(DUAL, false, None).unwrap();
+        assert_eq!(backend.duration_ms().unwrap(), 12_000);
+        assert_eq!(backend.replay_tracks().unwrap().audio, Some(1));
+        backend.set_embedded_subtitle(4).unwrap();
+        backend.play().unwrap();
+        for (index, channel) in [(1, 0), (3, 1), (1, 0)] {
+            backend.set_embedded_audio(index).unwrap();
+            let start = std::time::Instant::now();
+            loop {
+                let _ = frames.current_frame();
+                let pcm = output.pull(480);
+                assert!(
+                    pcm.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .all(|pair| pair[1 - channel].abs() < 0.0001),
+                    "old track leaked after selecting {index}"
+                );
+                if pcm
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|pair| pair[channel].abs() > 0.02)
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "no sound for stream {index}"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(backend.active_subtitle_lines(0), ["English · Part 1"]);
+        }
+        backend.pause().unwrap();
+        backend.seek_ms(1850).unwrap();
+        assert!(backend.active_subtitle_lines(0).is_empty());
+        backend.seek_ms(10_250).unwrap();
+        assert_eq!(backend.active_subtitle_lines(0), ["English · Part 6"]);
+        assert_eq!(backend.replay_tracks().unwrap().audio, Some(1));
+        let start = std::time::Instant::now();
+        loop {
+            let _ = output.pull(480);
+            if let Some(frame) = frames.current_frame() {
+                assert_eq!(frame.size(), (64, 48));
+                if frame.pts() == Duration::from_millis(10_200) {
+                    break;
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "seek did not produce the expected video frame"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}

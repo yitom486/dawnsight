@@ -150,4 +150,29 @@ cargo run --locked -p dawnsight-player --features alhazen --example alhazen_prob
 ffmpeg -f lavfi -i testsrc2=size=64x48:rate=10:duration=2 -c:v libvpx-vp9 -g 10 -pix_fmt yuv420p -an -bitexact seek.webm
 ```
 
-实验只开启 Alhazen 0.9.2 的 native 解码功能，关闭音频输出。它尚未接入桌面窗口、观看记录或回看队列。桌面 PlayerService 继续使用 libmpv。
+独立探针关闭音频输出，不写入观看记录。桌面通过 `PlayerService` 使用 `PlaybackBackend`，具体后端的创建集中在 `service/attach.rs`。播放器库的 `alhazen` 功能保持可选。实验桌面启用该功能时默认选择 Alhazen，可设置 `DAWNSIGHT_PLAYER=mpv` 切回原有后端。
+
+### 本地字幕联调
+
+将含有字幕解析和内嵌音轨切换接口的 Alhazen 开发分支放在同级的 `../alhazen-core` 目录，保持版本和依赖与锁定的 0.9.2 兼容。使用下列命令显式加载 Cargo 路径覆盖和对应的解析接口。普通 Cargo 构建继续使用发布版本。
+
+```bash
+cargo --config .cargo/alhazen-local.toml test --locked -p dawnsight-player --features alhazen
+cargo --config .cargo/alhazen-local.toml check --locked -p dawnsight-app
+```
+
+本地后端用 `SubtitleTrack::parse_bytes` 识别 SRT、WebVTT 和 ASS/SSA，按播放时钟查询重叠字幕，以纯文本发送变化事件。已发布版本保留 SRT 和基础 WebVTT 转换。字幕文件替换失败时保留当前轨道。跨集回看先清空旧字幕，核对文件版本并完成定位后才恢复显示。
+
+### 内嵌字幕
+
+本地配置支持 MKV 和 MP4 的内嵌文本轨。播放器用所有流的零基序号定位轨道，再用容器 ID 读取字幕包。手动选择时，桌面工作线程在播放器锁外用独立解复用器提取轨道。加载完成后校验媒体与选择请求，切换媒体、关字幕或选择其他轨道都会使旧请求失效。同一次打开中已解析的轨道按需缓存。位图字幕和不可用的轨道返回错误并保留当前选择。
+
+`tests/fixtures/tracks.mkv` 和 `tracks.mp4` 使用 `seek.webm` 的合成 VP9 帧。视频位于序号 0，序号 1、2 分别对应 ID 42 和 7，前一秒显示 First 或 Second。MKV 还包含位图轨道。跨集测试从 MKV 的第一轨切到 MP4 的第二轨，回到 MKV 时应恢复第一轨。
+
+首次加载 MKV 仍需遍历容器。自动重开和跨集回看期间的首次提取在播放器操作中同步执行，大文件可能需要等待。发布版 0.9.2 未开启这条内嵌字幕路径。
+
+### 双音轨联调
+
+使用本地 Cargo 配置运行 `cargo --config .cargo/alhazen-local.toml test --locked -p dawnsight-player --features alhazen --lib audio_tests`。测试用虚拟声卡采样两条音轨，可以在没有扬声器的环境运行。桌面正常播放需要可用的音频输出设备。
+
+参见[样片与预期结果](../tests/fixtures/README.md)。Dawnsight 按全流序号选轨，Alhazen 用容器 ID 切换，回看时以全流序号保存和恢复选择。切轨要求媒体可跳转且已启用音频输出。HLS 音轨使用独立接口。

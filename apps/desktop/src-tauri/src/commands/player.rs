@@ -334,6 +334,11 @@ pub async fn player_set_subtitle(
     choice_id: Option<String>,
 ) -> Result<PlayerSnapshot, PlayerError> {
     on_worker(app, move |state| {
+        if let ("Embedded", Some(index)) = (source.as_str(), stream_index) {
+            let load = state.with_player(|player| player.prepare_embedded_subtitle(index))?;
+            let prepared = load()?;
+            return state.with_player(|player| player.apply_embedded_subtitle(prepared));
+        }
         // Downloaded `cache:<provider>:<lang>` tracks live in the backend
         // process cache (no file beside the media). Resolve to the real file
         // here so mpv can `sub-add` it; the cache path never crosses IPC —
@@ -352,6 +357,18 @@ pub async fn player_set_subtitle(
         state.with_player(|player| {
             player.set_subtitle(&source, stream_index, external_path.as_deref())
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn player_set_subtitle_delay(
+    app: AppHandle,
+    revision: u64,
+    delay_ms: i32,
+) -> Result<i32, PlayerError> {
+    on_worker(app, move |state| {
+        state.with_player(|player| player.set_subtitle_delay(revision, delay_ms))
     })
     .await
 }
@@ -385,10 +402,7 @@ pub fn player_set_surface_bounds(
         )
     })?;
 
-    let to_px = |value: f64| (value * scale).round() as i32;
-    state.with_surface(|surface| {
-        surface.set_bounds(to_px(x), to_px(y), to_px(width), to_px(height))
-    })?;
+    state.with_surface(|surface| surface.set_bounds(x, y, width, height, scale))?;
     // Windowed subtitles must clear the HTML bar after every resize/reflow.
     // Best-effort: a margin failure never fails the bounds update itself.
     if let Err(error) = state.with_player(|player| player.refresh_subtitle_margin()) {

@@ -582,6 +582,9 @@ export function AppShell({ children }: AppShellProps) {
   const fileFormat = fileLabel?.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? null;
   const playlist = usePlayerStore((s) => s.playlist);
   const playlistIndex = usePlayerStore((s) => s.playlistIndex);
+  const underlayActive = usePlayerStore(
+    (s) => Boolean(s.underlay) && Boolean(s.currentFile),
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -607,7 +610,13 @@ export function AppShell({ children }: AppShellProps) {
   }, []);
 
   return (
-    <div className="relative flex h-svh flex-col overflow-hidden bg-background text-foreground">
+    <div
+      className={
+        underlayActive
+          ? "relative flex h-svh flex-col overflow-hidden bg-transparent text-foreground"
+          : "relative flex h-svh flex-col overflow-hidden bg-background text-foreground"
+      }
+    >
       {startupNotice ? (
         <div
           role="status"

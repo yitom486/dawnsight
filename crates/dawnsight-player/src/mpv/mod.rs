@@ -1,4 +1,5 @@
 //! libmpv implementation. Do not import from React-facing commands.
+mod backend;
 pub mod events;
 pub mod player;
 

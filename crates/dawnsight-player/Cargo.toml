@@ -10,7 +10,7 @@ serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 libmpv2 = "6"
 libmpv2-sys = "4"
-alhazen-core = { version = "=0.9.2", default-features = false, features = ["native"], optional = true }
+alhazen-core = { version = "=0.9.2", default-features = false, features = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"
@@ -21,3 +21,6 @@ alhazen = ["dep:alhazen-core"]
 [[example]]
 name = "alhazen_probe"
 required-features = ["alhazen"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(alhazen_local_subtitles)', 'cfg(alhazen_local_audio_tracks)'] }

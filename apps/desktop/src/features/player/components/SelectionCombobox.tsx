@@ -19,6 +19,7 @@ export type SelectionOption = {
   value: string;
   label: string;
   keywords?: string;
+  disabled?: boolean;
 };
 
 type ToggleOption = {
@@ -39,8 +40,17 @@ type Props = {
   disabled?: boolean;
   className?: string;
   contentClassName?: string;
+  aboveBar?: boolean;
   onOpenChange?: (open: boolean) => void;
 };
+
+// Keep the menu above two large lines at the highest caption position (16%
+// margin + twice 7.5% line height). Narrow bars wrap the seek slider above the trigger.
+export function fullscreenMenuOffset({ anchor }: { anchor: { height: number } }) {
+  const wrapped = window.innerWidth <= 760;
+  const reserve = Math.max(wrapped ? 176 : 112, window.innerHeight * 0.32);
+  return Math.min(window.innerHeight * 0.4, reserve) - anchor.height;
+}
 
 /** Player selection workflow composed from the shared Base UI combobox. */
 export function SelectionCombobox({
@@ -55,6 +65,7 @@ export function SelectionCombobox({
   disabled = false,
   className,
   contentClassName,
+  aboveBar = false,
   onOpenChange,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -65,12 +76,11 @@ export function SelectionCombobox({
   const selected = options.find((option) => option.value === value);
 
   useEffect(() => {
-    onOpenChange?.(open);
     if (!open) {
       setQuery("");
       return;
     }
-    if (wrapperRef.current) {
+    if (!aboveBar && wrapperRef.current) {
       const boundary = wrapperRef.current.closest(
         "[data-panel-boundary], section, aside",
       );
@@ -78,10 +88,11 @@ export function SelectionCombobox({
     }
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
-  }, [onOpenChange, open]);
+  }, [aboveBar, open]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
+    onOpenChange?.(nextOpen);
     if (!nextOpen) setQuery("");
   };
 
@@ -113,8 +124,7 @@ export function SelectionCombobox({
         onOpenChange={handleOpenChange}
         onValueChange={(option) => {
           if (option) onValueChange(option.value);
-          setQuery("");
-          setOpen(false);
+          handleOpenChange(false);
         }}
       >
         <ComboboxTrigger
@@ -136,13 +146,16 @@ export function SelectionCombobox({
           }
         />
         <ComboboxContent
-          collisionBoundary={boundaryEl ?? undefined}
+          collisionBoundary={aboveBar ? undefined : boundaryEl ?? undefined}
           collisionPadding={8}
           collisionAvoidance={{ side: "flip", align: "shift" }}
           align="start"
-          side="bottom"
+          side={aboveBar ? "top" : "bottom"}
+          sideOffset={aboveBar ? fullscreenMenuOffset : 4}
           className={cn(
             "z-[100] w-[min(20rem,var(--available-width,20rem))] max-w-[var(--available-width,calc(100vw-2rem))] p-1",
+            "flex flex-col",
+            aboveBar && "w-[min(17rem,calc(100vw-1rem))] rounded-xl p-2 shadow-xl",
             contentClassName,
           )}
         >
@@ -176,14 +189,17 @@ export function SelectionCombobox({
           ) : null}
 
           <ComboboxEmpty>没有匹配项</ComboboxEmpty>
-          <ComboboxList className="mt-1 max-h-56">
+          <ComboboxList className="mt-1 min-h-0 max-h-[min(40dvh,20rem)]">
             {(option) => (
               <ComboboxItem
                 key={option.value}
                 value={option}
-                className="cursor-pointer px-2.5 py-2"
+                disabled={option.disabled}
+                className="cursor-pointer px-2.5 py-2 text-sm"
               >
-                <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                <span className="min-w-0 flex-1 whitespace-normal break-words">
+                  {option.label}
+                </span>
                 <ComboboxItemIndicator>
                   <Check className="size-4 shrink-0" />
                 </ComboboxItemIndicator>

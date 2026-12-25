@@ -1,4 +1,4 @@
-//! Link-only glue for `dawnsight-player`'s own targets (unit-test harness).
+//! Local playback API selection and link glue for `dawnsight-player`'s own targets (unit-test harness).
 //!
 //! Canonical mpv link/stage logic (DELAYLOAD, staging, pkg-config fallback)
 //! lives in `apps/desktop/src-tauri/build.rs` and stays there: the app owns
@@ -10,6 +10,16 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=DAWNSIGHT_LOCAL_SUBTITLES");
+    if env::var("DAWNSIGHT_LOCAL_SUBTITLES").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=alhazen_local_subtitles");
+    }
+
+    println!("cargo:rerun-if-env-changed=DAWNSIGHT_LOCAL_AUDIO_TRACKS");
+    if env::var("DAWNSIGHT_LOCAL_AUDIO_TRACKS").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=alhazen_local_audio_tracks");
+    }
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let dir = env::var("DAWNSIGHT_MPV_DIR")
         .map(PathBuf::from)

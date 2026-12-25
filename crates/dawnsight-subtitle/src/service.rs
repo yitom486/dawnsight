@@ -54,13 +54,13 @@ impl SubtitleService {
                     .filter(|s| s.kind == StreamKind::Subtitle)
                 {
                     let supported = !is_bitmap_codec(stream.codec_name.as_deref());
-                    let lang = stream.language.as_deref().unwrap_or("und");
-                    let codec = stream.codec_name.as_deref().unwrap_or("sub");
-                    let label = if supported {
-                        format!("内嵌 · {lang} · {codec}")
-                    } else {
-                        format!("内嵌 · {lang} · {codec}（仅画面）")
-                    };
+                    let label = embedded_label(
+                        stream.subtitle_title.as_deref(),
+                        stream.language.as_deref(),
+                        stream.codec_name.as_deref(),
+                        stream.subtitle_forced,
+                        supported,
+                    );
                     choices.push(SubtitleChoice {
                         id: format!("embedded:{}", stream.index),
                         source: SubtitleSource::Embedded,
@@ -75,6 +75,19 @@ impl SubtitleService {
             }
             Err(error) => {
                 tracing::warn!(%error, "media inspect failed while listing subtitle choices");
+            }
+        }
+
+        // Track IDs remain the source of identity when titles and languages coincide.
+        let mut counts = std::collections::HashMap::new();
+        for choice in &choices {
+            *counts.entry(choice.label.clone()).or_insert(0) += 1;
+        }
+        for choice in &mut choices {
+            if counts[&choice.label] > 1 {
+                if let Some(index) = choice.stream_index {
+                    choice.label.push_str(&format!(" · #{index}"));
+                }
             }
         }
 
@@ -184,6 +197,31 @@ impl SubtitleService {
     }
 }
 
+fn embedded_label(
+    title: Option<&str>,
+    language: Option<&str>,
+    codec: Option<&str>,
+    forced: bool,
+    supported: bool,
+) -> String {
+    let name = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match language.unwrap_or("und") {
+            "zh-Hans" | "zh-CN" => "简体中文",
+            "zh-Hant" | "zh-TW" => "繁体中文",
+            "zh" | "chi" | "zho" => "中文",
+            "ko" | "kor" => "韩语",
+            "ja" | "jpn" => "日语",
+            "en" | "eng" => "英语",
+            "und" | "" => "未标注语言",
+            other => other,
+        });
+    let kind = if forced { " · 强制" } else { "" };
+    let suffix = if supported { "" } else { "（仅画面）" };
+    format!("内嵌 · {name}{kind} · {}{suffix}", codec.unwrap_or("sub"))
+}
+
 fn discover_sidecars(media_path: &Path) -> Vec<PathBuf> {
     let Some(parent) = media_path.parent() else {
         return Vec::new();
@@ -240,6 +278,19 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn distinguishes_tracks_with_the_same_language_and_codec() {
+        let label = |title| embedded_label(Some(title), Some("chi"), Some("subrip"), false, true);
+        assert_eq!(label(" 简体中文 "), "内嵌 · 简体中文 · subrip");
+        assert_eq!(label("繁体中文"), "内嵌 · 繁体中文 · subrip");
+        assert_eq!(label(" "), "内嵌 · 中文 · subrip");
+        assert_ne!(label("Korean (CC)"), label("Korean (SDH)"));
+        assert_eq!(
+            embedded_label(None, Some("eng"), Some("pgs"), true, false),
+            "内嵌 · 英语 · 强制 · pgs（仅画面）"
+        );
+    }
 
     #[test]
     fn discovers_same_stem_sidecar() {

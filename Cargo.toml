@@ -28,3 +28,14 @@ dawnsight-subtitle = { path = "crates/dawnsight-subtitle" }
 dawnsight-asr = { path = "crates/dawnsight-asr" }
 dawnsight-updater = { path = "crates/dawnsight-updater" }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Pure-Rust video decoders need optimization even in debug builds for realtime playback.
+[profile.dev.package.rav1d]
+opt-level = 3
+
+[profile.dev.package.vp9-mt]
+opt-level = 3
+
+# NVDEC also prepares planar YUV frames on the CPU during accurate seeks.
+[profile.dev.package.alhazen-core]
+opt-level = 3

@@ -49,6 +49,8 @@ type PlayerStore = PlayerSnapshot & {
   /** Same-folder videos (sorted). */
   playlist: string[];
   playlistIndex: number;
+  /** Active subtitle lines synced to playback clock when running in Underlay mode. */
+  activeSubtitles: string[];
 
   applySnapshot: (snapshot: PlayerSnapshot) => void;
   applyEvent: (event: PlayerEvent) => void;
@@ -234,6 +236,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   pendingResumePath: null,
   playlist: [],
   playlistIndex: -1,
+  activeSubtitles: [],
 
   applySnapshot: (snapshot) => {
     // A seek reply may arrive before the matching ReplayChanged event.
@@ -265,9 +268,17 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         sourceKind: snapshot.sourceKind ?? null,
         playbackFormatId: snapshot.playbackFormatId ?? null,
         durationHintMs: snapshot.durationHintMs ?? null,
+        subtitleDelayMs: snapshot.subtitleDelayMs ?? 0,
+        underlay: snapshot.underlay ?? state.underlay ?? false,
         error: snapshot.error,
         ...(fileChanged
-          ? { pendingResumePath: null, resumeHandledForPath: null, isSeeking: false, seekOriginMs: null }
+          ? {
+              pendingResumePath: null,
+              resumeHandledForPath: null,
+              isSeeking: false,
+              seekOriginMs: null,
+              activeSubtitles: [],
+            }
           : {}),
       };
     });
@@ -340,6 +351,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         set({ status: "Ended", statusMessage: "播放结束" });
         // Auto-advance folder playlist when possible.
         void get().playNext();
+        break;
+      case "SubtitlesChanged":
+        set({ activeSubtitles: event.payload.lines });
         break;
       case "Error":
         set({

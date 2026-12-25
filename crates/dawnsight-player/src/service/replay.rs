@@ -70,6 +70,7 @@ impl PlayerService {
     pub(super) fn change_media(&mut self) {
         self.watch.bind(None);
         self.media_epoch += 1;
+        self.snapshot.subtitle_delay_ms = 0;
         self.take_over();
     }
 
@@ -100,7 +101,7 @@ impl PlayerService {
         let (current, source) = self.local_media().ok_or_else(unavailable)?;
         let backend = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)?;
         if current != epoch || self.queue.is_some() || backend.waiting()? {
             return Err(unavailable());
@@ -163,6 +164,10 @@ impl PlayerService {
             })
         {
             return Err(unavailable());
+        }
+        if journey.is_some() {
+            // Even a completed trip replaces the original media instance and its cache.
+            self.subtitle_request = self.subtitle_request.wrapping_add(1);
         }
         let target = ranges[0].0;
         self.snapshot.revision += 1;
@@ -228,7 +233,7 @@ impl PlayerService {
         self.watch.interrupt();
         let backend = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)?;
         backend.pause()?;
         let queue = self.queue.as_mut().ok_or_else(unavailable)?;
@@ -328,7 +333,7 @@ impl PlayerService {
     fn advance_replay(&mut self) -> Result<Option<PlayerEvent>, PlayerError> {
         let backend = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)?;
         let queue = self.queue.as_mut().ok_or_else(unavailable)?;
         let status = self.snapshot.replay.as_mut().ok_or_else(unavailable)?;
@@ -497,7 +502,7 @@ mod tests {
             p.attach_backend_with_wid(wid.parse().unwrap(), None)
                 .unwrap();
         } else {
-            p.backend = Some(LibMpvPlayer::initialize().unwrap());
+            p.backend = Some(Box::new(crate::mpv::LibMpvPlayer::initialize().unwrap()));
         }
         p.open(path.clone()).unwrap();
         until(&mut p, |p| {

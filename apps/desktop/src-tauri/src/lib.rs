@@ -84,8 +84,9 @@ use commands::notes::{
 use commands::player::{
     player_control_replay, player_get_state, player_list_playback_formats, player_open,
     player_pause, player_play, player_seek, player_set_audio, player_set_playback_format,
-    player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_surface_bounds,
-    player_set_surface_mode, player_set_volume, player_start_replay, player_stop, player_subscribe,
+    player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_subtitle_delay,
+    player_set_surface_bounds, player_set_surface_mode, player_set_volume, player_start_replay,
+    player_stop, player_subscribe,
 };
 use commands::story::backfill::{
     story_backfill_cancel, story_backfill_preview, story_backfill_run,
@@ -109,6 +110,7 @@ use commands::ytdl::{
     ytdl_resolve, ytdl_set_cookies, ytdl_status, ytdl_test_cookies,
 };
 use player::mpv::window::{parent_handle_from_webview, register_surface_app, VideoSurface};
+use player::DesktopSurface;
 use state::AppState;
 use tauri::Manager;
 
@@ -163,6 +165,7 @@ pub fn run() {
             player_set_volume,
             player_set_rate,
             player_set_subtitle,
+            player_set_subtitle_delay,
             player_set_audio,
             player_set_surface_bounds,
             player_set_surface_mode,
@@ -314,7 +317,9 @@ pub fn run() {
             } else {
                 tracing::warn!("failed to resolve Tauri resource directory");
             }
-            crate::player::mpv::native_library::ensure_libmpv_loaded(app.handle())?;
+            if !use_alhazen_backend() {
+                crate::player::mpv::native_library::ensure_libmpv_loaded(app.handle())?;
+            }
             attach_native_surface(app)?;
             crate::acp::mcp_control::start_control_watcher(app.handle().clone());
             let cache_app = app.handle().clone();
@@ -485,6 +490,19 @@ fn init_tracing() {
     }));
 }
 
+fn use_alhazen_backend() -> bool {
+    #[cfg(feature = "alhazen")]
+    {
+        std::env::var("DAWNSIGHT_PLAYER")
+            .map(|v| !v.eq_ignore_ascii_case("mpv"))
+            .unwrap_or(true)
+    }
+    #[cfg(not(feature = "alhazen"))]
+    {
+        false
+    }
+}
+
 fn attach_native_surface(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     set_crash_phase("player_attach");
     register_surface_app(app.handle().clone());
@@ -492,12 +510,29 @@ fn attach_native_surface(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
     let window = app
         .get_webview_window("main")
         .ok_or("main webview window is missing")?;
+    let state = app.state::<AppState>();
+
+    #[cfg(feature = "alhazen")]
+    if use_alhazen_backend() {
+        let frame_source = state.with_player(|player| player.attach_alhazen_backend(true))?;
+        let surface = player::underlay::UnderlaySurface::create(&window, frame_source)?;
+        let true_underlay = surface.is_true_underlay();
+        if !true_underlay {
+            let _ = state.with_player(|player| {
+                player.set_underlay_active(false);
+                Ok(())
+            });
+        }
+        state.set_surface(DesktopSurface::Underlay(surface))?;
+        tracing::info!(true_underlay, "alhazen GPU underlay surface attached");
+        return Ok(());
+    }
+
     let parent = parent_handle_from_webview(&window)?;
     let surface = VideoSurface::create(parent)?;
     let wid = surface.wid_i64();
 
-    let state = app.state::<AppState>();
-    state.set_surface(surface)?;
+    state.set_surface(DesktopSurface::Mpv(surface))?;
     let script_path: Option<String> =
         crate::player::mpv::native_library::dawnsight_osc_script(app.handle())
             .map(|path| path.to_string_lossy().into_owned());
@@ -528,6 +563,7 @@ fn shutdown_backend(app: &tauri::AppHandle) {
         state.acp.close_session_for_shutdown();
         crate::acp::adapter::reset_prompt_snapshot_state(&state.prompt_snapshots);
         state.library.stop_for_shutdown();
+        state.shutdown_surface();
         let _ = state.with_player(|player| {
             player.shutdown();
             Ok(())

@@ -105,6 +105,10 @@ export function setPlayerSubtitle(args: {
   });
 }
 
+export function setPlayerSubtitleDelay(revision: number, delayMs: number): Promise<number> {
+  return invoke<number>("player_set_subtitle_delay", { revision, delayMs });
+}
+
 export function setPlayerAudio(streamIndex: number): Promise<PlayerSnapshot> {
   return invoke<PlayerSnapshot>("player_set_audio", { streamIndex });
 }

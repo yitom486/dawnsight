@@ -39,9 +39,17 @@ fn prepare_linux_window() {
     }
     env::set_var("LC_NUMERIC", "C");
 
-    // The native child uses an XID. Prefer XWayland on mixed desktops,
-    // respecting an explicit toolkit backend selection.
-    if env::var_os("DISPLAY").is_some() && env::var_os("GDK_BACKEND").is_none() {
+    // Native Wayland supports hardware GPU underlay (`wl_subsurface::place_below`)
+    // beneath transparent WebKitGTK. Only force XWayland when using legacy libmpv
+    // or when no Wayland compositor is present.
+    let use_mpv = env::var("DAWNSIGHT_PLAYER")
+        .map(|v| v.eq_ignore_ascii_case("mpv"))
+        .unwrap_or(false);
+    let has_wayland = env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if (use_mpv || !has_wayland)
+        && env::var_os("DISPLAY").is_some()
+        && env::var_os("GDK_BACKEND").is_none()
+    {
         env::set_var("GDK_BACKEND", "x11");
     }
 }

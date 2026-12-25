@@ -15,18 +15,7 @@ pub struct LibMpvPlayer {
     loaded: AtomicBool,
 }
 
-/// Network auth for remote CDN / page URLs (YouTube etc.). Never log cookie contents.
-#[derive(Debug, Clone, Default)]
-pub struct NetworkPlaybackOpts {
-    pub referrer: Option<String>,
-    pub cookies_file: Option<String>,
-    /// Full path to yt-dlp.exe — when set, `path` should be the **page** URL.
-    pub ytdl_cli: Option<String>,
-    /// e.g. `18` or `137+bestaudio/best`
-    pub ytdl_format: Option<String>,
-    /// JS runtime name for the ytdl hook (`js-runtimes=`); injected by app.
-    pub js_runtime: Option<String>,
-}
+pub use crate::backend::NetworkPlaybackOpts;
 
 impl LibMpvPlayer {
     /// Headless init for unit tests (`vo=null`).

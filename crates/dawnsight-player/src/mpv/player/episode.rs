@@ -3,18 +3,7 @@
 use super::*;
 use dawnsight_core::media_source::FileRevision;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Subtitle {
-    Embedded(i64),
-    Sidecar(FileRevision),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Tracks {
-    pub(crate) audio: Option<i64>,
-    pub(crate) subtitle: Option<Subtitle>,
-    pub(crate) visible: bool,
-}
+use crate::backend::{Subtitle, Tracks};
 
 fn invalid_track() -> PlayerError {
     PlayerError::playback(Some("cannot verify local replay track"))
