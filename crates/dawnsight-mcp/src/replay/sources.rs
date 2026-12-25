@@ -111,6 +111,36 @@ impl ReplayTurn {
         self.capture_video_cancellable(start_ms, end_ms, &AtomicBool::new(false))
     }
 
+    pub(super) fn sample_video_native_cancellable(
+        &mut self,
+        start_ms: u64,
+        end_ms: u64,
+        cancel: &AtomicBool,
+    ) -> Result<Option<(Citation, dawnsight_media::frame_capture::VisualSample)>, Reason> {
+        self.authorize(TOOL_CAPTURE_VIDEO_CLIP)?;
+        self.range(start_ms, end_ms)?;
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR").is_some() {
+            return Ok(None);
+        }
+        let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
+        let sample = dawnsight_media::frame_capture::sample_for_search_range(
+            Path::new(&anchor.media_path),
+            start_ms,
+            end_ms,
+            cancel,
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Reason::VisualSearchCancelled);
+        }
+        Ok(sample.map(|sample| {
+            (
+                self.register(TOOL_CAPTURE_VIDEO_CLIP, start_ms, end_ms, Proof::Video),
+                sample,
+            )
+        }))
+    }
+
     pub(super) fn capture_video_cancellable(
         &mut self,
         start_ms: u64,

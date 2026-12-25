@@ -98,6 +98,82 @@ pub struct VisualSample {
     previews: [Box<[u8; RGB_BYTES]>; 4],
 }
 
+fn build_visual_sample(
+    candidates: crate::alhazen_video::VisualCandidates,
+    length_ms: u64,
+    cancelled: impl Fn() -> bool,
+) -> Option<VisualSample> {
+    if cancelled() {
+        return None;
+    }
+    let selection = select(&candidates.previews_rgb)?;
+    let previews = candidates.previews_rgb.as_chunks::<RGB_BYTES>().0;
+    let comparisons = links::find(
+        selection.map(|(i, _)| &previews[i]),
+        selection.map(|(_, changed)| changed),
+    );
+    let quality = crate::alhazen_video::jpeg::ffmpeg_q_to_jpeg_quality(3);
+    let mut photos = Vec::with_capacity(4);
+    for ((index, changed), comparison) in selection.into_iter().zip(comparisons) {
+        if cancelled() {
+            return None;
+        }
+        let frame = candidates.frames.get(index)?;
+        if frame.pts_ms >= length_ms {
+            return None;
+        }
+        let jpeg = crate::alhazen_video::jpeg::encode_rgb24(
+            &frame.data,
+            frame.width,
+            frame.height,
+            quality,
+        )
+        .ok()?;
+        if jpeg.len() > 1024 * 1024
+            || !jpeg.starts_with(&[0xff, 0xd8])
+            || !jpeg.ends_with(&[0xff, 0xd9])
+        {
+            return None;
+        }
+        photos.push(ClipFrame {
+            offset_ms: frame.pts_ms,
+            jpeg,
+            abrupt_change: changed,
+            comparison,
+        });
+    }
+    let photos: [ClipFrame; 4] = photos.try_into().ok()?;
+    Some(VisualSample {
+        frames: photos,
+        previews: selection.map(|(i, _)| Box::new(previews[i])),
+    })
+}
+
+/// Select four observations directly from a host-authorized source interval `[start_ms, end_ms)`
+/// using native `alhazen-core` decoding (zero MP4 re-encoding, zero `ffmpeg`).
+pub fn sample_for_search_range(
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<VisualSample> {
+    let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+    let length_ms = end_ms.checked_sub(start_ms)?;
+    if cancelled() || !(1000..=4000).contains(&length_ms) || !media.is_file() {
+        return None;
+    }
+    let candidates = crate::alhazen_video::decode_visual_candidates_from_range(
+        media,
+        start_ms,
+        end_ms,
+        MAX_FRAMES,
+        CAPTURE_TIMEOUT,
+        cancelled,
+    )
+    .ok()??;
+    build_visual_sample(candidates, length_ms, cancelled)
+}
+
 pub fn sample_for_search(
     clip: &[u8],
     length_ms: u64,
@@ -110,6 +186,15 @@ pub fn sample_for_search(
         || clip.len() as u64 > VideoClipPreset::High.max_bytes()
     {
         return None;
+    }
+    if let Ok(native) = crate::alhazen_video::decode_visual_candidates_from_bytes(
+        clip,
+        length_ms,
+        MAX_FRAMES,
+        CAPTURE_TIMEOUT,
+        cancelled,
+    ) {
+        return native.and_then(|cand| build_visual_sample(cand, length_ms, cancelled));
     }
     let started = Instant::now();
     let ffmpeg = resolve_ffmpeg().ok()?;

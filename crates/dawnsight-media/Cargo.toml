@@ -6,6 +6,8 @@ edition = "2021"
 
 [dependencies]
 alhazen-core = { version = "=0.9.2", default-features = false, features = ["native", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
+fast_image_resize = "6"
+png = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

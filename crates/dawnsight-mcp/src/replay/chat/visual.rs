@@ -45,6 +45,10 @@ impl ReplayTurn {
         if !coverage.covers(start, end) {
             return Err(Reason::Unauthorized);
         }
+        if let Some((source, sample)) = self.sample_video_native_cancellable(start, end, cancel)? {
+            check(cancel)?;
+            return Ok(Observation { source, sample });
+        }
         let (source, result) = self
             .capture_video_cancellable(start, end, cancel)
             .map_err(|e| match e {

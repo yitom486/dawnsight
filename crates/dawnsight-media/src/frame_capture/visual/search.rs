@@ -57,6 +57,10 @@ impl VisualSample {
             return Err(InvalidRange);
         }
         let query = Reference::new(&self.previews[3]);
+        if let Some(native_result) = earlier_windows_native(&query, path, spans, started, cancelled)
+        {
+            return native_result;
+        }
         let ffmpeg = resolve_ffmpeg().map_err(|_| Decode)?;
         let dir = tempfile::tempdir().map_err(|_| Decode)?;
         let mut candidates = Vec::new();
@@ -157,4 +161,58 @@ impl VisualSample {
             .max_by_key(|&(score, _, _)| score)
             .map(|(_, index, kind)| (index, kind))
     }
+}
+
+fn earlier_windows_native(
+    query: &Reference,
+    path: &Path,
+    spans: &[(u64, u64)],
+    started: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Option<Result<Vec<(u64, u64)>, VisualSearchError>> {
+    use crate::alhazen_video::{sample_span_1fps_previews, SpanSampleError};
+    use VisualSearchError::*;
+    let deadline = started + CAPTURE_TIMEOUT;
+    let mut candidates = Vec::new();
+    for &(start, end) in spans {
+        let samples = match sample_span_1fps_previews(path, start, end, deadline, &cancelled) {
+            Ok(s) => s,
+            Err(SpanSampleError::Cancelled) => return Some(Err(Cancelled)),
+            Err(SpanSampleError::Timeout) => return Some(Err(Timeout)),
+            Err(SpanSampleError::Decode) => return None,
+        };
+        for (bucket, sample) in samples {
+            if cancelled() {
+                return Some(Err(Cancelled));
+            }
+            if Instant::now() >= deadline {
+                return Some(Err(Timeout));
+            }
+            if let Some((score, _)) = query.score(&sample) {
+                let at = start + bucket as u64 * 1000;
+                let a = at
+                    .saturating_sub(1500)
+                    .min(end.saturating_sub(4000))
+                    .max(start);
+                candidates.push((score, a, a.saturating_add(4000).min(end)));
+            }
+        }
+    }
+    if cancelled() {
+        return Some(Err(Cancelled));
+    }
+    if Instant::now() >= deadline {
+        return Some(Err(Timeout));
+    }
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    let mut windows = Vec::new();
+    for (_, a, b) in candidates {
+        if windows.iter().all(|&(x, y)| b <= x || a >= y) {
+            windows.push((a, b));
+            if windows.len() == 2 {
+                break;
+            }
+        }
+    }
+    Some(Ok(windows))
 }

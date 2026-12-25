@@ -10,8 +10,8 @@ pub mod stills;
 pub mod timeline;
 mod visual;
 pub use visual::{
-    sample_clip_frames, sample_for_search, ClipFrame, Similarity, VisualLink, VisualSample,
-    VisualSearchError,
+    sample_clip_frames, sample_for_search, sample_for_search_range, ClipFrame, Similarity,
+    VisualLink, VisualSample, VisualSearchError,
 };
 
 use std::ffi::OsString;
@@ -55,9 +55,12 @@ fn frame_capture_args(output: &Path) -> Vec<OsString> {
     ]
 }
 
-/// Scene-cut timestamps (seconds) via ffmpeg `select` + `showinfo`.
-/// Sorted, possibly empty. Missing ffmpeg propagates the tool error.
+/// Scene-cut timestamps (seconds). Uses native Alhazen decoding first (zero `ffmpeg`),
+/// with optional external `ffmpeg` fallback for unsupported codecs. Sorted, possibly empty.
 pub fn detect_scene_times(media_path: &Path, threshold: f32) -> Result<Vec<f64>, MediaError> {
+    if let Ok(times) = crate::alhazen_video::detect_scene_times_native(media_path, threshold) {
+        return Ok(times);
+    }
     let ffmpeg = resolve_ffmpeg()?;
     let threshold = threshold.clamp(0.1, 0.9);
     let output = command(&ffmpeg)
@@ -525,6 +528,15 @@ pub fn capture_frames(
 ) -> Result<Vec<PathBuf>, MediaError> {
     if sample_times_sec.is_empty() {
         return Ok(Vec::new());
+    }
+    if let Ok(outputs) = crate::alhazen_video::capture_frames_native(
+        media_path,
+        sample_times_sec,
+        output_dir,
+        MAX_FRAME_WIDTH,
+        CAPTURE_TIMEOUT,
+    ) {
+        return Ok(outputs);
     }
     let ffmpeg = resolve_ffmpeg()?;
     std::fs::create_dir_all(output_dir)

@@ -55,7 +55,11 @@ pub enum StillError {
 }
 
 /// At most one bounded window is decoded for scene detection, even for multi-hour inputs.
+/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn window_cuts(media: &Path, start: u64, end: u64, threshold: f32) -> Vec<u64> {
+    if let Ok(cuts) = crate::alhazen_video::window_cuts_native(media, start, end, threshold) {
+        return cuts;
+    }
     let detect = || -> Option<Vec<u64>> {
         let span = end.checked_sub(start)?;
         if span == 0 || span > 14_000 {
@@ -112,6 +116,15 @@ pub fn capture(
     options: &StillOptions,
     mut remaining: usize,
 ) -> Result<Vec<Vec<u8>>, StillError> {
+    if let Some(native) = crate::alhazen_video::capture_stills_native(
+        media,
+        times,
+        options,
+        remaining,
+        CAPTURE_TIMEOUT,
+    ) {
+        return native;
+    }
     let ffmpeg = resolve_ffmpeg().map_err(|_| StillError::Capture)?;
     let dir = tempfile::tempdir().map_err(|_| StillError::Capture)?;
     let ext = options.encoding.suffix();
@@ -231,16 +244,34 @@ pub fn capture(
 /// First presented frame at or after a requested point, strictly before
 /// the cue ends. A gap in a variable-frame-rate video must not reveal the
 /// next line. Do not duplicate a later frame to satisfy a missing sample.
+/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn watched_frame(
     media: &Path,
     at: u64,
     end: u64,
     cancelled: impl Fn() -> bool,
 ) -> Option<Vec<u8>> {
-    bounded_frame(media, at, end, None, cancelled)
+    match crate::alhazen_video::bounded_still_jpeg_native(
+        media,
+        at,
+        end,
+        crate::alhazen_video::BoundedStillOptions {
+            crop_permille: None,
+            max_width: 768,
+            max_height: None,
+            even_dims: true,
+            mode: crate::alhazen_video::ResizeMode::Area,
+            timeout: CAPTURE_TIMEOUT,
+        },
+        &cancelled,
+    ) {
+        Ok(result) => result,
+        Err(_) => bounded_frame(media, at, end, None, cancelled),
+    }
 }
 
 /// Report review requests may only crop within the original sample.
+/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn review_frame(
     media: &Path,
     at: u64,
@@ -264,8 +295,26 @@ pub fn review_frame(
         }
         filters = format!("crop=iw*{w}/1000:ih*{h}/1000:iw*{x}/1000:ih*{y}/1000:exact=1,");
     }
-    filters.push_str("scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos");
-    bounded_frame(media, at, end, Some(&filters), cancelled)
+    match crate::alhazen_video::bounded_still_jpeg_native(
+        media,
+        at,
+        end,
+        crate::alhazen_video::BoundedStillOptions {
+            crop_permille: crop,
+            max_width: 1920,
+            max_height: Some(1920),
+            even_dims: true,
+            mode: crate::alhazen_video::ResizeMode::Lanczos,
+            timeout: CAPTURE_TIMEOUT,
+        },
+        &cancelled,
+    ) {
+        Ok(result) => result,
+        Err(_) => {
+            filters.push_str("scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos");
+            bounded_frame(media, at, end, Some(&filters), cancelled)
+        }
+    }
 }
 
 /// Ten 50ms RMS bins at most. Do not retain or send raw audio.

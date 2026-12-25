@@ -3,6 +3,7 @@
 
 pub mod alhazen_audio;
 pub mod alhazen_probe;
+pub mod alhazen_video;
 pub mod audio_marks;
 pub mod error;
 pub mod ffprobe;

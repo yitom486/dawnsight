@@ -71,6 +71,24 @@ pub fn scan(path: &Path, duration: u64, cancelled: impl Fn() -> bool) -> Option<
     if duration == 0 || duration > i32::MAX as u64 || cancelled() {
         return None;
     }
+    if let Ok(native) =
+        crate::alhazen_video::scan_timeline_native(path, duration, LIMIT, &cancelled)
+    {
+        let previews = native?;
+        let mut previous = Vec::new();
+        let mut features = Vec::with_capacity(previews.len());
+        for (at, bytes) in previews {
+            if cancelled() {
+                return None;
+            }
+            if bytes.len() != PIXELS * 3 {
+                return None;
+            }
+            features.push(describe(at, &bytes, &previous));
+            previous = bytes;
+        }
+        return valid(&features, duration).then_some(features);
+    }
     let dir = tempfile::tempdir().ok()?;
     let step = duration.div_ceil(LIMIT as u64).max(500);
     let filter=format!("settb=1/1000,select='isnan(prev_selected_pts)+gte(pts-prev_selected_pts,{step})',scale=32:18:flags=area");
