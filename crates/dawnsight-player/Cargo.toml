@@ -10,6 +10,14 @@ serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 libmpv2 = "6"
 libmpv2-sys = "4"
+alhazen-core = { version = "=0.9.2", default-features = false, features = ["native"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"
+
+[features]
+alhazen = ["dep:alhazen-core"]
+
+[[example]]
+name = "alhazen_probe"
+required-features = ["alhazen"]

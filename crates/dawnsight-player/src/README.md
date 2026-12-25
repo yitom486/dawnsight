@@ -131,3 +131,23 @@ flowchart TD
     MPV -- 事件与属性变化 --> Backend
     Backend -->|更新状态| Svc
 ```
+
+## 6. Alhazen 本地播放实验
+
+可选 feature `alhazen` 提供独立的 [AlhazenPlayer](./alhazen.rs)。它接收本地 `MediaSource` 和可选的 SRT 字节，读取真实视频帧。调用 `sample()` 时，快照的毫秒位置和当前所有字幕共用一次时钟读数。字幕按纯文本处理。
+
+在仓库根目录运行以下命令。沿用播放器的 libmpv 链接环境，x86_64 编译 rav1d 还需要 NASM。
+
+```bash
+cargo test --locked -p dawnsight-player --features alhazen
+cargo run --locked -p dawnsight-player --features alhazen --example alhazen_probe -- \
+  crates/dawnsight-player/tests/fixtures/seek.webm crates/dawnsight-player/tests/fixtures/seek.srt
+```
+
+示例打印首帧、字幕变化及实际观察到的不同帧数。可以换成本地 VP9 或 AV1 视频和外挂 SRT。测试片在 1300 毫秒显示两条字幕，1500 毫秒只剩第二句，回到 750 毫秒时字幕为空。测试片可用以下命令在空目录重新生成。
+
+```bash
+ffmpeg -f lavfi -i testsrc2=size=64x48:rate=10:duration=2 -c:v libvpx-vp9 -g 10 -pix_fmt yuv420p -an -bitexact seek.webm
+```
+
+实验只开启 Alhazen 0.9.2 的 native 解码功能，关闭音频输出。它尚未接入桌面窗口、观看记录或回看队列。桌面 PlayerService 继续使用 libmpv。
