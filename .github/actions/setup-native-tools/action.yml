@@ -1,9 +1,8 @@
 name: Setup native tools
 description: >-
-  Install libmpv and ffmpeg into apps/desktop/src-tauri/native (shared by CI validate,
-  CI bundle and release). Scripts are the canonical copies; workflows must
-  `uses:` this action instead of pasting them. VERSION files stay the single
-  pinning point.
+  Install platform build dependencies for Alhazen (NASM/ALSA/Wayland/X11) and
+  FFmpeg/ffprobe for non-playback media analysis into apps/desktop/src-tauri/native.
+  libmpv is no longer installed or bundled.
 
 inputs:
   platform:
@@ -13,59 +12,18 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore verified libmpv archive cache
-      id: mpv-cache
-      if: inputs.platform == 'windows'
-      uses: actions/cache/restore@v4
-      with:
-        path: ${{ runner.temp }}/dawnsight-mpv-archives
-        key: dawnsight-mpv-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/mpv/VERSION') }}
-
-    - name: Install libmpv (Windows)
+    - name: Install NASM for pure-Rust AV1 assembly (Windows)
       if: inputs.platform == 'windows'
       shell: pwsh
       run: |
-        $mpvDir = 'apps/desktop/src-tauri/native/mpv'
-        $metadata = @{}
-        Get-Content "$mpvDir/VERSION" | ForEach-Object {
-          if ($_ -match '^([^=]+)=(.*)$') { $metadata[$matches[1]] = $matches[2] }
-        }
-        if (-not (Test-Path "$mpvDir/libmpv-2.dll") -or -not (Test-Path "$mpvDir/mpv.lib")) {
-          $archive = Join-Path (Join-Path $env:RUNNER_TEMP 'dawnsight-mpv-archives') $metadata['archive']
-          $partial = Join-Path $env:RUNNER_TEMP ($metadata['sha256'] + '.mpv.part')
-          $extractDir = Join-Path $env:RUNNER_TEMP 'dawnsight-mpv-dev'
-          node scripts/fetch-pinned-archive.mjs $metadata['url'] $metadata['sha256'] $archive $partial
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
-          tar.exe -xf $archive -C $extractDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dll = Get-ChildItem -Path $extractDir -Recurse -Filter 'libmpv-2.dll' -File | Select-Object -First 1
-          if ($null -eq $dll) {
-            throw 'The libmpv archive did not contain libmpv-2.dll.'
+        if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+          choco install nasm -y --no-progress
+          $nasmDir = "C:\Program Files\NASM"
+          if (Test-Path $nasmDir) {
+            Add-Content -Path $env:GITHUB_PATH -Value $nasmDir
           }
-          Copy-Item $dll.FullName "$mpvDir/libmpv-2.dll" -Force
-          $exportNames = & dumpbin.exe /exports "$mpvDir/libmpv-2.dll" |
-            ForEach-Object {
-              if ($_ -match '^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)$') { $matches[1] }
-            }
-          if ($LASTEXITCODE -ne 0 -or $exportNames.Count -eq 0) {
-            throw 'Could not read libmpv exports to create an MSVC import library.'
-          }
-          @('LIBRARY libmpv-2.dll', 'EXPORTS') + ($exportNames | ForEach-Object { "  $_" }) |
-            Set-Content "$mpvDir/mpv.def" -Encoding ascii
-          & lib.exe "/def:$mpvDir/mpv.def" /machine:x64 "/out:$mpvDir/mpv.lib"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-        $runtimeDir = "$mpvDir/runtime"
-        New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-        Copy-Item "$mpvDir/libmpv-2.dll" "$runtimeDir/libmpv-2.dll" -Force
-
-    - name: Save verified libmpv archive for later jobs
-      if: inputs.platform == 'windows' && steps.mpv-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
-      with:
-        path: ${{ runner.temp }}/dawnsight-mpv-archives
-        key: dawnsight-mpv-x64-v1-${{ hashFiles('apps/desktop/src-tauri/native/mpv/VERSION') }}
+        nasm -v
 
     - name: Restore cached ffmpeg binaries (Windows)
       id: ffmpeg-win-cache
@@ -174,49 +132,16 @@ runs:
           apps/desktop/src-tauri/native/ffmpeg/runtime
         key: dawnsight-ffmpeg-${{ inputs.platform }}-${{ runner.arch }}-v3-${{ hashFiles('apps/desktop/src-tauri/native/ffmpeg/VERSION', '.github/actions/setup-native-tools/build-ffmpeg.sh') }}
 
-    - name: Install libmpv (macOS)
+    - name: Install build deps (macOS)
       if: inputs.platform == 'macos'
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: |
-        brew install mpv pkg-config
-        mkdir -p apps/desktop/src-tauri/native/mpv/runtime
-        # Stage only the single Mach-O install-name dylib (e.g. libmpv.2.dylib)
-        # so the bundle never ships duplicate copies of libmpv.dylib and libmpv.2.dylib.
-        # Link-time `-lmpv` resolves via pkg-config against Homebrew's lib dir.
-        python3 - <<'PY'
-        import os
-        import shutil
-        import subprocess
-        from pathlib import Path
-
-        prefix = subprocess.check_output(["brew", "--prefix", "mpv"], text=True).strip()
-        src = Path(prefix) / "lib"
-        dst = Path("apps/desktop/src-tauri/native/mpv/runtime")
-        dst.mkdir(parents=True, exist_ok=True)
-        for old in dst.glob("libmpv*.dylib"):
-            old.unlink()
-        link_lib = src / "libmpv.dylib"
-        if not link_lib.exists():
-            raise SystemExit(f"missing {link_lib}")
-        otool_lines = subprocess.check_output(["otool", "-D", str(link_lib)], text=True).splitlines()
-        soname = Path(otool_lines[1].strip()).name if len(otool_lines) > 1 and otool_lines[1].strip() else link_lib.name
-        source = (src / soname) if (src / soname).exists() else link_lib
-        target = source.resolve()
-        out = dst / soname
-        shutil.copy2(target, out)
-        os.chmod(out, 0o755)
-        # Keep the unversioned linker symlink in native/mpv/ (outside runtime/)
-        # so build.rs links -lmpv without bundling a second copy into Resources/mpv/.
-        link_dst = Path("apps/desktop/src-tauri/native/mpv/libmpv.dylib")
-        if link_dst.exists() or link_dst.is_symlink():
-            link_dst.unlink()
-        link_dst.symlink_to(link_lib.resolve())
-        print(f"staged {out} <- {target} ({out.stat().st_size} bytes)")
-        PY
-        ls -la apps/desktop/src-tauri/native/mpv/runtime/
+        if [ "$(uname -m)" = "x86_64" ] && ! command -v nasm >/dev/null 2>&1; then
+          brew install nasm
+        fi
 
     - name: Install build deps (Linux)
       if: inputs.platform == 'linux'
@@ -224,24 +149,12 @@ runs:
       run: |
         sudo apt-get update
         sudo apt-get install -y \
+          nasm \
+          libasound2-dev \
+          libwayland-dev \
           libwebkit2gtk-4.1-dev \
           libayatana-appindicator3-dev \
           librsvg2-dev \
           libssl-dev \
-          libmpv-dev \
           libx11-dev \
           patchelf
-        mkdir -p apps/desktop/src-tauri/native/mpv/runtime
-        rm -f apps/desktop/src-tauri/native/mpv/runtime/libmpv.so*
-        # Stage only the ELF SONAME (e.g. libmpv.so.2) to avoid shipping three
-        # dereferenced copies (libmpv.so, libmpv.so.2, libmpv.so.2.5.0).
-        # Link-time `-lmpv` resolves via pkg-config / system libmpv-dev.
-        soname=$(readelf -d /usr/lib/x86_64-linux-gnu/libmpv.so \
-          | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -n 1)
-        if [ -z "$soname" ] || [ ! -e "/usr/lib/x86_64-linux-gnu/$soname" ]; then
-          echo "could not resolve libmpv SONAME under /usr/lib/x86_64-linux-gnu" >&2
-          exit 1
-        fi
-        cp -L "/usr/lib/x86_64-linux-gnu/$soname" "apps/desktop/src-tauri/native/mpv/runtime/$soname"
-        chmod a+rX "apps/desktop/src-tauri/native/mpv/runtime/$soname"
-        ls -la apps/desktop/src-tauri/native/mpv/runtime/

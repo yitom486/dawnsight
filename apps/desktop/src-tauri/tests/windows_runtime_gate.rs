@@ -1,15 +1,64 @@
-//! This test does not use the player crate. Report native loader errors before
-//! other integration tests call into the delay-loaded libmpv.
-#[cfg(windows)]
-#[path = "common/mpv_runtime.rs"]
-mod mpv_runtime;
+//! Runtime initialization and libmpv-removal hygiene gates for Dawnsight.
 
-#[cfg(windows)]
-#[test]
-fn staged_libmpv_loads_with_the_current_windows_runtime() {
-    let _runtime = mpv_runtime::preload_libmpv();
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dawnsight_lib::player::PlayerService;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("locate workspace root")
+        .to_path_buf()
 }
 
-#[cfg(not(windows))]
 #[test]
-fn windows_runtime_gate_is_not_applicable_on_non_windows() {}
+fn alhazen_headless_backend_attaches_without_external_player_runtime() {
+    let mut player = PlayerService::new();
+    let frames = player
+        .attach_headless_alhazen_backend()
+        .expect("headless alhazen backend should attach without native player DLLs");
+    assert!(!frames.has_media());
+    assert!(!frames.is_playing());
+    player.shutdown();
+    assert!(player.is_shutdown());
+}
+
+#[test]
+fn workspace_contains_no_libmpv_crates_or_staged_assets() {
+    let root = repo_root();
+    for rel in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/dawnsight-player/Cargo.toml",
+        "apps/desktop/src-tauri/Cargo.toml",
+        "apps/desktop/src-tauri/tauri.conf.json",
+        "apps/desktop/src-tauri/tauri.linux.conf.json",
+        "apps/desktop/src-tauri/tauri.macos.conf.json",
+        "apps/desktop/src-tauri/tauri.windows.conf.json",
+    ] {
+        let path = root.join(rel);
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        let lower = text.to_ascii_lowercase();
+        assert!(
+            !lower.contains("libmpv2"),
+            "{rel} must not depend on libmpv2 / libmpv2-sys"
+        );
+        assert!(
+            !lower.contains("native/mpv"),
+            "{rel} must not reference native/mpv resources"
+        );
+    }
+
+    assert!(
+        !root.join("apps/desktop/src-tauri/native/mpv").exists(),
+        "apps/desktop/src-tauri/native/mpv should be deleted"
+    );
+    assert!(
+        !root.join("apps/desktop/src-tauri/native/osc").exists(),
+        "apps/desktop/src-tauri/native/osc should be deleted"
+    );
+}

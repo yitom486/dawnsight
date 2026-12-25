@@ -109,7 +109,6 @@ use commands::ytdl::{
     ytdl_cached_resolve, ytdl_cookie_status, ytdl_install, ytdl_list_browser_profiles,
     ytdl_resolve, ytdl_set_cookies, ytdl_status, ytdl_test_cookies,
 };
-use player::mpv::window::{parent_handle_from_webview, register_surface_app, VideoSurface};
 use player::DesktopSurface;
 use state::AppState;
 use tauri::Manager;
@@ -317,9 +316,6 @@ pub fn run() {
             } else {
                 tracing::warn!("failed to resolve Tauri resource directory");
             }
-            if !use_alhazen_backend() {
-                crate::player::mpv::native_library::ensure_libmpv_loaded(app.handle())?;
-            }
             attach_native_surface(app)?;
             crate::acp::mcp_control::start_control_watcher(app.handle().clone());
             let cache_app = app.handle().clone();
@@ -343,8 +339,8 @@ pub fn run() {
         tauri::RunEvent::Ready => {
             tracing::info!(elapsed_ms = startup_ms(), "startup: ready");
         }
-        // GTK destroys the X11 parent before ExitRequested. Keep the main
-        // window alive until mpv has released its embedded video output.
+        // GTK destroys the parent surface before ExitRequested. Keep the main
+        // window alive until the GPU presenter releases its native surface.
         #[cfg(target_os = "linux")]
         tauri::RunEvent::WindowEvent {
             label,
@@ -490,67 +486,25 @@ fn init_tracing() {
     }));
 }
 
-fn use_alhazen_backend() -> bool {
-    #[cfg(feature = "alhazen")]
-    {
-        std::env::var("DAWNSIGHT_PLAYER")
-            .map(|v| !v.eq_ignore_ascii_case("mpv"))
-            .unwrap_or(true)
-    }
-    #[cfg(not(feature = "alhazen"))]
-    {
-        false
-    }
-}
-
 fn attach_native_surface(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     set_crash_phase("player_attach");
-    register_surface_app(app.handle().clone());
 
     let window = app
         .get_webview_window("main")
         .ok_or("main webview window is missing")?;
     let state = app.state::<AppState>();
 
-    #[cfg(feature = "alhazen")]
-    if use_alhazen_backend() {
-        let frame_source = state.with_player(|player| player.attach_alhazen_backend(true))?;
-        let surface = player::underlay::UnderlaySurface::create(&window, frame_source)?;
-        let true_underlay = surface.is_true_underlay();
-        if !true_underlay {
-            let _ = state.with_player(|player| {
-                player.set_underlay_active(false);
-                Ok(())
-            });
-        }
-        state.set_surface(DesktopSurface::Underlay(surface))?;
-        tracing::info!(true_underlay, "alhazen GPU underlay surface attached");
-        return Ok(());
+    let frame_source = state.with_player(|player| player.attach_alhazen_backend(true))?;
+    let surface = player::underlay::UnderlaySurface::create(&window, frame_source)?;
+    let true_underlay = surface.is_true_underlay();
+    if !true_underlay {
+        let _ = state.with_player(|player| {
+            player.set_underlay_active(false);
+            Ok(())
+        });
     }
-
-    let parent = parent_handle_from_webview(&window)?;
-    let surface = VideoSurface::create(parent)?;
-    let wid = surface.wid_i64();
-
-    state.set_surface(DesktopSurface::Mpv(surface))?;
-    let script_path: Option<String> =
-        crate::player::mpv::native_library::dawnsight_osc_script(app.handle())
-            .map(|path| path.to_string_lossy().into_owned());
-    if script_path.is_none() {
-        tracing::warn!("custom OSC skin missing; continuing without skin");
-    }
-    if let Err(error) =
-        state.with_player(|player| player.attach_backend_with_wid(wid, script_path.as_deref()))
-    {
-        tracing::error!(
-            code = ?error.code,
-            message = %error.message,
-            "libmpv init with wid failed"
-        );
-        return Err(error.into());
-    }
-
-    tracing::info!(wid, "native mpv surface attached");
+    state.set_surface(DesktopSurface::from_underlay(surface))?;
+    tracing::info!(true_underlay, "alhazen GPU underlay surface attached");
     Ok(())
 }
 

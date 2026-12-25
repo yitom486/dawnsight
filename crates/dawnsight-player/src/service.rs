@@ -1,4 +1,4 @@
-//! PlayerService — domain API. Does not depend on libmpv FFI types.
+//! PlayerService — domain API over PlaybackBackend (Alhazen).
 
 mod attach;
 pub mod replay;
@@ -52,7 +52,7 @@ pub struct PlayerService {
     queue: Option<replay::Queue>,
     backend: Option<Box<dyn PlaybackBackend>>,
     shutdown: bool,
-    /// When set, remote open is waiting for mpv demux (duration/position).
+    /// When set, remote open is waiting for backend demux (duration/position).
     remote_demux_deadline: Option<Instant>,
     active_subtitle: Option<ActiveSubtitle>,
     subtitle_request: u64,
@@ -197,7 +197,7 @@ impl PlayerService {
             return Err(err);
         }
 
-        // Replace previous file on the same mpv instance — no second backend.
+        // Replace previous file on the same backend instance — no second backend.
         if matches!(
             self.snapshot.status,
             PlayerState::Ready | PlayerState::Playing | PlayerState::Paused | PlayerState::Ended
@@ -520,7 +520,7 @@ impl PlayerService {
             return;
         };
         if let Err(error) = backend.forward_surface_event(phase, x, y) {
-            tracing::debug!(%error, phase, "forward surface event to mpv failed");
+            tracing::debug!(%error, phase, "forward surface event failed");
         }
     }
 
@@ -638,7 +638,7 @@ impl PlayerService {
                 let error = PlayerError::new(
                     crate::PlayerErrorCode::LoadError,
                     "无法拉取在线视频流，请更新登录态后重试",
-                    Some("remote demux timeout (yt-dlp/mpv)".into()),
+                    Some("remote demux timeout".into()),
                 );
                 tracing::warn!(
                     details = error.details.as_deref().unwrap_or(""),

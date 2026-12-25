@@ -1,4 +1,4 @@
-//! Linux X11 child window for libmpv `wid`.
+//! Linux X11 child window fallback for `wgpu` rendering when Wayland is unavailable.
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use tauri::WebviewWindow;
@@ -8,13 +8,14 @@ use x11::xlib::{
 
 use crate::player::error::{PlayerError, PlayerErrorCode};
 
-pub struct VideoSurface {
+pub(super) struct X11ChildSurface {
     display: isize,
     window: u64,
 }
 
-impl VideoSurface {
-    pub fn create(parent: ParentX11) -> Result<Self, PlayerError> {
+impl X11ChildSurface {
+    pub(super) fn create(window: &WebviewWindow) -> Result<Self, PlayerError> {
+        let parent = parent_x11_from_webview(window)?;
         unsafe {
             let display = parent.display as *mut x11::xlib::Display;
             if display.is_null() || parent.window == 0 {
@@ -24,31 +25,35 @@ impl VideoSurface {
                 ));
             }
 
-            let window = XCreateSimpleWindow(display, parent.window, 0, 0, 1, 1, 0, 0, 0);
-            if window == 0 {
+            let child = XCreateSimpleWindow(display, parent.window, 0, 0, 1, 1, 0, 0, 0);
+            if child == 0 {
                 return Err(native_error(
                     "无法创建视频窗口",
                     Some("XCreateSimpleWindow returned 0".into()),
                 ));
             }
 
-            XUnmapWindow(display, window);
-            // mpv opens its own X connection. Ensure the server has created
-            // this parent before mpv tries to embed its child into it.
+            XUnmapWindow(display, child);
             XSync(display, 0);
-            tracing::info!(window, "video surface X11 window created");
+            tracing::info!(window = child, "X11 fallback child surface created");
             Ok(Self {
                 display: parent.display,
-                window,
+                window: child,
             })
         }
     }
 
-    pub fn wid_i64(&self) -> i64 {
-        self.window as i64
+    pub(super) fn xid(&self) -> std::os::raw::c_ulong {
+        self.window as std::os::raw::c_ulong
     }
 
-    pub fn set_bounds(&self, x: i32, y: i32, width: i32, height: i32) -> Result<(), PlayerError> {
+    pub(super) fn set_bounds(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<(), PlayerError> {
         unsafe {
             let display = self.display as *mut x11::xlib::Display;
             if width <= 0 || height <= 0 {
@@ -62,7 +67,7 @@ impl VideoSurface {
     }
 }
 
-impl Drop for VideoSurface {
+impl Drop for X11ChildSurface {
     fn drop(&mut self) {
         if self.window != 0 {
             unsafe {
@@ -74,15 +79,15 @@ impl Drop for VideoSurface {
     }
 }
 
-unsafe impl Send for VideoSurface {}
-unsafe impl Sync for VideoSurface {}
+unsafe impl Send for X11ChildSurface {}
+unsafe impl Sync for X11ChildSurface {}
 
-pub struct ParentX11 {
+struct ParentX11 {
     display: isize,
     window: u64,
 }
 
-pub fn parent_x11_from_webview(window: &WebviewWindow) -> Result<ParentX11, PlayerError> {
+fn parent_x11_from_webview(window: &WebviewWindow) -> Result<ParentX11, PlayerError> {
     let window_handle = window
         .window_handle()
         .map_err(|error| native_error("无法获取窗口句柄", Some(error.to_string())))?;
@@ -107,10 +112,6 @@ pub fn parent_x11_from_webview(window: &WebviewWindow) -> Result<ParentX11, Play
                 window: xlib.window,
             })
         }
-        (_, RawDisplayHandle::Wayland(_)) | (RawWindowHandle::Wayland(_), _) => Err(native_error(
-            "当前 Linux 会话为 Wayland，暂不支持原生视频窗口",
-            Some("use an X11 session or XWayland for native playback".into()),
-        )),
         (other_window, other_display) => Err(native_error(
             "窗口句柄类型不正确",
             Some(format!(

@@ -1,5 +1,3 @@
-#![cfg(feature = "alhazen")]
-
 use dawnsight_player::{
     alhazen::AlhazenPlayer, MediaSource, MediaSourceKind, PlayerErrorCode, PlayerState,
 };

@@ -111,11 +111,12 @@ pub(crate) struct AlhazenBackend {
 }
 
 impl AlhazenBackend {
+    #[cfg(test)]
     pub(crate) fn new() -> (Self, AlhazenFrameSource) {
-        Self::with_audio_output(AudioOutputConfig::Default)
+        Self::with_audio_output(AudioOutputConfig::Disabled)
     }
 
-    fn with_audio_output(audio_output: AudioOutputConfig) -> (Self, AlhazenFrameSource) {
+    pub(crate) fn with_audio_output(audio_output: AudioOutputConfig) -> (Self, AlhazenFrameSource) {
         let frame_source = AlhazenFrameSource::new();
         let backend = Self {
             audio_output,

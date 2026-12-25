@@ -114,9 +114,14 @@ jobs:
         if: matrix.platform == 'linux'
         run: cargo fmt --all --check
 
-      - name: Run Rust unit tests (Linux)
-        if: matrix.platform == 'linux'
+      - name: Run Rust unit tests
         run: cargo test --workspace --lib
+
+      - name: Run Alhazen player integration and blackbox gates
+        run: cargo test --locked -p dawnsight-player --tests
+
+      - name: Run runtime and license hygiene gates
+        run: cargo test --locked -p dawnsight-app --test windows_runtime_gate
 
       - name: Run native Rust ACP fixture tests
         run: cargo test --locked -p dawnsight-app --test native_acp_engine -- --test-threads=1
@@ -135,15 +140,10 @@ jobs:
           cargo build --locked -p dawnsight-app --bin dawnsight-app
           python3 scripts/test-watched-evaluation.py
 
-      - name: Run Rust unit tests (Windows / macOS)
-        if: matrix.platform != 'linux'
-        run: cargo test --workspace --exclude dawnsight-player --lib
-
       - name: Run Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Verify Windows native loader and deterministic playback
-        if: matrix.platform == 'windows'
+      - name: Verify deterministic Alhazen local and loopback HTTP playback
         run: node scripts/test-playback-fixture.mjs
 
       - name: Determine whether to build Windows debug installers

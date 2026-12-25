@@ -98,7 +98,7 @@ impl PlayerError {
     }
 
     pub fn backend_missing() -> Self {
-        Self::internal(Some("libmpv backend is not attached"))
+        Self::internal(Some("playback backend is not attached"))
     }
 }
 

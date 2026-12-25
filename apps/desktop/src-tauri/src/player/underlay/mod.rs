@@ -11,6 +11,8 @@
 mod presenter;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::sync::Mutex;
 
@@ -27,7 +29,7 @@ pub struct UnderlaySurface {
     presenter: Mutex<Option<GpuPresenter>>,
     true_underlay: bool,
     #[cfg(target_os = "linux")]
-    x11_fallback: Option<crate::player::mpv::window::VideoSurface>,
+    x11_fallback: Option<x11::X11ChildSurface>,
 }
 
 impl UnderlaySurface {
@@ -57,11 +59,9 @@ impl UnderlaySurface {
             }
             #[cfg(target_os = "linux")]
             (RawDisplayHandle::Xlib(xd), RawWindowHandle::Xlib(_)) => {
-                let parent = crate::player::mpv::window::parent_handle_from_webview(window)?;
-                let child = crate::player::mpv::window::VideoSurface::create(parent)?;
-                let xid = child.wid_i64() as std::os::raw::c_ulong;
+                let child = x11::X11ChildSurface::create(window)?;
                 let raw_window =
-                    RawWindowHandle::Xlib(raw_window_handle::XlibWindowHandle::new(xid));
+                    RawWindowHandle::Xlib(raw_window_handle::XlibWindowHandle::new(child.xid()));
                 let presenter = GpuPresenter::spawn(
                     RawDisplayHandle::Xlib(xd),
                     raw_window,

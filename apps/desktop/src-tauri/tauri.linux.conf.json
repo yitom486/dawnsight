@@ -1,7 +1,6 @@
 {
   "bundle": {
     "resources": {
-      "native/mpv/runtime/": "mpv/",
       "native/ffmpeg/runtime/": "ffmpeg/"
     },
     "linux": {

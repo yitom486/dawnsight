@@ -494,18 +494,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a local video >=4s via DAWNSIGHT_REPLAY_FIXTURE, optional native DAWNSIGHT_TEST_WID"]
+    #[ignore = "requires a local video >=4s via DAWNSIGHT_REPLAY_FIXTURE"]
     fn native_replay() {
         let path = std::env::var("DAWNSIGHT_REPLAY_FIXTURE").unwrap();
         let mut p = PlayerService::new();
-        if let Ok(wid) = std::env::var("DAWNSIGHT_TEST_WID") {
-            p.attach_backend_with_wid(wid.parse().unwrap(), None)
-                .unwrap();
-        } else {
-            p.backend = Some(Box::new(crate::mpv::LibMpvPlayer::initialize().unwrap()));
-        }
+        let frames = p.attach_headless_alhazen_backend().unwrap();
         p.open(path.clone()).unwrap();
         until(&mut p, |p| {
+            let _ = frames.current_frame();
             p.get_position() > 250 && p.get_duration() >= 4000
         });
         p.pause().unwrap();

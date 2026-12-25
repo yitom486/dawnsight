@@ -1,8 +1,8 @@
 name: Linux bundle check
 
 # Builds Linux packages without signing or publishing and checks that
-# bundled FFmpeg/ffprobe and libmpv survive packaging and no legacy Bun
-# acp-engine sidecar is shipped now that ACP runs in-process via turnforge.
+# bundled FFmpeg/ffprobe survive packaging, while libmpv and legacy Bun
+# acp-engine sidecars are absent now that playback uses Alhazen and ACP uses turnforge.
 
 on:
   workflow_dispatch:
@@ -90,7 +90,7 @@ jobs:
         if: inputs.include_rpm
         run: sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
 
-      - name: Check bundled FFmpeg, libmpv and absence of legacy acp-engine
+      - name: Check bundled FFmpeg and absence of libmpv and legacy acp-engine
         shell: bash
         env:
           CHECK_RPM: ${{ inputs.include_rpm && 'true' || 'false' }}
@@ -111,19 +111,19 @@ jobs:
               echo "::error::$label unexpectedly ships legacy Bun acp-engine sidecar"
               exit 1
             fi
-
-            # Verify shared FFmpeg/ffprobe work even under AppImage's LD_LIBRARY_PATH.
-            du -sh "$ffdir" "$mpvdir"
-            ls -lh "$ffdir" "$mpvdir"
-            LD_LIBRARY_PATH="$root/usr/lib" node .github/actions/setup-native-tools/check-ffmpeg.mjs "$ffdir"
-
-            # Verify libmpv is staged as a single SONAME file (no duplicate copies).
-            local mpv_count
-            mpv_count=$(find "$mpvdir" -maxdepth 1 -name 'libmpv.so*' | wc -l)
-            if [ "$mpv_count" -ne 1 ]; then
-              echo "::error::$label expected exactly 1 libmpv.so* file in $mpvdir, found $mpv_count"
+            if [ -e "$mpvdir" ] || find "$root" -name '*libmpv*' -print -quit | grep -q .; then
+              echo "::error::$label unexpectedly ships libmpv artifacts"
               exit 1
             fi
+            if readelf -d "$root/usr/bin/dawnsight-app" 2>/dev/null | grep -qi 'libmpv'; then
+              echo "::error::$label dawnsight-app binary unexpectedly links libmpv"
+              exit 1
+            fi
+
+            # Verify shared FFmpeg/ffprobe work even under AppImage's LD_LIBRARY_PATH.
+            du -sh "$ffdir"
+            ls -lh "$ffdir"
+            LD_LIBRARY_PATH="$root/usr/lib" node .github/actions/setup-native-tools/check-ffmpeg.mjs "$ffdir"
           }
 
           work="$(mktemp -d)"
