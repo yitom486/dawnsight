@@ -1309,6 +1309,7 @@ dependencies = [
 name = "dawnsight-media"
 version = "0.4.0"
 dependencies = [
+ "alhazen-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -1344,6 +1345,7 @@ dependencies = [
 name = "dawnsight-subtitle"
 version = "0.4.0"
 dependencies = [
+ "alhazen-core",
  "dawnsight-media",
  "serde",
  "tracing",

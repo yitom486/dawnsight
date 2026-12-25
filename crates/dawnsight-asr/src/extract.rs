@@ -12,6 +12,35 @@ pub fn extract_wav_16k_mono(
     out_wav: &Path,
     range: Option<(u64, u64)>,
 ) -> Result<(), AsrError> {
+    if let Some((from_ms, to_ms)) = range {
+        if to_ms <= from_ms {
+            return Err(AsrError::invalid("转写时间范围无效"));
+        }
+    }
+
+    if out_wav.exists() {
+        let _ = std::fs::remove_file(out_wav);
+    }
+
+    match dawnsight_media::alhazen_audio::extract_wav_16k_mono_file(media_path, out_wav, range) {
+        Ok(()) => {
+            tracing::info!(
+                media = %media_path.display(),
+                out = %out_wav.display(),
+                ?range,
+                "extracted 16kHz mono WAV for ASR natively via alhazen-core"
+            );
+            return Ok(());
+        }
+        Err(native_error) => {
+            tracing::debug!(
+                media = %media_path.display(),
+                details = ?native_error.details,
+                "native ASR WAV extraction declined; trying external ffmpeg fallback"
+            );
+        }
+    }
+
     let ffmpeg = resolve_ffmpeg().map_err(|error| {
         tracing::warn!(%error, "ffmpeg missing for ASR extract");
         AsrError::extract_failed(Some(&format!("ffmpeg not found: {error}")))
@@ -24,24 +53,17 @@ pub fn extract_wav_16k_mono(
         })?;
     }
 
-    if out_wav.exists() {
-        let _ = std::fs::remove_file(out_wav);
-    }
-
     tracing::info!(
         ffmpeg = %ffmpeg.display(),
         media = %media_path.display(),
         out = %out_wav.display(),
         ?range,
-        "extracting audio for ASR"
+        "extracting audio for ASR via external ffmpeg"
     );
 
     let mut cmd = command(&ffmpeg);
     cmd.arg("-y");
     if let Some((from_ms, to_ms)) = range {
-        if to_ms <= from_ms {
-            return Err(AsrError::invalid("转写时间范围无效"));
-        }
         let start_sec = from_ms as f64 / 1000.0;
         let duration_sec = (to_ms - from_ms) as f64 / 1000.0;
         cmd.args(["-ss", &format!("{start_sec:.3}")]);

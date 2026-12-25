@@ -117,8 +117,14 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --workspace --lib
 
-      - name: Run Alhazen player integration and blackbox gates
-        run: cargo test --locked -p dawnsight-player --tests
+      - name: Run Alhazen player, media, subtitle, and ASR blackbox gates
+        run: >-
+          cargo test --locked
+          -p dawnsight-player
+          -p dawnsight-media
+          -p dawnsight-subtitle
+          -p dawnsight-asr
+          --tests
 
       - name: Run runtime and license hygiene gates
         run: cargo test --locked -p dawnsight-app --test windows_runtime_gate

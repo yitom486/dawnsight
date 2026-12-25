@@ -40,8 +40,8 @@ pub struct AudioMarks {
     pub peaks: Vec<EnergyPeak>,
 }
 
-/// Silence intervals inside `[from_sec, to_sec)` (input `-ss` keeps the
-/// absolute timeline). Missing ffmpeg propagates the tool error.
+/// Silence intervals inside `[from_sec, to_sec)`. Uses native Alhazen decoding
+/// first (zero `ffmpeg`), falling back to external `ffmpeg` only when needed.
 pub fn detect_silence(
     media_path: &Path,
     from_sec: f64,
@@ -49,6 +49,11 @@ pub fn detect_silence(
     noise_db: i32,
     min_sec: f64,
 ) -> Result<Vec<SilenceMark>, MediaError> {
+    if let Ok(marks) =
+        crate::alhazen_audio::detect_silence_native(media_path, from_sec, to_sec, noise_db, min_sec)
+    {
+        return Ok(marks);
+    }
     let ffmpeg = resolve_ffmpeg()?;
     let duration = (to_sec - from_sec).max(0.0);
     let output = command(&ffmpeg)
@@ -77,11 +82,17 @@ pub fn detect_silence(
 
 /// Energy-spike candidates from EBU R128 momentary loudness: local maxima
 /// within `PEAK_PROMINENCE_LU` of the window max, merged inside 1 s.
+/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn detect_loudness_peaks(
     media_path: &Path,
     from_sec: f64,
     to_sec: f64,
 ) -> Result<Vec<EnergyPeak>, MediaError> {
+    if let Ok(peaks) =
+        crate::alhazen_audio::detect_loudness_peaks_native(media_path, from_sec, to_sec)
+    {
+        return Ok(peaks);
+    }
     let ffmpeg = resolve_ffmpeg()?;
     let duration = (to_sec - from_sec).max(0.0);
     let output = command(&ffmpeg)
@@ -169,7 +180,7 @@ fn parse_loudness_stderr(stderr: &str) -> Vec<(f64, f64)> {
     samples
 }
 
-fn pick_peaks(samples: &[(f64, f64)], from_sec: f64) -> Vec<EnergyPeak> {
+pub(crate) fn pick_peaks(samples: &[(f64, f64)], from_sec: f64) -> Vec<EnergyPeak> {
     let max = samples
         .iter()
         .map(|(_, loud)| *loud)

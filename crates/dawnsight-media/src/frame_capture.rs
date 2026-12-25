@@ -411,6 +411,18 @@ pub fn capture_audio_clip(
     if !media.is_file() {
         return Err(MediaError::internal(Some("media file not found")));
     }
+    if options.encoding == AudioClipEncoding::Wav {
+        if let Ok(wav) = crate::alhazen_audio::extract_wav_16k_mono_bytes(
+            media,
+            options.audio_track_index,
+            Some((start_ms, end_ms)),
+            || false,
+        ) {
+            if (1..=MAX_AUDIO_CLIP_BYTES).contains(&(wav.len() as u64)) {
+                return Ok(wav);
+            }
+        }
+    }
     let ffmpeg = resolve_ffmpeg()?;
     let dir = tempfile::tempdir()
         .map_err(|error| MediaError::internal(Some(&format!("create audio clip dir: {error}"))))?;

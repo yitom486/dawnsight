@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
+use crate::alhazen_probe;
 use crate::error::MediaError;
 use crate::ffprobe;
 use crate::model::MediaInfo;
@@ -80,7 +81,40 @@ fn cache_put(path: &Path, info: &MediaInfo) {
 pub struct MediaInspector;
 
 impl MediaInspector {
-    /// 打包后版本：传入 Tauri `resource_dir` 以正确定位 ffprobe/ffmpeg。
+    /// Uncached probe: tries native Alhazen demuxer first (zero `ffprobe` spawn),
+    /// falling back to external `ffprobe` only for legacy unsupported containers.
+    pub fn probe_fresh_with(
+        path: impl AsRef<Path>,
+        resource_dir: Option<&PathBuf>,
+    ) -> Result<MediaInfo, MediaError> {
+        let path = path.as_ref();
+        if !path.is_file() {
+            return Err(MediaError::file_not_found(&path.to_string_lossy()));
+        }
+        #[cfg(alhazen_local_subtitles)]
+        {
+            match alhazen_probe::probe_file(path) {
+                Ok(info) => Ok(info),
+                Err(native_err) => {
+                    tracing::debug!(
+                        path = %path.display(),
+                        details = ?native_err.details,
+                        "native Alhazen probe declined file; trying external ffprobe fallback"
+                    );
+                    ffprobe::probe_file_with(path, resource_dir).map_err(|_| native_err)
+                }
+            }
+        }
+        #[cfg(not(alhazen_local_subtitles))]
+        {
+            match ffprobe::probe_file_with(path, resource_dir) {
+                Ok(info) => Ok(info),
+                Err(_) => alhazen_probe::probe_file(path),
+            }
+        }
+    }
+
+    /// 打包后版本：传入 Tauri `resource_dir` 以正确定位可选外部 ffprobe。
     pub fn inspect_with(
         path: impl AsRef<Path>,
         resource_dir: Option<&PathBuf>,
@@ -90,7 +124,7 @@ impl MediaInspector {
             tracing::debug!(path = %path.display(), "media inspect cache hit");
             return Ok(cached);
         }
-        let info = match ffprobe::probe_file_with(path, resource_dir) {
+        let info = match Self::probe_fresh_with(path, resource_dir) {
             Ok(info) => info,
             Err(error) => {
                 tracing::warn!(

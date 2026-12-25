@@ -269,6 +269,7 @@ pub fn review_frame(
 }
 
 /// Ten 50ms RMS bins at most. Do not retain or send raw audio.
+/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn review_levels(
     media: &Path,
     at: u64,
@@ -278,6 +279,9 @@ pub fn review_levels(
     let span = end.checked_sub(at)?;
     if !(1..=501).contains(&span) || cancelled() {
         return None;
+    }
+    if let Some(levels) = crate::alhazen_audio::review_levels_native(media, at, end, &cancelled) {
+        return Some(levels);
     }
     let bytes = review_pcm(media, at, span.min(500), 8000, cancelled)?;
     Some(
@@ -355,6 +359,7 @@ fn review_pcm(
 }
 
 /// One local first-track excerpt, stripped of container metadata.
+/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn review_audio(
     media: &Path,
     at: u64,
@@ -364,6 +369,11 @@ pub fn review_audio(
     let span = end.checked_sub(at)?;
     if !(1..=4000).contains(&span) || cancelled() {
         return None;
+    }
+    if let Ok(wav) =
+        crate::alhazen_audio::extract_wav_16k_mono_bytes(media, 0, Some((at, end)), &cancelled)
+    {
+        return Some(wav);
     }
     let pcm = review_pcm(media, at, span, 16000, cancelled)?;
     let size = u32::try_from(pcm.len()).ok()?;

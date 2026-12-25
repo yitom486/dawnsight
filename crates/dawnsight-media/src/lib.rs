@@ -1,5 +1,8 @@
-//! Media inspection domain (library crate). Implementation lives in `ffprobe`.
+//! Media inspection domain (library crate). Native Alhazen probe runs first,
+//! with optional external `ffprobe` fallback for legacy containers.
 
+pub mod alhazen_audio;
+pub mod alhazen_probe;
 pub mod audio_marks;
 pub mod error;
 pub mod ffprobe;

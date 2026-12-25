@@ -1,0 +1,70 @@
+//! Black-box integration gates proving embedded subtitle discovery and text
+//! extraction run natively via Apache-2.0 `alhazen-core` without `ffprobe`/`ffmpeg`.
+
+#![cfg(alhazen_local_subtitles)]
+
+use std::path::{Path, PathBuf};
+
+use dawnsight_subtitle::extract::extract_text_subtitle_native;
+use dawnsight_subtitle::{SubtitleErrorCode, SubtitleService};
+
+fn player_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dawnsight-player/tests/fixtures")
+        .join(name)
+}
+
+#[test]
+fn embedded_mkv_and_mp4_subtitles_extract_natively_without_ffmpeg() {
+    for (file, expected) in [
+        ("tracks.mkv", [(1u32, "First"), (2u32, "Second")]),
+        ("tracks.mp4", [(1u32, "First"), (2u32, "Second")]),
+    ] {
+        let path = player_fixture(file);
+        let choices = SubtitleService::list_choices(&path).expect("list choices");
+        for (stream_index, text) in expected {
+            let (srt, fmt) =
+                extract_text_subtitle_native(&path, stream_index).expect("native extract");
+            assert_eq!(fmt, "srt");
+            assert!(srt.contains(text), "{file} stream {stream_index}: {srt}");
+
+            let choice_id = format!("embedded:{stream_index}");
+            assert!(
+                choices.iter().any(|c| c.id == choice_id && c.supported),
+                "{file}: expected supported choice {choice_id} in {choices:?}"
+            );
+            let transcript =
+                SubtitleService::load_choice(&path, &choice_id).expect("load transcript");
+            assert_eq!(transcript.cues.len(), 1);
+            assert_eq!(transcript.cues[0].text, text);
+            assert_eq!(transcript.stream_index, Some(stream_index));
+        }
+    }
+
+    // Bitmap PGS track in tracks.mkv must be listed as unsupported and refused cleanly.
+    let tracks_mkv = player_fixture("tracks.mkv");
+    let choices = SubtitleService::list_choices(&tracks_mkv).expect("list tracks.mkv");
+    let bitmap = choices
+        .iter()
+        .find(|c| !c.supported)
+        .expect("expected bitmap subtitle choice in tracks.mkv");
+    let err = SubtitleService::load_choice(&tracks_mkv, &bitmap.id).unwrap_err();
+    assert_eq!(err.code, SubtitleErrorCode::UnsupportedSubtitle);
+    assert!(err
+        .message
+        .chars()
+        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+
+    // Multi-segment dual-language MKV fixture.
+    let dual = player_fixture("dual-audio.mkv");
+    let zh = SubtitleService::load_choice(&dual, "embedded:2").expect("zh transcript");
+    let en = SubtitleService::load_choice(&dual, "embedded:4").expect("en transcript");
+    assert!(zh
+        .cues
+        .iter()
+        .any(|cue| cue.text.contains("中文 · 第 2 段")));
+    assert!(en
+        .cues
+        .iter()
+        .any(|cue| cue.text.contains("English · Part 1")));
+}
