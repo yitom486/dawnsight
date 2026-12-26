@@ -27,7 +27,11 @@ fn first_frame(path: PathBuf, registry: Registry, backend: &'static str) -> Vide
         audio_output: AudioOutputConfig::Disabled,
         frame_formats: vec![
             #[cfg(alhazen_local_dmabuf)]
-            FrameFormat::DmaBuf,
+            if backend == "nvdec" {
+                FrameFormat::Native
+            } else {
+                FrameFormat::DmaBuf
+            },
             FrameFormat::Yuv10,
             FrameFormat::Yuv,
             FrameFormat::Bgra,
@@ -138,7 +142,7 @@ fn noop_renderer() -> VideoRenderer {
         queue,
         FORMAT,
         #[cfg(alhazen_local_dmabuf)]
-        false,
+        dmabuf::Capabilities::default(),
     )
 }
 
@@ -259,25 +263,11 @@ fn vulkan_dmabuf_matches_same_frame_texture_upload() {
     use alhazen_core::dmabuf::{fourcc, DmaBufImporter};
     use alhazen_core::vaapi::VaapiBackend;
 
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::VULKAN;
-    let instance = wgpu::Instance::new(desc);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .expect("Vulkan adapter");
-    let info = adapter.get_info();
-    assert_ne!(
-        info.device_type,
-        wgpu::DeviceType::Cpu,
-        "software adapter: {}",
-        info.name
+    let mut video = hardware_renderer();
+    assert!(
+        video.direct.as_ref().unwrap().caps.dma,
+        "Vulkan DMA-BUF import unavailable"
     );
-    eprintln!("Vulkan adapter: {}", info.name);
-    let (device, queue) = dmabuf::open(&adapter, &video_device_descriptor(&adapter))
-        .expect("Vulkan DMA-BUF import unavailable or disabled");
-    let mut video = VideoRenderer::new(device, queue, FORMAT, true);
     let import = video.direct.as_ref().expect("DMA-BUF pipeline").importer();
     let mut registry = Registry::empty_with_native();
     registry.register(Arc::new(VaapiBackend::new(true)));
@@ -313,13 +303,45 @@ fn vulkan_dmabuf_matches_same_frame_texture_upload() {
         (fourcc::P010, 10) => 6,
         _ => panic!("unexpected plane depth or format: {shared:?}"),
     };
+    compare_pixels(&mut video, VideoFrame::DmaBuf(shared), fallback, tolerance);
+}
+
+#[cfg(alhazen_local_dmabuf)]
+fn hardware_renderer() -> VideoRenderer {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("Vulkan adapter");
+    let info = adapter.get_info();
+    assert_ne!(
+        info.device_type,
+        wgpu::DeviceType::Cpu,
+        "software adapter: {}",
+        info.name
+    );
+    eprintln!("Vulkan adapter: {}", info.name);
+    let (device, queue, caps) = dmabuf::open(&adapter, &video_device_descriptor(&adapter))
+        .expect("Vulkan sharing unavailable or disabled");
+    VideoRenderer::new(device, queue, FORMAT, caps)
+}
+
+#[cfg(alhazen_local_dmabuf)]
+fn compare_pixels(
+    video: &mut VideoRenderer,
+    direct: VideoFrame,
+    fallback: VideoFrame,
+    tolerance: u8,
+) -> u8 {
     let (width, height) = fallback.size();
-    let direct = VideoFrame::DmaBuf(shared);
     assert!(video.update(Some(direct.clone())));
-    let pixels = readback(&video, width, height);
+    let pixels = readback(video, width, height);
     assert!(!video.update(Some(direct.clone())));
     assert!(
-        pixels == readback(&video, width, height),
+        pixels == readback(video, width, height),
         "paused redraw changed pixels"
     );
     assert!(video.update(Some(fallback)));
@@ -327,7 +349,7 @@ fn vulkan_dmabuf_matches_same_frame_texture_upload() {
         video.current.as_ref().map(|active| &active.frame),
         Some(VideoFrame::Yuv(_))
     ));
-    let reference = readback(&video, width, height);
+    let reference = readback(video, width, height);
     let error =
         max_color_error(&reference, &pixels).expect("expected nonempty, opaque color pattern");
     assert!(
@@ -336,13 +358,218 @@ fn vulkan_dmabuf_matches_same_frame_texture_upload() {
     );
     assert!(video.update(Some(direct)));
     assert!(
-        pixels == readback(&video, width, height),
+        pixels == readback(video, width, height),
         "switching back changed pixels"
     );
     assert!(video.update(None));
-    assert!(readback(&video, width, height)
+    assert!(readback(video, width, height)
         .as_chunks::<4>()
         .0
         .iter()
         .all(|p| *p == [0, 0, 0, 255]));
+    error
+}
+
+#[cfg(alhazen_local_dmabuf)]
+fn nvdec_fixture() -> PathBuf {
+    // The small 64 x 48 software fixture cannot create a decoder on some GPUs.
+    std::env::var_os("DAWNSIGHT_DMABUF_FIXTURE")
+        .map(PathBuf::from)
+        .expect("set DAWNSIGHT_DMABUF_FIXTURE to a supported sample for this test")
+}
+
+#[cfg(alhazen_local_dmabuf)]
+fn nvdec_input() -> (
+    Box<dyn alhazen_core::demux::Demuxer>,
+    alhazen_core::demux::StreamInfo,
+) {
+    use alhazen_core::demux::{probe, StreamKind};
+    let source = Source::File(nvdec_fixture());
+    let mut input = source.open().unwrap();
+    let format = probe(input.as_mut()).unwrap().unwrap();
+    let demux = Registry::empty_with_native()
+        .open_demuxer(&source, format, input, None)
+        .unwrap();
+    let stream = demux
+        .streams()
+        .iter()
+        .find(|s| s.kind == StreamKind::Video)
+        .unwrap()
+        .clone();
+    (demux, stream)
+}
+
+#[cfg(alhazen_local_dmabuf)]
+#[test]
+#[ignore = "requires NVDEC and Vulkan on one GPU, plus DAWNSIGHT_DMABUF_FIXTURE"]
+fn nvdec_registry_keeps_frames_alive_and_falls_back_after_renderer_drop() {
+    let mut video = hardware_renderer();
+    let mut registry = Registry::empty_with_native();
+    registry.register(Arc::new(alhazen_core::nvdec::NvdecBackend::new(true)));
+    registry.set_nvdec_output(
+        video
+            .direct
+            .as_ref()
+            .and_then(dmabuf::Direct::nvdec_output)
+            .unwrap(),
+    );
+    let direct = first_frame(nvdec_fixture(), registry.clone(), "nvdec");
+    assert!(matches!(direct, VideoFrame::Native(_)));
+    let (w, h) = direct.size();
+    assert!(video.update(Some(direct)));
+    let pixels = readback(&video, w, h);
+    assert_eq!(max_color_error(&pixels, &pixels), Some(0));
+    drop(video);
+    let fallback = first_frame(nvdec_fixture(), registry, "nvdec");
+    assert!(matches!(fallback, VideoFrame::Yuv(_)));
+}
+
+// Compare two independent NVDEC sessions fed the same packets. No CPU decoding or
+// silent fallback may satisfy the shared-video assertions.
+#[cfg(alhazen_local_dmabuf)]
+#[test]
+#[ignore = "requires NVIDIA NVDEC and Vulkan on the same GPU, colorful SDR fixture"]
+fn nvdec_vulkan_matches_texture_upload() {
+    use alhazen_core::decode::{DecodedFrame, VideoDecoder};
+    use alhazen_core::nvdec::NvdecVideoDecoder;
+    use alhazen_core::OutputPrefs;
+    let mut video = hardware_renderer();
+    let output = video
+        .direct
+        .as_ref()
+        .and_then(dmabuf::Direct::nvdec_output)
+        .expect("NVDEC interop disabled or unavailable");
+    let (mut demux, stream) = nvdec_input();
+    let prefs = OutputPrefs {
+        ten_bit: true,
+        ..Default::default()
+    };
+    let mut fallback = NvdecVideoDecoder::new(&stream, prefs).unwrap();
+    let mut shared = NvdecVideoDecoder::new(
+        &stream,
+        OutputPrefs {
+            native: true,
+            ..prefs
+        },
+    )
+    .unwrap();
+    shared.set_nvdec_output(output);
+    let mut count = 0;
+    let mut worst = 0;
+    loop {
+        let packet = demux.next_packet().unwrap();
+        if let Some(p) = &packet {
+            if p.stream != stream.id {
+                continue;
+            }
+            shared.send_packet(p).unwrap();
+            fallback.send_packet(p).unwrap();
+        } else {
+            shared.send_eof();
+            fallback.send_eof();
+        }
+        while let Some(frame) = shared.receive_frame().unwrap() {
+            let DecodedFrame::Native(native) = frame else {
+                panic!("NVDEC interop fallback at picture {count}");
+            };
+            let Some(DecodedFrame::Yuv(planes)) = fallback.receive_frame().unwrap() else {
+                panic!("missing reference frame");
+            };
+            let direct = VideoFrame::Native(native);
+            let (picture, color) = dmabuf::Picture::from_frame(&direct).unwrap();
+            assert_eq!(direct.pts(), planes.pts);
+            assert_eq!(direct.size(), (planes.width, planes.height));
+            assert_eq!(color, planes.color);
+            let tolerance = match (picture.layout.mode, planes.bit_depth) {
+                (3, 8) => 3,
+                (4, 10) => 6,
+                _ => panic!("unexpected plane format"),
+            };
+            worst = worst.max(compare_pixels(
+                &mut video,
+                direct,
+                VideoFrame::Yuv(Arc::new(planes)),
+                tolerance,
+            ));
+            count += 1;
+        }
+        assert!(fallback.receive_frame().unwrap().is_none());
+        if packet.is_none() {
+            break;
+        }
+    }
+    assert!(count > 0);
+    eprintln!("NVDEC shared pictures {count}, worst channel error {worst}");
+}
+
+#[cfg(alhazen_local_dmabuf)]
+#[test]
+#[ignore = "requires NVIDIA NVDEC and Vulkan on the same GPU, 12+ SDR pictures"]
+fn nvdec_pool_exhaustion_recovers_after_skipped_picture() {
+    use alhazen_core::decode::{DecodedFrame, VideoDecoder};
+    use alhazen_core::nvdec::NvdecVideoDecoder;
+    use alhazen_core::OutputPrefs;
+    let video = hardware_renderer();
+    let output = video
+        .direct
+        .as_ref()
+        .and_then(dmabuf::Direct::nvdec_output)
+        .unwrap();
+    let (mut demux, stream) = nvdec_input();
+    let mut decoder = NvdecVideoDecoder::new(
+        &stream,
+        OutputPrefs {
+            native: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    decoder.set_nvdec_output(output);
+    let mut held = Vec::new();
+    let mut exhausted = false;
+    while let Some(packet) = demux.next_packet().unwrap() {
+        if packet.stream != stream.id {
+            continue;
+        }
+        decoder.send_packet(&packet).unwrap();
+        while let Some(frame) = decoder.receive_frame().unwrap() {
+            match frame {
+                DecodedFrame::Native(_) if exhausted => return,
+                DecodedFrame::Native(frame) => held.push(frame),
+                DecodedFrame::Yuv(_) if !exhausted => {
+                    assert_eq!(held.len(), 10);
+                    held.pop();
+                    exhausted = true;
+                }
+                _ => panic!("unexpected fallback or stalled pool"),
+            }
+        }
+    }
+    panic!("did not see pool exhaustion and recovery");
+}
+
+#[cfg(alhazen_local_dmabuf)]
+#[test]
+#[ignore = "requires NVDEC and Vulkan on one GPU, plus DAWNSIGHT_DMABUF_FIXTURE with PQ or HLG"]
+fn nvdec_hdr_keeps_ten_bit_texture_fallback() {
+    let mut video = hardware_renderer();
+    let mut registry = Registry::empty_with_native();
+    registry.register(Arc::new(alhazen_core::nvdec::NvdecBackend::new(true)));
+    registry.set_nvdec_output(
+        video
+            .direct
+            .as_ref()
+            .and_then(dmabuf::Direct::nvdec_output)
+            .unwrap(),
+    );
+    let frame = first_frame(nvdec_fixture(), registry, "nvdec");
+    let VideoFrame::Yuv(planes) = &frame else {
+        panic!("expected HDR texture upload");
+    };
+    assert!(planes.color.transfer.is_hdr());
+    assert_eq!(planes.bit_depth, 10);
+    let (w, h) = frame.size();
+    assert!(video.update(Some(frame)));
+    let pixels = readback(&video, w, h);
+    assert_eq!(max_color_error(&pixels, &pixels), Some(0));
 }

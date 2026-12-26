@@ -1,5 +1,7 @@
 //! Linux-only video import. One linear object holds both planes. A storage
 //! binding allows the shader to address their independent offsets and pitches.
+#[path = "nvdec.rs"]
+mod nvdec;
 use alhazen_core::color::Transfer;
 use alhazen_core::dmabuf::{fourcc, DmaBufFrame, DmaBufImporter, DmaBufPlane};
 use ash::{ext, khr, vk};
@@ -79,12 +81,18 @@ impl Layout {
     }
 }
 
-/// Open the adapter only if it can acquire externally produced buffers. The
+#[derive(Clone, Copy, Default)]
+pub(super) struct Capabilities {
+    pub dma: bool,
+    pub native: bool,
+}
+
+/// Open the adapter only if at least one sharing direction is usable. The
 /// ordinary wgpu device request remains available when any check fails.
 pub(super) fn open(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
-) -> Option<(wgpu::Device, wgpu::Queue)> {
+) -> Option<(wgpu::Device, wgpu::Queue, Capabilities)> {
     if std::env::var_os("DAWNSIGHT_DISABLE_DMABUF").is_some() {
         return None;
     }
@@ -108,9 +116,10 @@ pub(super) fn open(
     if limits.max_storage_buffer_binding_size == 0 || !limits.check_limits(&available) {
         return None;
     }
-    // SAFETY: inspect the borrowed adapter only, and enable one advertised extension.
+    let native = nvdec::supported(adapter);
+    // SAFETY: inspect the borrowed adapter only, and enable advertised extensions.
     // All other features, queues and limits are the same as wgpu's device request.
-    let opened = unsafe {
+    let (opened, caps) = unsafe {
         let hal = adapter.as_hal::<Vulkan>()?;
         let shared = hal.shared_instance();
         let instance = shared.raw_instance();
@@ -123,47 +132,66 @@ pub(super) fn open(
         {
             return None;
         }
-        let enabled = hal.required_device_extensions(desc.required_features);
-        if !enabled.contains(&ext::external_memory_dma_buf::NAME)
-            || !enabled.contains(&khr::external_memory_fd::NAME)
-        {
-            return None;
-        }
         let extensions = instance
             .enumerate_device_extension_properties(physical)
             .ok()?;
-        if !extensions
-            .iter()
-            .any(|e| e.extension_name_as_c_str().ok() == Some(ext::queue_family_foreign::NAME))
-        {
+        let supports = |name: &std::ffi::CStr| {
+            extensions
+                .iter()
+                .any(|e| e.extension_name_as_c_str().ok() == Some(name))
+        };
+        if !supports(khr::external_memory_fd::NAME) {
             return None;
         }
-        let info = vk::PhysicalDeviceExternalBufferInfo::default()
-            .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
-            .handle_type(DMA_BUF);
-        let mut properties = vk::ExternalBufferProperties::default();
-        instance.get_physical_device_external_buffer_properties(physical, &info, &mut properties);
-        if !properties
-            .external_memory_properties
-            .external_memory_features
-            .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
-        {
+        let native = native && supports(khr::external_semaphore_fd::NAME);
+        let dma = supports(ext::external_memory_dma_buf::NAME)
+            && supports(ext::queue_family_foreign::NAME)
+            && {
+                let info = vk::PhysicalDeviceExternalBufferInfo::default()
+                    .usage(vk::BufferUsageFlags::STORAGE_BUFFER)
+                    .handle_type(DMA_BUF);
+                let mut properties = vk::ExternalBufferProperties::default();
+                instance.get_physical_device_external_buffer_properties(
+                    physical,
+                    &info,
+                    &mut properties,
+                );
+                properties
+                    .external_memory_properties
+                    .external_memory_features
+                    .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+            };
+        if !native && !dma {
             return None;
         }
-        hal.open_with_callback(
-            desc.required_features,
-            limits,
-            &desc.memory_hints,
-            Some(Box::new(|args| {
-                if !args.extensions.contains(&ext::queue_family_foreign::NAME) {
-                    args.extensions.push(ext::queue_family_foreign::NAME);
-                }
-            })),
-        )
-        .ok()?
+        let opened = hal
+            .open_with_callback(
+                desc.required_features,
+                limits,
+                &desc.memory_hints,
+                Some(Box::new(move |args| {
+                    for (enable, name) in [
+                        (true, khr::external_memory_fd::NAME),
+                        (dma, ext::external_memory_dma_buf::NAME),
+                        (dma, ext::queue_family_foreign::NAME),
+                        (native, khr::external_semaphore_fd::NAME),
+                    ] {
+                        if enable && !args.extensions.contains(&name) {
+                            args.extensions.push(name);
+                        }
+                    }
+                })),
+            )
+            .ok()?;
+        (opened, Capabilities { native, dma })
     };
     // SAFETY: opened on this very adapter with the same descriptor above.
-    unsafe { adapter.create_device_from_hal::<Vulkan>(opened, &desc).ok() }
+    unsafe {
+        adapter
+            .create_device_from_hal::<Vulkan>(opened, &desc)
+            .ok()
+            .map(|(d, q)| (d, q, caps))
+    }
 }
 
 struct Allocation {
@@ -189,6 +217,7 @@ impl Drop for Allocation {
 
 pub(super) struct Picture {
     pub layout: Layout,
+    shared: Option<Arc<nvdec::Allocation>>,
     pub buffer: wgpu::Buffer,
     device: ash::Device,
     raw: vk::Buffer,
@@ -196,6 +225,17 @@ pub(super) struct Picture {
 }
 
 impl Picture {
+    pub fn from_frame(
+        frame: &alhazen_core::VideoFrame,
+    ) -> Option<(&Self, alhazen_core::ColorInfo)> {
+        use alhazen_core::VideoFrame;
+        match frame {
+            VideoFrame::Native(n) => Some((n.resource::<Arc<Self>>()?.as_ref(), n.color)),
+            VideoFrame::DmaBuf(d) => Some((d.imported::<Self>()?, *d.color())),
+            _ => None,
+        }
+    }
+
     fn import(device: &wgpu::Device, frame: &DmaBufFrame) -> Option<Self> {
         let [object] = frame.objects() else {
             return None;
@@ -281,6 +321,7 @@ impl Picture {
             )
         };
         Some(Self {
+            shared: None,
             layout,
             buffer,
             device: vk_device,
@@ -293,7 +334,11 @@ impl Picture {
     // together on wgpu's queue, in that order, including on paused redraws.
     fn barrier(&self, device: &wgpu::Device, acquire: bool) -> Option<wgpu::CommandBuffer> {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let foreign = vk::QUEUE_FAMILY_FOREIGN_EXT;
+        let foreign = if self.shared.is_some() {
+            vk::QUEUE_FAMILY_EXTERNAL
+        } else {
+            vk::QUEUE_FAMILY_FOREIGN_EXT
+        };
         let (src, dst, before, after, read, write) = if acquire {
             (
                 foreign,
@@ -350,7 +395,11 @@ impl Picture {
         else {
             return false;
         };
-        queue.submit([before, draw, after]).is_some()
+        let commands = [before, draw, after];
+        match &self.shared {
+            Some(allocation) => allocation.submit(queue, commands),
+            None => queue.submit(commands).is_some(),
+        }
     }
 }
 
@@ -358,10 +407,16 @@ pub(super) struct Direct {
     device: Arc<wgpu::Device>,
     pub pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    reported: bool,
+    pub caps: Capabilities,
 }
 
 impl Direct {
+    pub fn nvdec_output(&self) -> Option<alhazen_core::nvdec::NvdecOutput> {
+        self.caps
+            .native
+            .then(|| nvdec::output(Arc::downgrade(&self.device)))
+    }
+
     pub fn importer(&self) -> DmaBufImporter {
         // A decoder can outlive the surface. Stop accepting pictures when the
         // presenter goes away, including in decoders already opened.
@@ -379,7 +434,7 @@ impl Direct {
         })
     }
 
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, caps: Capabilities) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dawnsight-dmabuf"),
             source: wgpu::ShaderSource::Wgsl(
@@ -420,7 +475,7 @@ impl Direct {
         Self {
             pipeline,
             layout,
-            reported: false,
+            caps,
             device: Arc::new(device.clone()),
         }
     }
@@ -448,26 +503,16 @@ impl Direct {
     }
 
     pub fn bind(
-        &mut self,
+        &self,
         device: &wgpu::Device,
         uniforms: &wgpu::Buffer,
-        frame: &DmaBufFrame,
+        picture: &Picture,
     ) -> Option<(Layout, wgpu::BindGroup)> {
-        let picture = frame.imported::<Picture>()?;
         // SAFETY: only compare device handles; resources never cross devices.
         if unsafe { device.as_hal::<Vulkan>()? }.raw_device().handle() != picture.device.handle() {
             return None;
         }
         let group = self.group(device, uniforms, &picture.buffer);
-        if !self.reported {
-            tracing::info!(
-                width = frame.width(),
-                height = frame.height(),
-                format = frame.drm_format(),
-                "DMA-BUF picture bound for Vulkan presentation"
-            );
-            self.reported = true;
-        }
         Some((picture.layout, group))
     }
 }
@@ -556,7 +601,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<super::super::VideoUniforms>(), 64);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-        let direct = Direct::new(&device, format);
+        let direct = Direct::new(&device, format, Capabilities::default());
         let target = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: None,

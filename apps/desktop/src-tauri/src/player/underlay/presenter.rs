@@ -101,9 +101,13 @@ impl GpuPresenter {
                 let mut state = match GpuState::init(handles, hook) {
                     Ok(state) => {
                         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-                        frame_source.set_dmabuf_importer(
-                            state.video.direct.as_ref().map(dmabuf::Direct::importer),
-                        );
+                        {
+                            let direct = state.video.direct.as_ref();
+                            frame_source.set_gpu_outputs(
+                                direct.filter(|d| d.caps.dma).map(dmabuf::Direct::importer),
+                                direct.and_then(dmabuf::Direct::nvdec_output),
+                            );
+                        }
                         let _ = init_tx.send(Ok(()));
                         state
                     }
@@ -181,7 +185,49 @@ struct VideoTextures {
     bind_group: wgpu::BindGroup,
 }
 
+#[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+#[derive(Default)]
+struct PresentationTotals {
+    shared: u64,
+    dma: u64,
+    texture: u64,
+}
+
+#[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+impl PresentationTotals {
+    fn record(&mut self, frame: &VideoFrame) {
+        let (width, height) = frame.size();
+        match frame {
+            VideoFrame::Native(_) => {
+                if self.shared == 0 {
+                    tracing::info!(width, height, "NVDEC Vulkan shared picture presented");
+                }
+                self.shared += 1;
+            }
+            VideoFrame::DmaBuf(picture) => {
+                if self.dma == 0 {
+                    tracing::info!(
+                        width,
+                        height,
+                        format = picture.drm_format(),
+                        "DMA-BUF picture presented"
+                    );
+                }
+                self.dma += 1;
+            }
+            _ => {
+                if self.texture == 0 {
+                    tracing::info!(width, height, "Video texture upload presented");
+                }
+                self.texture += 1;
+            }
+        }
+    }
+}
+
 struct GpuState {
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    totals: PresentationTotals,
     // Keep platform hook alive as long as the `wgpu::Surface` lives.
     surface: wgpu::Surface<'static>,
     video: VideoRenderer,
@@ -225,11 +271,12 @@ impl GpuState {
 
         let desc = video_device_descriptor(&adapter);
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        let direct_device = dmabuf::open(&adapter, &desc);
+        let (direct_device, sharing) = match dmabuf::open(&adapter, &desc) {
+            Some((device, queue, sharing)) => (Some((device, queue)), sharing),
+            None => (None, dmabuf::Capabilities::default()),
+        };
         #[cfg(not(all(target_os = "linux", alhazen_local_dmabuf)))]
         let direct_device = None;
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        let can_import = direct_device.is_some();
         let (device, queue) = match direct_device {
             Some(pair) => pair,
             None => pollster::block_on(adapter.request_device(&desc))
@@ -274,12 +321,14 @@ impl GpuState {
 
         Ok(Self {
             surface,
+            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            totals: PresentationTotals::default(),
             video: VideoRenderer::new(
                 device,
                 queue,
                 format,
                 #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-                can_import,
+                sharing,
             ),
             config,
             hook,
@@ -320,7 +369,15 @@ impl GpuState {
 
             if shutdown {
                 #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-                frame_source.set_dmabuf_importer(None);
+                {
+                    frame_source.set_gpu_outputs(None, None);
+                    tracing::info!(
+                        shared_frames = self.totals.shared,
+                        dma_frames = self.totals.dma,
+                        texture_frames = self.totals.texture,
+                        "GPU presentation totals"
+                    );
+                }
                 if self.visible {
                     self.hook.on_hide();
                 }
@@ -390,6 +447,10 @@ impl GpuState {
             return false;
         }
         self.video.queue.present(frame);
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        if let Some(active) = &self.video.current {
+            self.totals.record(&active.frame);
+        }
         true
     }
 }
@@ -429,7 +490,7 @@ impl VideoRenderer {
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))] can_import: bool,
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))] sharing: dmabuf::Capabilities,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dawnsight-video-shader"),
@@ -479,11 +540,11 @@ impl VideoRenderer {
 
         let pipeline = video_pipeline(&device, format, &bind_group_layout, &shader, "fs_main");
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        let direct = if can_import {
+        let direct = if sharing.dma || sharing.native {
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let pipeline = dmabuf::Direct::new(&device, format);
+            let pipeline = dmabuf::Direct::new(&device, format, sharing);
             if let Some(err) = pollster::block_on(scope.pop()) {
-                tracing::warn!(error=%err, "DMA-BUF pipeline rejected, using texture uploads");
+                tracing::warn!(error=%err, "Shared video pipeline rejected, using texture uploads");
                 None
             } else {
                 Some(pipeline)
@@ -493,7 +554,8 @@ impl VideoRenderer {
         };
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
         tracing::info!(
-            available = direct.is_some(),
+            available = direct.as_ref().is_some_and(|d| d.caps.dma),
+            nvdec = direct.as_ref().is_some_and(|d| d.caps.native),
             "Vulkan DMA-BUF capability check"
         );
 
@@ -600,12 +662,11 @@ impl VideoRenderer {
 
     fn upload_frame(&mut self, frame: &VideoFrame) -> Option<(wgpu::BindGroup, VideoUniforms)> {
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        if let VideoFrame::DmaBuf(picture) = frame {
+        if let Some((picture, color)) = dmabuf::Picture::from_frame(frame) {
             let (layout, group) =
                 self.direct
-                    .as_mut()?
+                    .as_ref()?
                     .bind(&self.device, &self.uniform_buf, picture)?;
-            let color = picture.color();
             let uniforms = VideoUniforms {
                 mode: layout.mode,
                 matrix: matrix_id(color.matrix),
@@ -731,10 +792,8 @@ impl VideoRenderer {
             self.queue
                 .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
             #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-            if let VideoFrame::DmaBuf(frame) = &active.frame {
-                let (Some(direct), Some(picture)) =
-                    (&self.direct, frame.imported::<dmabuf::Picture>())
-                else {
+            if let Some((picture, _)) = dmabuf::Picture::from_frame(&active.frame) {
+                let Some(direct) = &self.direct else {
                     return false;
                 };
                 draw_video(&mut encoder, view, Some((&direct.pipeline, &active.group)));
@@ -757,6 +816,8 @@ fn same_picture(previous: &VideoFrame, next: &VideoFrame) -> bool {
     match (previous, next) {
         (VideoFrame::Bgra { bgra: a, .. }, VideoFrame::Bgra { bgra: b, .. }) => Arc::ptr_eq(a, b),
         (VideoFrame::Yuv(a), VideoFrame::Yuv(b)) => Arc::ptr_eq(a, b),
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        (VideoFrame::Native(a), VideoFrame::Native(b)) => a.same_picture(b),
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
         (VideoFrame::DmaBuf(a), VideoFrame::DmaBuf(b)) => a
             .imported::<dmabuf::Picture>()

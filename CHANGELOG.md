@@ -3,7 +3,7 @@
 ## 未发布
 
 - 播放、媒体探测、字幕读取与截帧改用 Alhazen 原生路径，安装包不再捆绑 FFmpeg 和 ffprobe。音频片段改为 16 kHz 单声道 WAV，暂不提供 MP3、MP4 片段编码和 WebP 截图。
-- Linux 本地联调支持通过 DMA-BUF 将线性 SDR NV12 和 P010 画面交给 Vulkan。导入失败时回退到 YUV 或 BGRA。默认构建保持原有渲染路径，启用方法见 [本地联调 Alhazen](README.md#本地联调-alhazen)。
+- Linux 本地联调支持通过 DMA-BUF 或 NVIDIA 共享显存将线性 SDR NV12 和 P010 画面交给 Vulkan。导入失败时回退到 YUV 或 BGRA。默认构建保持原有渲染路径，启用方法见 [本地联调 Alhazen](README.md#本地联调-alhazen)。
 - Dawnsight 自有代码改用 [Apache-2.0](LICENSE)。此前按 GPLv3 分发的版本沿用原许可，第三方组件保留各自的许可和归属。
 
 ## 0.5.5 — 原生 Rust Agent 引擎、安装包瘦身与视觉焕新

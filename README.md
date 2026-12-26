@@ -97,7 +97,7 @@ bun run tauri dev
 
 ### 本地联调 Alhazen
 
-默认构建仍锁定 crates.io 的 `alhazen-core 0.9.2`。要联调内嵌字幕、音轨切换与 Linux 直连，请将本地 Alhazen 提交 `5d4c705` 或兼容版本放在同级目录 `../alhazen-core`，在 Dawnsight 根目录准备以下 `.cargo/alhazen-local.toml`，再运行测试。本地开关需与源码覆盖一起使用。若使用 `60dcf1f`，请去掉 `DAWNSIGHT_LOCAL_DMABUF`，该版本缺少 `DmaBufImporter`、`DmaBufObject::padding_initialized` 和 `Registry::set_dmabuf_importer`。
+默认构建锁定 crates.io 的 `alhazen-core 0.9.2`。要联调内嵌字幕、音轨切换和 Linux 共享显存，请将 [Alhazen 联调提交 d7ec2be](https://github.com/yitom486/alhazen-core/commit/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b) 放在同级目录 `../alhazen-core`。在 Dawnsight 根目录准备以下本地文件 `.cargo/alhazen-local.toml`。三个开关与源码覆盖须配合使用，早期提交缺少新的 NVDEC 接口。
 
 ```toml
 paths = ["../alhazen-core"]
@@ -105,7 +105,6 @@ paths = ["../alhazen-core"]
 [env]
 DAWNSIGHT_LOCAL_SUBTITLES = "1"
 DAWNSIGHT_LOCAL_AUDIO_TRACKS = "1"
-# 仅在联调源码包含上述 DMA-BUF 接口时启用
 DAWNSIGHT_LOCAL_DMABUF = "1"
 ```
 
@@ -113,7 +112,9 @@ DAWNSIGHT_LOCAL_DMABUF = "1"
 cargo --config .cargo/alhazen-local.toml test --locked -p dawnsight-media -p dawnsight-subtitle -p dawnsight-player
 ```
 
-Linux 直连需要 Vulkan 的 DMA-BUF、外部内存文件描述符和外部队列所有权支持。启动日志 `Vulkan DMA-BUF capability check` 记录设备能力。首次出现 `DMA-BUF picture bound for Vulkan presentation` 时，呈现器已经绑定一帧共享缓冲区。当前支持单对象、线性布局的 SDR NV12 和 P010。带填充的缓冲区要求生产端已初始化填充字节。
+Linux 优先尝试导入单对象、线性布局的 SDR NV12 或 P010 DMA-BUF。NVIDIA 设备还可使用 Vulkan 导出的 OPAQUE_FD 与 CUDA 共享显存，要求两者位于同一 GPU 并支持外部时间线信号量。该路径将解码画面在 GPU 内复制到共享缓冲区。设置 `DAWNSIGHT_DISABLE_NVDEC_INTEROP=1` 可单独关闭它。
+
+日志 `Vulkan DMA-BUF capability check` 只说明可用能力。首次实际提交后会记录 `DMA-BUF picture presented` 或 `NVDEC Vulkan shared picture presented`，正常退出时可查看 `GPU presentation totals`。
 
 设备不支持或拒绝导入时继续使用 YUV/BGRA。Linux 呈现器对 PQ 和 HLG 画面保留原始采样精度，使用 Alhazen 做色调映射后再上传 SDR 画面。可在启动前设置 `DAWNSIGHT_DISABLE_DMABUF=1` 强制使用纹理上传。只禁用编译开关时应从本地配置移除 `DAWNSIGHT_LOCAL_DMABUF`。默认依赖版本不启用直连。
 

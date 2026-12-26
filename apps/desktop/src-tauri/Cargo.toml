@@ -56,6 +56,7 @@ cocoa = "0.26"
 objc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.9"
 ash = { version = "0.38", default-features = false, features = ["std"] }
 x11 = { version = "2.21", features = ["xlib"] }
 wayland-client = { version = "0.31", features = ["system"] }

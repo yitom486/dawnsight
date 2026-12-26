@@ -31,6 +31,8 @@ fn texture_formats() -> Vec<FrameFormat> {
 struct FrameSlot {
     #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
     importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    nvdec: Option<alhazen_core::nvdec::NvdecOutput>,
     player: Option<Arc<Player>>,
     max_output_size: Option<(u32, u32)>,
 }
@@ -47,6 +49,8 @@ impl AlhazenFrameSource {
             slot: Arc::new(Mutex::new(FrameSlot {
                 #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
                 importer: None,
+                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                nvdec: None,
                 player: None,
                 max_output_size: None,
             })),
@@ -94,23 +98,41 @@ impl AlhazenFrameSource {
 
     /// Only request Linux shared pictures when the active presenter can import them.
     #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-    pub fn set_dmabuf_importer(&self, importer: Option<alhazen_core::dmabuf::DmaBufImporter>) {
+    pub fn set_gpu_outputs(
+        &self,
+        importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
+        nvdec: Option<alhazen_core::nvdec::NvdecOutput>,
+    ) {
         if let Ok(mut slot) = self.slot.lock() {
             slot.importer = importer;
+            slot.nvdec = nvdec;
         }
     }
 
     #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-    fn configure_dmabuf(&self, config: &mut PlayerConfig) {
-        let Some(importer) = self.slot.lock().ok().and_then(|slot| slot.importer.clone()) else {
+    fn configure_gpu_outputs(&self, config: &mut PlayerConfig) {
+        let Ok((importer, nvdec)) = self
+            .slot
+            .lock()
+            .map(|slot| (slot.importer.clone(), slot.nvdec.clone()))
+        else {
             return;
         };
+        if importer.is_none() && nvdec.is_none() {
+            return;
+        }
         let mut registry = config.registry.as_deref().cloned().unwrap_or_else(|| {
             alhazen_core::backend::Registry::with_options(&config.ffmpeg, config.prefer_hardware)
         });
-        registry.set_dmabuf_importer(importer);
+        if let Some(output) = nvdec {
+            registry.set_nvdec_output(output);
+            config.frame_formats.insert(0, FrameFormat::Native);
+        }
+        if let Some(importer) = importer {
+            registry.set_dmabuf_importer(importer);
+            config.frame_formats.insert(0, FrameFormat::DmaBuf);
+        }
         config.registry = Some(Arc::new(registry));
-        config.frame_formats.insert(0, FrameFormat::DmaBuf);
     }
 
     fn set_player(&self, player: Option<Arc<Player>>) {
@@ -203,7 +225,7 @@ impl AlhazenBackend {
             #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
             let config = {
                 let mut config = config;
-                self.frame_source.configure_dmabuf(&mut config);
+                self.frame_source.configure_gpu_outputs(&mut config);
                 config
             };
             config
@@ -716,16 +738,15 @@ mod tests {
             ..Default::default()
         };
         let mut initial = config();
-        source.configure_dmabuf(&mut initial);
+        source.configure_gpu_outputs(&mut initial);
         assert_eq!(
             initial.frame_formats,
             [FrameFormat::Yuv10, FrameFormat::Yuv, FrameFormat::Bgra]
         );
-        source.set_dmabuf_importer(Some(alhazen_core::dmabuf::DmaBufImporter::new(
-            |_| None::<()>,
-        )));
+        let dma = alhazen_core::dmabuf::DmaBufImporter::new(|_| None::<()>);
+        source.set_gpu_outputs(Some(dma.clone()), None);
         let mut connected = config();
-        source.configure_dmabuf(&mut connected);
+        source.configure_gpu_outputs(&mut connected);
         assert_eq!(
             connected.frame_formats,
             [
@@ -735,9 +756,35 @@ mod tests {
                 FrameFormat::Bgra
             ]
         );
-        source.set_dmabuf_importer(None);
+        let native = alhazen_core::nvdec::NvdecOutput::new(|| |_| None::<()>);
+        source.set_gpu_outputs(None, Some(native.clone()));
+        let mut n = config();
+        source.configure_gpu_outputs(&mut n);
+        assert_eq!(
+            n.frame_formats,
+            [
+                FrameFormat::Native,
+                FrameFormat::Yuv10,
+                FrameFormat::Yuv,
+                FrameFormat::Bgra
+            ]
+        );
+        source.set_gpu_outputs(Some(dma), Some(native));
+        let mut both = config();
+        source.configure_gpu_outputs(&mut both);
+        assert_eq!(
+            both.frame_formats,
+            [
+                FrameFormat::DmaBuf,
+                FrameFormat::Native,
+                FrameFormat::Yuv10,
+                FrameFormat::Yuv,
+                FrameFormat::Bgra
+            ]
+        );
+        source.set_gpu_outputs(None, None);
         let mut detached = config();
-        source.configure_dmabuf(&mut detached);
+        source.configure_gpu_outputs(&mut detached);
         assert_eq!(detached.frame_formats, initial.frame_formats);
     }
 

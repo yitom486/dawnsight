@@ -1226,6 +1226,7 @@ dependencies = [
  "dawnsight-ytdl",
  "futures-util",
  "keyring",
+ "libloading 0.9.1",
  "objc",
  "pollster",
  "raw-window-handle",

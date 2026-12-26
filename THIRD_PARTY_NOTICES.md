@@ -9,7 +9,7 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 or a local development fork with subtitle, audio-track and DMA-BUF changes.
+0.9.2 or a local development fork with subtitle, audio-track, DMA-BUF and NVDEC presentation changes.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.
@@ -17,6 +17,22 @@ The current build configuration does not install or bundle mpv, FFmpeg or ffprob
 The Linux Vulkan presenter uses [wgpu and wgpu-hal 31.0.1](https://github.com/gfx-rs/wgpu)
 and [ash 0.38.0+1.3.281](https://crates.io/crates/ash/0.38.0+1.3.281)
 under the Apache-2.0 option of their dual licenses.
+
+The local Linux NVDEC presenter uses [libloading 0.9.1](https://crates.io/crates/libloading/0.9.1)
+under the ISC license to access the existing system driver. No driver or SDK is bundled.
+
+> Copyright © 2015, Simonas Kazlauskas
+>
+> Permission to use, copy, modify, and/or distribute this software for any purpose with or without
+> fee is hereby granted, provided that the above copyright notice and this permission notice appear
+> in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+> SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+> AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+> WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+> NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+> THIS SOFTWARE.
 
 The desktop toolchain also includes MPL-2.0 components. The locked Linux
 dependency graph includes cssparser 0.36.0, cssparser-macros 0.6.1,
