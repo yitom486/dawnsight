@@ -124,7 +124,8 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --locked --workspace --lib
 
-      - uses: ./.github/actions/validate-alhazen
+      - name: Validate Alhazen playback, media extraction and MCP
+        run: node scripts/test-alhazen.mjs
 
       - name: Run runtime and license hygiene gates
         run: cargo test --locked -p dawnsight-app --test windows_runtime_gate

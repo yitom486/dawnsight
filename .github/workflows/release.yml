@@ -121,7 +121,8 @@ jobs:
           cargo test --locked -p dom_query --lib
           cargo test --locked -p dawnsight-app --test windows_runtime_gate
 
-      - uses: ./.github/actions/validate-alhazen
+      - name: Validate Alhazen playback, media extraction and MCP
+        run: node scripts/test-alhazen.mjs
 
       - name: Validate Rust
         working-directory: apps/desktop/src-tauri
