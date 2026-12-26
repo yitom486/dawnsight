@@ -250,6 +250,13 @@ body {
   overflow: hidden;
 }
 
+/* Underlay GPU compositing: punch transparent hole through WebView for VideoSurface only. */
+html[data-underlay="true"],
+html[data-underlay="true"] body,
+html[data-underlay="true"] #root {
+  background: transparent;
+}
+
 .chat-scroll {
   scrollbar-gutter: stable;
   scrollbar-width: thin;

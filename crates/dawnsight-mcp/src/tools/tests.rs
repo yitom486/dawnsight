@@ -40,8 +40,12 @@ fn seek_snapshot() -> DawnsightMcpSnapshot {
 #[test]
 fn seek_tool_refuses_without_anchor() {
     let snapshot = DawnsightMcpSnapshot::empty();
-    let err = seek_playback(&snapshot, &json!({ "positionMs": 1_000 }))
-        .expect_err("no anchor must refuse");
+    let err = seek_playback(
+        &snapshot,
+        &json!({ "positionMs": 1_000 }),
+        &AtomicBool::new(false),
+    )
+    .expect_err("no anchor must refuse");
     assert!(err.contains("没有打开的视频"));
 }
 
@@ -278,8 +282,8 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
 
 #[test]
 fn seek_tool_requires_position() {
-    let err =
-        seek_playback(&seek_snapshot(), &json!({})).expect_err("missing positionMs must refuse");
+    let err = seek_playback(&seek_snapshot(), &json!({}), &AtomicBool::new(false))
+        .expect_err("missing positionMs must refuse");
     assert!(err.contains("positionMs"));
 }
 
@@ -329,8 +333,12 @@ fn seek_tool_round_trips_through_control_file() {
         .expect("write result");
     });
 
-    let result =
-        seek_playback(&seek_snapshot(), &json!({ "positionMs": 42_000 })).expect("seek round trip");
+    let result = seek_playback(
+        &seek_snapshot(),
+        &json!({ "positionMs": 42_000 }),
+        &AtomicBool::new(false),
+    )
+    .expect("seek round trip");
     let _ = fake_host.join();
     let text = result
         .pointer("/content/0/text")
@@ -355,7 +363,8 @@ fn capture_tool_refuses_without_vision() {
         }),
         ..DawnsightMcpSnapshot::empty()
     };
-    let err = capture_frame_tool(&snapshot, &json!({})).expect_err("vision gate");
+    let err = capture_frame_tool(&snapshot, &json!({}), &AtomicBool::new(false))
+        .expect_err("vision gate");
     assert!(err.contains("识图"));
 }
 
@@ -400,7 +409,11 @@ fn capture_tool_returns_labeled_image_blocks() {
         }),
         ..DawnsightMcpSnapshot::empty()
     };
-    let result = capture_frame_tool(&snapshot, &json!({ "beforeSec": 2, "afterSec": 2 }));
+    let result = capture_frame_tool(
+        &snapshot,
+        &json!({ "beforeSec": 2, "afterSec": 2 }),
+        &AtomicBool::new(false),
+    );
     match previous {
         Some(value) => std::env::set_var(CONTEXT_FILE_ENV, value),
         None => std::env::remove_var(CONTEXT_FILE_ENV),
@@ -544,6 +557,7 @@ fn capture_tool_scene_mode_merges_cuts() {
     let result = capture_frame_tool(
         &snapshot,
         &json!({ "beforeSec": 2, "afterSec": 2, "mode": "scene" }),
+        &AtomicBool::new(false),
     );
     match previous {
         Some(value) => std::env::set_var(CONTEXT_FILE_ENV, value),
@@ -1063,7 +1077,8 @@ fn online_capture_returns_stable_error_without_file_access() {
         subtitle_workshop_enabled: false,
         video_annotations_enabled: true,
     });
-    let err = capture_frame_tool(&snapshot, &json!({})).expect_err("online capture");
+    let err = capture_frame_tool(&snapshot, &json!({}), &AtomicBool::new(false))
+        .expect_err("online capture");
     assert_eq!(err, "无法获取当前画面");
 }
 
@@ -1076,7 +1091,8 @@ fn vision_gate_stays_closed_for_online_snapshot() {
         video_annotations_enabled: true,
     });
     assert!(!vision_capable(&snapshot));
-    let err = capture_frame_tool(&snapshot, &json!({})).expect_err("vision gate");
+    let err = capture_frame_tool(&snapshot, &json!({}), &AtomicBool::new(false))
+        .expect_err("vision gate");
     assert!(err.contains("识图"));
 }
 
@@ -1141,8 +1157,12 @@ fn audio_marks_tool_returns_silence_window() {
         }),
         ..DawnsightMcpSnapshot::empty()
     };
-    let value =
-        audio_marks(&snapshot, &json!({ "beforeSec": 3, "afterSec": 3 })).expect("audio marks");
+    let value = audio_marks(
+        &snapshot,
+        &json!({ "beforeSec": 3, "afterSec": 3 }),
+        &AtomicBool::new(false),
+    )
+    .expect("audio marks");
     let text = value
         .get("content")
         .and_then(Value::as_array)

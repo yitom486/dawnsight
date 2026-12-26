@@ -128,7 +128,7 @@ fn download_or_cached(
         "-o",
         &output_template.to_string_lossy(),
     ]);
-    crate::cookies::apply_to_command(&mut cmd, &crate::cookies::load())
+    let _jar = crate::cookies::apply_to_command(&mut cmd, &crate::cookies::load())
         .map_err(|error| SubtitleError::extract_failed(error.details.as_deref()))?;
     cmd.arg(page_url);
     let output = cmd.output().map_err(|error| {
@@ -136,9 +136,10 @@ fn download_or_cached(
         SubtitleError::extract_failed(Some(&format!("online subtitle spawn: {error}")))
     })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        tracing::warn!(language = %track.language, "online subtitle download failed");
-        return Err(SubtitleError::extract_failed(Some(&stderr)));
+        tracing::warn!("online subtitle download failed");
+        return Err(SubtitleError::extract_failed(Some(
+            "online subtitle request failed",
+        )));
     }
     find_subtitle(&dir).ok_or_else(|| {
         SubtitleError::extract_failed(Some("online subtitle command produced no supported file"))

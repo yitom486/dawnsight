@@ -889,3 +889,49 @@ fn visual_watched_agent_can_follow_supplemental_refs_across_episodes_only_while_
     fs::write(a.dir.join("episode.srt"), "changed").unwrap();
     assert!(plan.recheck(None).is_err());
 }
+
+#[test]
+fn watched_frame_hits_still_require_current_coverage_track_and_file() {
+    let f = episode("watched-repeat", 1, 1, |_| "原始台词".into());
+    let mut turn = offer(&f, "问", WatchMode::Strict, &[(0, 800)]);
+    let key = cues(&turn.prompt())[0]["ref"].clone();
+    let read = |position| {
+        serde_json::from_value::<FrameRequest>(json!({"ref":key,"position":position})).unwrap()
+    };
+    let middle = read("middle");
+    let live = |_: &FileRevision, start, end| (start, end) == (0, 800);
+    let decode = |_: &std::path::Path, at, end| {
+        assert_eq!((at, end), (400, 800));
+        Some(vec![1, 2, 3])
+    };
+    let miss = |_: &std::path::Path, _, _| None;
+    let first = turn.frame_with(&middle, live, || false, decode).unwrap();
+    assert_eq!(turn.frame_with(&middle, live, || false, miss), Some(first));
+    assert!(turn
+        .frame_with(&read("late"), live, || false, miss)
+        .is_none());
+    assert!(turn.frame_with(&middle, live, || true, miss).is_none());
+    let calls = std::cell::Cell::new(0);
+    assert!(turn
+        .frame_with(
+            &middle,
+            |_, _, _| {
+                calls.set(calls.get() + 1);
+                calls.get() == 1
+            },
+            || false,
+            miss
+        )
+        .is_none());
+    assert_eq!(calls.get(), 2);
+    assert!(turn.frame_with(&middle, live, || false, miss).is_none());
+    assert!(turn.frame_with(&middle, live, || false, decode).is_some());
+    let track = f.dir.join("episode.srt");
+    let original = fs::read(&track).unwrap();
+    fs::write(&track, "1\n00:00:00,000 --> 00:00:00,800\n替换\n").unwrap();
+    assert!(turn.frame_with(&middle, live, || false, miss).is_none());
+    fs::write(&track, original).unwrap();
+    assert!(turn.frame_with(&middle, live, || false, decode).is_some());
+    fs::write(f.dir.join("episode.mkv"), "changed media").unwrap();
+    assert!(turn.frame_with(&middle, live, || false, miss).is_none());
+}

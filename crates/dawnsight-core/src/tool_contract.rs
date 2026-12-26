@@ -74,6 +74,21 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_WATCHED_FRAME,
 ];
 
+/// Explicitly scoped chapter work. New chat tools must not become chapter
+/// capabilities by default. Screenshots go through the scoped evidence writer.
+pub const CHAPTER_TASK_TOOLS: &[&str] = &[
+    TOOL_PLAYBACK_CONTEXT,
+    TOOL_TRANSCRIPT_WINDOW,
+    TOOL_SEARCH_TRANSCRIPT,
+    TOOL_COLLECT_CHAPTER_EVIDENCE,
+    TOOL_QUERY_STORY,
+    TOOL_RECORD_STORY_MEMORY,
+    TOOL_CREATE_CHAPTER_OUTLINE,
+    TOOL_CAPTURE_CHAPTER_EVIDENCE,
+    TOOL_UPDATE_CHAPTER_DRAFT,
+    TOOL_FINALIZE_CHAPTER_TASK,
+];
+
 /// Number of known tools (locked: adding a tool is a contract change).
 pub const TOOL_COUNT: usize = 25;
 
@@ -343,12 +358,12 @@ pub const AUDIO_CLIP_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Quality presets for `dawnsight_capture_video_clip`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VideoClipQuality {
-    /// 360p @ 6fps, max 20s, max 4 MiB (token-saving motion overview).
+    /// Silent MP4 up to 240×134 at 3 fps, max 20s, max 4 MiB (token-saving motion overview).
     Low,
-    /// 480p @ 12fps, max 15s, max 6 MiB (balanced default).
+    /// Silent MP4 up to 320×180 at 4 fps, max 15s, max 6 MiB (balanced default).
     #[default]
     Standard,
-    /// 720p @ 15fps, max 10s, max 8 MiB (fine text/visual detail).
+    /// Silent MP4 up to 384×216 at 5 fps, max 10s, max 8 MiB.
     High,
 }
 
@@ -398,10 +413,10 @@ impl VideoClipQuality {
 /// Output format options for `dawnsight_capture_audio_clip`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioClipFormat {
-    /// Compact mono MP3 (default, 64kbps @ 24kHz).
-    #[default]
+    /// Legacy wire value. No MP3 encoder is bundled.
     Mp3,
-    /// Uncompressed 16kHz mono PCM WAV for wav-only consumers.
+    /// Uncompressed 16 kHz mono PCM.
+    #[default]
     Wav,
 }
 
@@ -432,17 +447,18 @@ impl AudioClipFormat {
 /// Validation failure for media clip interval arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipIntervalError {
+    BeyondMedia,
     MissingPair,
     InvalidRange,
     ExceedsSpoilerAnchor,
     ExceedsMaxDuration,
 }
 
-/// Resolve and validate `[start_ms, end_ms]` for a native video or audio clip.
+/// Resolve and validate `[start_ms, end_ms)` for a native video or audio clip.
 ///
 /// Accepts either an explicit `(start_ms, end_ms)` pair OR a relative window
 /// around `center_ms` (`before_sec`, `after_sec`). Enforces `end_ms > start_ms`,
-/// spoiler cap (`end_ms <= anchor_ms`), media duration clamp, and `max_duration_sec`.
+/// spoiler cap (`end_ms <= anchor_ms`), media duration, and `max_duration_sec`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_clip_interval(
     explicit_start_ms: Option<u64>,
@@ -455,31 +471,21 @@ pub fn resolve_clip_interval(
     max_duration_sec: u32,
 ) -> Result<(u64, u64), ClipIntervalError> {
     let (start_ms, end_ms) = match (explicit_start_ms, explicit_end_ms) {
-        (Some(start), Some(end)) => {
-            if end > anchor_ms {
-                return Err(ClipIntervalError::ExceedsSpoilerAnchor);
-            }
-            (start, end)
-        }
+        (Some(start), Some(end)) => (start, end),
         (Some(_), None) | (None, Some(_)) => return Err(ClipIntervalError::MissingPair),
-        (None, None) => {
-            let start = center_ms.saturating_sub(u64::from(before_sec) * 1000);
-            let mut end = center_ms.saturating_add(u64::from(after_sec) * 1000);
-            if let Some(duration) = duration_ms {
-                end = end.min(duration);
-            }
-            (start, end)
-        }
-    };
-    let end_ms = match duration_ms {
-        Some(duration) => end_ms.min(duration),
-        None => end_ms,
+        (None, None) => (
+            center_ms.saturating_sub(u64::from(before_sec) * 1000),
+            center_ms.saturating_add(u64::from(after_sec) * 1000),
+        ),
     };
     if end_ms <= start_ms {
         return Err(ClipIntervalError::InvalidRange);
     }
     if end_ms > anchor_ms {
         return Err(ClipIntervalError::ExceedsSpoilerAnchor);
+    }
+    if duration_ms.is_some_and(|duration| end_ms > duration) {
+        return Err(ClipIntervalError::BeyondMedia);
     }
     if end_ms - start_ms > u64::from(max_duration_sec) * 1000 {
         return Err(ClipIntervalError::ExceedsMaxDuration);
@@ -698,6 +704,12 @@ mod tests {
 
     #[test]
     fn clip_interval_enforces_spoiler_cap_and_duration_budget() {
+        for (start, end) in [(Some(10_000), Some(20_000)), (None, None)] {
+            assert_eq!(
+                resolve_clip_interval(start, end, 20_000, 10, 0, 20_000, Some(19_999), 15),
+                Err(ClipIntervalError::BeyondMedia)
+            );
+        }
         assert_eq!(
             resolve_clip_interval(
                 Some(10_000),

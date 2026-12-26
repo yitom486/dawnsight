@@ -1,10 +1,11 @@
 [package]
 name = "dawnsight-subtitle"
 version = "0.4.0"
-description = "Subtitle discovery, extraction, parsing, and export for Dawnsight"
+description = "Subtitle discovery, native Alhazen extraction, parsing, and export for Dawnsight"
 edition = "2021"
 
 [dependencies]
+alhazen-core = { workspace = true, features = ["native"] }
 dawnsight-media.workspace = true
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"

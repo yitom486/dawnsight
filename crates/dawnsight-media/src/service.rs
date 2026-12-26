@@ -1,15 +1,15 @@
-//! MediaInspector — domain API over ffprobe. No libmpv dependency.
+//! Cached native media inspection.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
+use crate::alhazen_probe;
 use crate::error::MediaError;
-use crate::ffprobe;
 use crate::model::MediaInfo;
 
-/// Process-wide probe cache: one ffprobe run per unchanged file.
+/// Process-wide probe cache: one probe per unchanged file.
 /// Open flows hit the same file repeatedly (media panel, subtitle listing,
 /// transcript load); without this a 37-stream file pays ~0.5 s three times.
 static PROBE_CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
@@ -80,7 +80,14 @@ fn cache_put(path: &Path, info: &MediaInfo) {
 pub struct MediaInspector;
 
 impl MediaInspector {
-    /// 打包后版本：传入 Tauri `resource_dir` 以正确定位 ffprobe/ffmpeg。
+    /// Probe without using the cache. The host resource path is retained for API compatibility.
+    pub fn probe_fresh_with(
+        path: impl AsRef<Path>,
+        _resource_dir: Option<&PathBuf>,
+    ) -> Result<MediaInfo, MediaError> {
+        alhazen_probe::probe_file(path.as_ref())
+    }
+
     pub fn inspect_with(
         path: impl AsRef<Path>,
         resource_dir: Option<&PathBuf>,
@@ -90,7 +97,7 @@ impl MediaInspector {
             tracing::debug!(path = %path.display(), "media inspect cache hit");
             return Ok(cached);
         }
-        let info = match ffprobe::probe_file_with(path, resource_dir) {
+        let info = match Self::probe_fresh_with(path, resource_dir) {
             Ok(info) => info,
             Err(error) => {
                 tracing::warn!(

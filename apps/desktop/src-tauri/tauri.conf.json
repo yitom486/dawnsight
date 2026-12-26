@@ -10,12 +10,14 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "Dawnsight",
         "width": 960,
         "height": 640,
         "decorations": false,
+        "transparent": true,
         "theme": "Dark"
       }
     ],
@@ -37,9 +39,10 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "../../../LICENSE": "licenses/Dawnsight-GPL-3.0.txt",
-      "../../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
-      "native/mpv/runtime/": "mpv/"
+      "../../../LICENSE": "licenses/Apache-2.0.txt",
+      "../../../licenses/alhazen-core-NOTICE.txt": "licenses/alhazen-core-NOTICE.txt",
+      "../../../vendor/dirs-sys/LICENSE-MIT": "licenses/dirs-sys-MIT.txt",
+      "../../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
     },
     "icon": [
       "icons/32x32.png",

@@ -106,6 +106,12 @@ export function resolveSubtitleChoiceId(
   if (choices.length === 0) return null;
 
   if (pref.mode === "embedded") {
+    // Multiple editions (e.g. simplified and traditional Chinese) can share a language.
+    const exact = choices.find(
+      (c) => c.source === "Embedded" && c.streamIndex === pref.streamIndex &&
+        (!pref.language || (c.language ?? "und") === pref.language),
+    );
+    if (exact) return exact.id;
     if (pref.language) {
       const byLang = choices.find(
         (c) =>

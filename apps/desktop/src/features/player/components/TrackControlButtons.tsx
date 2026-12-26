@@ -12,6 +12,23 @@ import { cn } from "@dawnsight/ui/utils";
 import { audioTrackLabel, useTrackControls } from "../hooks/useTrackControls";
 import { usePlayerStore } from "../store";
 import { SelectionCombobox } from "./SelectionCombobox";
+import { SubtitleAppearanceMenu } from "./SubtitleAppearanceMenu";
+
+function subtitleName(label: string) {
+  return label.startsWith("内嵌 · ")
+    ? label.split(" · ")[1] ?? label
+    : label.replace(/^外挂 · |^下载 · /, "");
+}
+
+function languageKeywords(language?: string | null) {
+  if (!language) return "";
+  const tag = language.toLowerCase().split("-")[0];
+  if (["chi", "zho", "zh"].includes(tag)) return "中文 汉语 zh chi";
+  if (["eng", "en"].includes(tag)) return "英语 英文 en eng";
+  if (["kor", "ko"].includes(tag)) return "韩语 韩文 ko kor";
+  if (["jpn", "ja"].includes(tag)) return "日语 日文 ja jpn";
+  return tag;
+}
 
 type Props = {
   variant?: "sidebar" | "bar";
@@ -42,6 +59,7 @@ export function TrackControlButtons({
   const [audioInlineOpen, setAudioInlineOpen] = useState(false);
   const [subtitleInlineOpen, setSubtitleInlineOpen] = useState(false);
 
+  const underlay = usePlayerStore((s) => s.underlay);
   const episode = usePlayerStore((s) => s.replay?.episodeLabel);
   if (episode) return variant === "bar" ? null : <p className="text-xs text-muted-foreground">回看使用原句字幕，返回后恢复原音轨和字幕。</p>;
 
@@ -143,6 +161,7 @@ export function TrackControlButtons({
         ) : (
           <>
             <SelectionCombobox
+              aboveBar={compact}
               value={audioStreamIndex == null ? null : String(audioStreamIndex)}
               options={audioTracks.map((track) => ({
                 value: String(track.index),
@@ -163,22 +182,24 @@ export function TrackControlButtons({
               onOpenChange={notifyPin}
             />
             <SelectionCombobox
+              aboveBar={compact}
               value={subtitleChoiceId}
               options={choices.map((choice) => ({
                 value: choice.id,
                 label: choice.label,
-                keywords: `${choice.language ?? ""} ${choice.codecName ?? ""}`,
+                keywords: `${choice.language ?? ""} ${languageKeywords(choice.language)} ${choice.codecName ?? ""}`,
+                disabled: Boolean(underlay) && !choice.supported,
               }))}
               placeholder="字幕"
               ariaLabel="选择字幕"
               triggerLabel={
                 selectedSub
-                  ? `${selectedSub.label.replace(/^内嵌 · |^外挂 · |^下载 · /, "")}${subtitleVisible ? "" : " · 已隐藏"}`
+                  ? `${subtitleName(selectedSub.label)}${subtitleVisible ? "" : " · 已隐藏"}`
                   : "字幕"
               }
               leadingIcon={<Captions className="size-3.5 shrink-0" />}
               disabled={choices.length === 0}
-              className={cn(btnClass, compact && "max-w-[6.5rem]")}
+              className={cn(btnClass, compact && "max-w-[9rem]")}
               onValueChange={setSubtitleChoiceId}
               onOpenChange={notifyPin}
               toggle={{
@@ -187,6 +208,9 @@ export function TrackControlButtons({
                 onChange: () => setSubtitleVisible(!subtitleVisible),
               }}
             />
+            {underlay && choices.length > 0 ? (
+              <SubtitleAppearanceMenu fullscreen={compact} onOpenChange={notifyPin} />
+            ) : null}
           </>
         )}
       </div>

@@ -110,13 +110,25 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
+      - name: Check desktop dependency licenses
+        run: bun run check:licenses
+
+      - name: Test patched XDG directory lookups
+        if: matrix.platform == 'linux'
+        run: cargo test --locked -p dirs-sys
+
       - name: Check Rust formatting
         if: matrix.platform == 'linux'
         run: cargo fmt --all --check
 
-      - name: Run Rust unit tests (Linux)
-        if: matrix.platform == 'linux'
-        run: cargo test --workspace --lib
+      - name: Run Rust unit tests
+        run: cargo test --locked --workspace --lib
+
+      - name: Validate Alhazen playback, media extraction and MCP
+        run: node scripts/test-alhazen.mjs
+
+      - name: Run runtime and license hygiene gates
+        run: cargo test --locked -p dawnsight-app --test windows_runtime_gate
 
       - name: Run native Rust ACP fixture tests
         run: cargo test --locked -p dawnsight-app --test native_acp_engine -- --test-threads=1
@@ -125,25 +137,16 @@ jobs:
         if: matrix.platform == 'linux'
         run: cargo test --locked -p dawnsight-updater --test delta_loopback
 
-      - name: Run MCP stdio blackbox tests (Linux)
-        if: matrix.platform == 'linux'
-        run: cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
-
       - name: Run offline watched-dialogue ACP evaluation (Linux)
         if: matrix.platform == 'linux'
         run: |
           cargo build --locked -p dawnsight-app --bin dawnsight-app
           python3 scripts/test-watched-evaluation.py
 
-      - name: Run Rust unit tests (Windows / macOS)
-        if: matrix.platform != 'linux'
-        run: cargo test --workspace --exclude dawnsight-player --lib
-
       - name: Run Rust clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Verify Windows native loader and deterministic playback
-        if: matrix.platform == 'windows'
+      - name: Verify deterministic Alhazen local and loopback HTTP playback
         run: node scripts/test-playback-fixture.mjs
 
       - name: Determine whether to build Windows debug installers
@@ -173,6 +176,8 @@ jobs:
             ':(glob)apps/desktop/src-tauri/tauri*.conf.json' \
             apps/desktop/src-tauri/build.rs \
             apps/desktop/src-tauri/windows/ \
+            apps/desktop/src-tauri/src/player/underlay/ \
+            LICENSE THIRD_PARTY_NOTICES.md licenses/ vendor/dirs-sys/LICENSE-MIT \
             apps/desktop/src-tauri/native/ \
             apps/desktop/src-tauri/icons/ \
             apps/desktop/package.json \

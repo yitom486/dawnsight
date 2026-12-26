@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 
 
 def build():
@@ -41,7 +42,7 @@ def run(binary, home):
     env = dict(PATH=str(commands), HOME=str(home), TMPDIR=str(home), LC_ALL="C.UTF-8",
                DAWNSIGHT_WATCHED_REPORT=str(report), DAWNSIGHT_WATCHED_EVAL="3",
                DAWNSIGHT_TEST_MARKERS=str(home), DAWNSIGHT_EVAL_PEER="1",
-               DAWNSIGHT_MCP_COMMAND=str(ROOT / "target/debug/dawnsight-app"))
+               DAWNSIGHT_MCP_COMMAND=str(TARGET / "debug/dawnsight-app"))
     if "LD_LIBRARY_PATH" in os.environ:
         env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
     subprocess.run([binary, "--ignored", "--exact",

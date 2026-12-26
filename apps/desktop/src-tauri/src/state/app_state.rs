@@ -16,7 +16,7 @@ use crate::mcp::PromptSnapshotState;
 use crate::notes::NoteService;
 use crate::player::error::PlayerError;
 use crate::player::model::PlayerEvent;
-use crate::player::mpv::window::VideoSurface;
+use crate::player::DesktopSurface;
 use crate::player::PlayerService;
 use crate::ytdl::provider::ProviderService;
 use crate::ytdl::YtdlService;
@@ -103,7 +103,7 @@ pub struct AppState {
     player: Mutex<PlayerService>,
     pub(super) watch_batch: Mutex<Vec<dawnsight_player::service::PlayedSpan>>,
     pub replays: super::replay::ReplayCache,
-    surface: Mutex<Option<VideoSurface>>,
+    surface: Mutex<Option<DesktopSurface>>,
     events: Mutex<Option<Channel<PlayerEvent>>>,
     workshop_jobs: Mutex<HashMap<String, WorkshopJobSnapshot>>,
     pub asr: Arc<AsrService>,
@@ -248,7 +248,7 @@ impl AppState {
         f(&mut player)
     }
 
-    pub fn set_surface(&self, surface: VideoSurface) -> Result<(), PlayerError> {
+    pub fn set_surface(&self, surface: DesktopSurface) -> Result<(), PlayerError> {
         let mut slot = self
             .surface
             .lock()
@@ -257,9 +257,17 @@ impl AppState {
         Ok(())
     }
 
+    pub fn shutdown_surface(&self) {
+        if let Ok(slot) = self.surface.lock() {
+            if let Some(surface) = slot.as_ref() {
+                surface.shutdown();
+            }
+        }
+    }
+
     pub fn with_surface<T>(
         &self,
-        f: impl FnOnce(&VideoSurface) -> Result<T, PlayerError>,
+        f: impl FnOnce(&DesktopSurface) -> Result<T, PlayerError>,
     ) -> Result<T, PlayerError> {
         let slot = self
             .surface

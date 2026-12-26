@@ -11,8 +11,9 @@ use dawnsight_core::MediaSource;
 use dawnsight_media::model::MediaChapter;
 use dawnsight_media::process::command;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct YtdlJson {
+    http_headers: Option<serde_json::Value>,
     id: Option<String>,
     title: Option<String>,
     duration: Option<f64>,
@@ -24,19 +25,21 @@ struct YtdlJson {
     formats: Option<Vec<YtdlJsonFormat>>,
     subtitles: Option<serde_json::Map<String, serde_json::Value>>,
     automatic_captions: Option<serde_json::Map<String, serde_json::Value>>,
-    url: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct YtdlJsonChapter {
     start_time: Option<f64>,
     end_time: Option<f64>,
     title: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct YtdlJsonFormat {
+    http_headers: Option<serde_json::Value>,
     format_id: Option<String>,
+    protocol: Option<String>,
+    has_drm: Option<serde_json::Value>,
     ext: Option<String>,
     height: Option<u32>,
     width: Option<u32>,
@@ -62,8 +65,12 @@ pub fn resolve_url(page_url: &str) -> Result<YtdlResolveResult, YtdlError> {
     let cookies = crate::cookies::load();
     let raw = run_dump_json(&cli, source.playback_target(), &cookies)?;
     let parsed: YtdlJson = serde_json::from_str(&raw).map_err(|error| {
-        tracing::warn!(%error, "yt-dlp json parse failed");
-        YtdlError::resolve_failed(Some(&format!("json parse: {error}")))
+        tracing::warn!(
+            line = error.line(),
+            column = error.column(),
+            "resolver response invalid"
+        );
+        YtdlError::resolve_failed(Some("invalid resolver response"))
     })?;
 
     Ok(map_result(parsed, &source.media_id()))
@@ -76,7 +83,7 @@ fn run_dump_json(
 ) -> Result<String, YtdlError> {
     let mut cmd = command(cli);
     cmd.args(["-J", "--no-playlist", "--no-warnings", "--skip-download"]);
-    crate::cookies::apply_to_command(&mut cmd, cookies)?;
+    let _jar = crate::cookies::apply_to_command(&mut cmd, cookies)?;
     cmd.arg(url);
 
     let output = cmd.output().map_err(|error| {
@@ -86,8 +93,7 @@ fn run_dump_json(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        // Never log stderr (may carry page URL fragments, cookie hints, or
-        // tool output); it stays in error details for backend diagnosis only.
+        // Classify locally. The original stderr can contain credentials or signed URLs.
         tracing::warn!("yt-dlp non-zero exit");
         return Err(crate::cookies::classify_resolve_stderr(
             &if stderr.is_empty() {
@@ -123,7 +129,8 @@ fn map_result(json: YtdlJson, fallback_media_id: &str) -> YtdlResolveResult {
         });
 
     let chapters = map_chapters(json.chapters.unwrap_or_default());
-    let formats = map_formats(json.formats.unwrap_or_default());
+    let defaults = crate::PlaybackHeaders::from_json(json.http_headers.as_ref());
+    let formats = map_formats(json.formats.unwrap_or_default(), &defaults);
     let mut subtitles = map_subtitle_langs(json.subtitles.as_ref());
     for track in map_subtitle_langs(json.automatic_captions.as_ref()) {
         if !subtitles
@@ -134,7 +141,7 @@ fn map_result(json: YtdlJson, fallback_media_id: &str) -> YtdlResolveResult {
         }
     }
 
-    let (recommended_format_id, recommended_url) = pick_recommended(&formats, json.url.as_deref());
+    let (recommended_format_id, recommended_url) = pick_recommended(&formats);
 
     YtdlResolveResult {
         media_id,
@@ -165,11 +172,22 @@ fn map_chapters(raw: Vec<YtdlJsonChapter>) -> Vec<MediaChapter> {
         .collect()
 }
 
-fn map_formats(raw: Vec<YtdlJsonFormat>) -> Vec<YtdlFormat> {
+fn map_formats(raw: Vec<YtdlJsonFormat>, defaults: &crate::PlaybackHeaders) -> Vec<YtdlFormat> {
     raw.into_iter()
         .filter_map(|f| {
             let format_id = f.format_id?;
+            // Segment descriptors are not complete streams even when their base URL is HTTPS.
+            if f.has_drm.as_ref().is_some_and(|value| value != false)
+                || !matches!(
+                    f.protocol.as_deref(),
+                    None | Some("http" | "https" | "m3u8" | "m3u8_native")
+                )
+            {
+                return None;
+            }
             Some(YtdlFormat {
+                headers: crate::PlaybackHeaders::from_json(f.http_headers.as_ref())
+                    .inherit(defaults),
                 format_id,
                 ext: f.ext,
                 height: f.height,
@@ -229,76 +247,11 @@ fn map_subtitle_langs(
         .collect()
 }
 
-fn pick_recommended(
-    formats: &[YtdlFormat],
-    top_url: Option<&str>,
-) -> (Option<String>, Option<String>) {
-    // Prefer progressive (video+audio) around 720p; skip HLS manifests (mpv seek/load is flaky).
-    let progressive: Vec<&YtdlFormat> = formats
-        .iter()
-        .filter(|f| {
-            let v = f.vcodec.as_deref().unwrap_or("none");
-            let a = f.acodec.as_deref().unwrap_or("none");
-            v != "none" && a != "none" && f.url.is_some() && !is_hls_format(f)
-        })
-        .collect();
-
-    let pick = progressive
-        .iter()
-        .filter(|f| f.height.unwrap_or(0) <= 720)
-        .max_by_key(|f| f.height.unwrap_or(0))
-        .copied()
-        .or_else(|| {
-            progressive
-                .iter()
-                .max_by_key(|f| f.height.unwrap_or(0))
-                .copied()
-        })
-        .or_else(|| {
-            // Video-only + separate audio (DASH) before HLS.
-            formats
-                .iter()
-                .filter(|f| {
-                    let v = f.vcodec.as_deref().unwrap_or("none");
-                    v != "none"
-                        && f.url.is_some()
-                        && !is_hls_format(f)
-                        && formats.iter().any(|a| {
-                            let ac = a.acodec.as_deref().unwrap_or("none");
-                            let vc = a.vcodec.as_deref().unwrap_or("none");
-                            ac != "none" && vc == "none" && a.url.is_some()
-                        })
-                })
-                .filter(|f| f.height.unwrap_or(0) <= 720)
-                .max_by_key(|f| f.height.unwrap_or(0))
-        })
-        .or_else(|| {
-            formats
-                .iter()
-                .filter(|f| f.url.is_some() && !is_hls_format(f))
-                .max_by_key(|f| f.height.unwrap_or(0))
-        })
-        .or_else(|| {
-            formats
-                .iter()
-                .filter(|f| f.url.is_some())
-                .max_by_key(|f| f.height.unwrap_or(0))
-        });
-
-    if let Some(f) = pick {
+fn pick_recommended(formats: &[YtdlFormat]) -> (Option<String>, Option<String>) {
+    if let Some(f) = crate::playback::recommended(formats) {
         return (Some(f.format_id.clone()), f.url.clone());
     }
-    (None, top_url.map(str::to_string))
-}
-
-fn is_hls_format(f: &YtdlFormat) -> bool {
-    if f.ext.as_deref() == Some("m3u8") {
-        return true;
-    }
-    f.url.as_deref().is_some_and(|u| {
-        let lower = u.to_ascii_lowercase();
-        lower.contains(".m3u8") || lower.contains("/manifest/hls")
-    })
+    (None, None)
 }
 
 #[cfg(test)]
@@ -354,6 +307,7 @@ mod tests {
     fn pick_recommended_skips_hls_when_progressive_exists() {
         let formats = vec![
             YtdlFormat {
+                headers: Default::default(),
                 format_id: "95".into(),
                 ext: Some("mp4".into()),
                 height: Some(720),
@@ -369,6 +323,7 @@ mod tests {
                 ),
             },
             YtdlFormat {
+                headers: Default::default(),
                 format_id: "22".into(),
                 ext: Some("mp4".into()),
                 height: Some(720),
@@ -381,8 +336,157 @@ mod tests {
                 url: Some("https://cdn/v.mp4".into()),
             },
         ];
-        let (id, url) = pick_recommended(&formats, None);
+        let (id, url) = pick_recommended(&formats);
         assert_eq!(id.as_deref(), Some("22"));
         assert_eq!(url.as_deref(), Some("https://cdn/v.mp4"));
+    }
+
+    fn resolve_formats(json: &str) -> YtdlResolveResult {
+        map_result(serde_json::from_str(json).unwrap(), "sample")
+    }
+
+    #[test]
+    fn only_selected_tracks_receive_their_own_private_headers() {
+        let result = resolve_formats(
+            r#"{
+          "http_headers":{"User-Agent":"private-default","Referer":"https://private-default.example/","Authorization":"private-token","Cookie":"private-jar"},
+          "formats":[
+            {"format_id":"combined","height":360,"vcodec":"vp9","acodec":"opus","url":"https://cdn/combined?sig=private-1",
+                "http_headers":{"User-Agent":"\r\nCookie: private-injected"}},
+            {"format_id":"video","height":1080,"vcodec":"vp9","acodec":"none","url":"https://cdn/video?sig=private-2",
+                "http_headers":{"USER-AGENT":"private-video","Origin":"private-origin"}},
+            {"format_id":"low","vcodec":"none","acodec":"opus","tbr":48,"url":"https://cdn/audio?sig=private-3",
+                "http_headers":{"User-Agent":"private-not-selected"}},
+            {"format_id":"high","vcodec":"none","acodec":"opus","tbr":128,"url":"https://cdn/audio?sig=private-3",
+                "http_headers":{"user-agent":"private-audio","referer":"https://private-audio.example/"}}
+          ],
+          "subtitles":{"en":[{"ext":"vtt","url":"https://cdn/sub?sig=private-4"}]}
+        }"#,
+        );
+        let page = "https://example.org/watch?sig=private-query";
+        let first = crate::playback::play_target(&result, page, None).unwrap();
+        assert_eq!(first.format_id, "combined");
+        assert_eq!(first.headers.user_agent.as_deref(), Some("private-default"));
+        assert_eq!(
+            first.headers.referrer.as_deref(),
+            Some("https://private-default.example/")
+        );
+        assert!(first.audio_headers.referrer.is_none());
+        assert!(first.audio_headers.user_agent.is_none());
+
+        // Two audio IDs share a URL. Use the headers of the best bitrate track.
+        let switched = crate::playback::play_target(&result, page, Some("video")).unwrap();
+        assert_eq!(
+            switched.headers.user_agent.as_deref(),
+            Some("private-video")
+        );
+        assert_eq!(
+            switched.headers.referrer.as_deref(),
+            Some("https://private-default.example/")
+        );
+        assert_eq!(
+            switched.audio_headers.user_agent.as_deref(),
+            Some("private-audio")
+        );
+        assert_eq!(
+            switched.audio_headers.referrer.as_deref(),
+            Some("https://private-audio.example/")
+        );
+
+        let sanitized = result.sanitized_for_ipc();
+        assert!(sanitized
+            .formats
+            .iter()
+            .all(|f| f.headers.user_agent.is_none()
+                && f.headers.referrer.is_none()
+                && f.url.is_none()));
+        for text in [
+            serde_json::to_string(&result).unwrap(),
+            serde_json::to_string(&sanitized).unwrap(),
+            format!(
+                "{result:?} {:?} {:?} {first:?} {switched:?} {:?}",
+                result.formats, result.subtitles, switched.audio_headers
+            ),
+        ] {
+            assert!(!text.contains("private-"));
+        }
+    }
+
+    #[test]
+    fn only_playable_direct_streams_are_paired_even_above_720p() {
+        let result = resolve_formats(
+            r#"{"formats":[
+            {"format_id":"video","height":1080,"acodec":"none","vcodec":"vp9","url":"https://cdn/v?sig=secret.mpd"},
+            {"format_id":"drm","height":720,"acodec":"mp4a","vcodec":"avc1","has_drm":true,"url":"https://cdn/d"},
+            {"format_id":"segments","vcodec":"none","acodec":"opus","tbr":300,"protocol":"http_dash_segments","url":"https://cdn/frag"},
+            {"format_id":"manifest","vcodec":"none","acodec":"opus","tbr":280,"url":"https://cdn/dash.MPD?sig=secret"},
+            {"format_id":"hls","vcodec":"none","acodec":"opus","tbr":250,"url":"https://cdn/audio.m3u8"},
+            {"format_id":"audio","vcodec":"none","acodec":"opus","tbr":128,"url":"https://cdn/a.webm"}
+        ]}"#,
+        );
+        assert_eq!(result.recommended_format_id.as_deref(), Some("video"));
+        let target =
+            crate::playback::play_target(&result, "https://example.invalid", None).unwrap();
+        assert_eq!(target.audio_url.as_deref(), Some("https://cdn/a.webm"));
+        assert_eq!(
+            crate::playback::progressive_options(&result.formats).len(),
+            1
+        );
+        assert!(!serde_json::to_string(&result.sanitized_for_ipc())
+            .unwrap()
+            .contains("secret"));
+    }
+
+    #[test]
+    fn no_silent_or_local_fallback_even_for_an_explicit_quality() {
+        let result = resolve_formats(
+            r#"{"formats":[
+            {"format_id":"video","height":720,"acodec":"none","vcodec":"vp9","url":"https://cdn/v"},
+            {"format_id":"audio","vcodec":"none","acodec":"opus","url":"file:///private/a"},
+            {"format_id":"credential","vcodec":"none","acodec":"opus","url":"https://u:secret@cdn/a"},
+            {"format_id":"missing","vcodec":"none","acodec":"opus","url":""}
+        ]}"#,
+        );
+        assert!(result.recommended_format_id.is_none());
+        assert!(result.recommended_url.is_none());
+        assert!(crate::playback::progressive_options(&result.formats).is_empty());
+        for id in ["video", "audio", "credential", "missing"] {
+            let error = crate::playback::play_target(&result, "https://example.invalid", Some(id))
+                .unwrap_err();
+            assert!(!error.message.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn combining_tracks_keeps_muxed_default_and_manual_split_selection() {
+        let result = resolve_formats(
+            r#"{"formats":[
+            {"format_id":"video","height":1080,"acodec":"none","vcodec":"vp9","url":"https://cdn/v"},
+            {"format_id":"audio","vcodec":"none","acodec":"opus","url":"https://cdn/a"},
+            {"format_id":"combined","height":360,"vcodec":"vp9","acodec":"opus","url":"https://cdn/both"}
+        ]}"#,
+        );
+        assert_eq!(result.recommended_format_id.as_deref(), Some("combined"));
+        let target =
+            crate::playback::play_target(&result, "https://example.invalid", Some("video"))
+                .unwrap();
+        assert_eq!(target.audio_url.as_deref(), Some("https://cdn/a"));
+        assert_eq!(
+            crate::playback::progressive_options(&result.formats).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn generic_direct_file_without_codec_metadata_still_reaches_native_probe() {
+        let result = resolve_formats(
+            r#"{"formats":[
+            {"format_id":"direct","ext":"mp4","protocol":"https","url":"https://cdn/video.mp4"}
+        ]}"#,
+        );
+        assert_eq!(result.recommended_format_id.as_deref(), Some("direct"));
+        let target =
+            crate::playback::play_target(&result, "https://example.invalid", None).unwrap();
+        assert!(target.audio_url.is_none());
     }
 }

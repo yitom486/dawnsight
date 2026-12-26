@@ -49,6 +49,20 @@ describe("trackPreferences", () => {
     ).toBe("sidecar:D:\\shows\\ep02.zh.srt");
   });
 
+  it("prefers the same stream among tracks sharing a language", () => {
+    const choices: SubtitleChoice[] = [2, 3].map((index) => ({
+      id: `embedded:${index}`,
+      source: "Embedded",
+      streamIndex: index,
+      label: index === 2 ? "简体中文" : "繁体中文",
+      supported: true,
+      language: "chi",
+    }));
+    const pref = subtitlePreferenceFromChoice(choices[1], "/shows/a.mkv");
+    expect(resolveSubtitleChoiceId(pref, choices, "/shows/b.mkv")).toBe("embedded:3");
+    expect(resolveSubtitleChoiceId(pref, choices.slice(0, 1), "/shows/b.mkv")).toBe("embedded:2");
+  });
+
   it("falls back to default subtitle when directory preference cannot match", () => {
     const pref = subtitlePreferenceFromChoice(
       {

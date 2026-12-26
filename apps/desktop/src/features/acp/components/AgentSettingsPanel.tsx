@@ -221,7 +221,7 @@ export function AgentSettingsPanel({
                 <NativeSelectOption value="auto">跟随启动环境变量</NativeSelectOption>
               </NativeSelect>
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                默认开放本地原生音频（最长 60 秒）与原生 MP4 视频片段工具（视频需开启识图能力），模型会按自身多模态能力自主决定是否调用，不支持时自动退回截图与字幕。设置自动保存并在切换 Agent 后保持；若当前会话已连接，修改后请点「新对话」或重连生效。
+                允许后，助手可按需获取提问位置之前的本地 WAV 音频（最长 60 秒）。开启识图后，还可获取无声 MP4 片段（最长 20 秒）。声音和画面分开发送。设置自动保存，已连接的会话需新建对话或重连后生效。
               </p>
             </Field>
 

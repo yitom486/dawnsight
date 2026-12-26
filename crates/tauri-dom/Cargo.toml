@@ -1,0 +1,12 @@
+[package]
+# Cargo matches path patches by the original package name. This is a private
+# implementation of the subset used by tauri-utils 2.9 and tauri-codegen 2.6.
+name = "dom_query"
+version = "0.27.0+dawnsight.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Dawnsight HTML asset handling for Tauri's fixed CSP queries"
+publish = false
+
+[dependencies]
+html5ever = "0.38"

@@ -123,7 +123,8 @@ impl SessionEnvironment for AppSessionEnvironment {
 fn mcp_profile_for_session(kind: SessionKind) -> crate::mcp::McpToolProfile {
     match kind {
         SessionKind::Workshop => crate::mcp::McpToolProfile::NoTools,
-        SessionKind::Chat | SessionKind::Chapter => crate::mcp::McpToolProfile::Chat,
+        SessionKind::Chat => crate::mcp::McpToolProfile::Chat,
+        SessionKind::Chapter => crate::mcp::McpToolProfile::Chapter,
     }
 }
 
@@ -188,7 +189,7 @@ pub fn write_chapter_task_snapshot(
         capabilities: Some(AgentCapabilities {
             vision_capable: true,
             subtitle_workshop_enabled: false,
-            video_annotations_enabled: true,
+            video_annotations_enabled: false,
         }),
         online: None,
         updated_at_ms: SystemTime::now()
@@ -258,16 +259,20 @@ mod video_consent_tests {
 
     #[test]
     fn only_chat_can_grant_clip_access() {
-        for (kind, allow, expected) in [
-            (SessionKind::Chat, true, "1"),
-            (SessionKind::Chat, false, "0"),
-            (SessionKind::Chapter, true, "0"),
+        for (kind, allow, expected, profile) in [
+            (SessionKind::Chat, true, "1", "chat"),
+            (SessionKind::Chat, false, "0", "chat"),
+            (SessionKind::Chapter, true, "0", "chapter"),
+            (SessionKind::Workshop, true, "0", "no-tools"),
         ] {
             let servers =
                 AppSessionEnvironment.mcp_servers(Path::new("fixture.json"), kind, Some(allow));
-            let values: Vec<_> = servers[0]["env"]
-                .as_array()
-                .expect("env")
+            let env = servers[0]["env"].as_array().expect("env");
+            assert!(env
+                .iter()
+                .any(|entry| entry["name"] == crate::mcp::TOOL_PROFILE_ENV
+                    && entry["value"] == profile));
+            let values: Vec<_> = env
                 .iter()
                 .filter(|entry| entry["name"] == crate::mcp::VIDEO_CLIPS_ENV)
                 .filter_map(|entry| entry["value"].as_str())

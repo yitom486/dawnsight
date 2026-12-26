@@ -84,8 +84,9 @@ use commands::notes::{
 use commands::player::{
     player_control_replay, player_get_state, player_list_playback_formats, player_open,
     player_pause, player_play, player_seek, player_set_audio, player_set_playback_format,
-    player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_surface_bounds,
-    player_set_surface_mode, player_set_volume, player_start_replay, player_stop, player_subscribe,
+    player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_subtitle_delay,
+    player_set_surface_bounds, player_set_surface_mode, player_set_volume, player_start_replay,
+    player_stop, player_subscribe,
 };
 use commands::story::backfill::{
     story_backfill_cancel, story_backfill_preview, story_backfill_run,
@@ -108,7 +109,7 @@ use commands::ytdl::{
     ytdl_cached_resolve, ytdl_cookie_status, ytdl_install, ytdl_list_browser_profiles,
     ytdl_resolve, ytdl_set_cookies, ytdl_status, ytdl_test_cookies,
 };
-use player::mpv::window::{parent_handle_from_webview, register_surface_app, VideoSurface};
+use player::DesktopSurface;
 use state::AppState;
 use tauri::Manager;
 
@@ -163,6 +164,7 @@ pub fn run() {
             player_set_volume,
             player_set_rate,
             player_set_subtitle,
+            player_set_subtitle_delay,
             player_set_audio,
             player_set_surface_bounds,
             player_set_surface_mode,
@@ -314,7 +316,6 @@ pub fn run() {
             } else {
                 tracing::warn!("failed to resolve Tauri resource directory");
             }
-            crate::player::mpv::native_library::ensure_libmpv_loaded(app.handle())?;
             attach_native_surface(app)?;
             crate::acp::mcp_control::start_control_watcher(app.handle().clone());
             let cache_app = app.handle().clone();
@@ -338,8 +339,8 @@ pub fn run() {
         tauri::RunEvent::Ready => {
             tracing::info!(elapsed_ms = startup_ms(), "startup: ready");
         }
-        // GTK destroys the X11 parent before ExitRequested. Keep the main
-        // window alive until mpv has released its embedded video output.
+        // GTK destroys the parent surface before ExitRequested. Keep the main
+        // window alive until the GPU presenter releases its native surface.
         #[cfg(target_os = "linux")]
         tauri::RunEvent::WindowEvent {
             label,
@@ -487,35 +488,23 @@ fn init_tracing() {
 
 fn attach_native_surface(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     set_crash_phase("player_attach");
-    register_surface_app(app.handle().clone());
 
     let window = app
         .get_webview_window("main")
         .ok_or("main webview window is missing")?;
-    let parent = parent_handle_from_webview(&window)?;
-    let surface = VideoSurface::create(parent)?;
-    let wid = surface.wid_i64();
-
     let state = app.state::<AppState>();
-    state.set_surface(surface)?;
-    let script_path: Option<String> =
-        crate::player::mpv::native_library::dawnsight_osc_script(app.handle())
-            .map(|path| path.to_string_lossy().into_owned());
-    if script_path.is_none() {
-        tracing::warn!("custom OSC skin missing; continuing without skin");
-    }
-    if let Err(error) =
-        state.with_player(|player| player.attach_backend_with_wid(wid, script_path.as_deref()))
-    {
-        tracing::error!(
-            code = ?error.code,
-            message = %error.message,
-            "libmpv init with wid failed"
-        );
-        return Err(error.into());
-    }
 
-    tracing::info!(wid, "native mpv surface attached");
+    let frame_source = state.with_player(|player| player.attach_alhazen_backend(true))?;
+    let surface = player::underlay::UnderlaySurface::create(&window, frame_source)?;
+    let true_underlay = surface.is_true_underlay();
+    if !true_underlay {
+        let _ = state.with_player(|player| {
+            player.set_underlay_active(false);
+            Ok(())
+        });
+    }
+    state.set_surface(DesktopSurface::from_underlay(surface))?;
+    tracing::info!(true_underlay, "alhazen GPU underlay surface attached");
     Ok(())
 }
 
@@ -528,6 +517,7 @@ fn shutdown_backend(app: &tauri::AppHandle) {
         state.acp.close_session_for_shutdown();
         crate::acp::adapter::reset_prompt_snapshot_state(&state.prompt_snapshots);
         state.library.stop_for_shutdown();
+        state.shutdown_surface();
         let _ = state.with_player(|player| {
             player.shutdown();
             Ok(())

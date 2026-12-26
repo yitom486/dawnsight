@@ -126,7 +126,11 @@ impl WatchedCatalog {
         serde_json::from_slice(&bytes).map_err(|_| EXPIRED.into())
     }
 
-    pub(crate) fn call(name: &str, args: Value) -> Result<Value, String> {
+    pub(crate) fn call(
+        name: &str,
+        args: Value,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Value, String> {
         let catalog = Self::load()?;
         if name == TOOL_WATCHED_FRAME {
             let request: super::frames::FrameRequest =
@@ -137,7 +141,7 @@ impl WatchedCatalog {
             {
                 return Err(INVALID.into());
             }
-            return super::frames::request(request);
+            return super::frames::request(request, cancelled);
         }
         let result = catalog.lookup(name, args)?;
         crate::tools::text_result(&result)

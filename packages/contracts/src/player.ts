@@ -33,6 +33,9 @@ export type PlayerSnapshot = {
   playbackFormatId?: string | null;
   /** yt-dlp duration for UI only — not demux-ready. */
   durationHintMs?: number | null;
+  /** True when native GPU video renders beneath transparent WebView (React owns overlays). */
+  underlay?: boolean | null;
+  subtitleDelayMs: number;
   error: PlayerErrorDto | null;
 };
 
@@ -44,6 +47,7 @@ export type PlayerEvent =
   | { type: "FileLoaded"; payload: { path: string; durationMs: number } }
   | { type: "Ended" }
   | { type: "Error"; payload: { error: PlayerErrorDto } }
+  | { type: "SubtitlesChanged"; payload: { lines: string[] } }
   | { type: "SurfaceClick" }
   | { type: "SurfaceDoubleClick" };
 
@@ -59,5 +63,7 @@ export const IDLE_SNAPSHOT: PlayerSnapshot = {
   sourceKind: null,
   playbackFormatId: null,
   durationHintMs: null,
+  underlay: false,
+  subtitleDelayMs: 0,
   error: null,
 };

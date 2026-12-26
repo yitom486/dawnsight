@@ -3,6 +3,7 @@
 pub mod cookies;
 pub mod download;
 pub mod error;
+mod headers;
 pub mod model;
 pub mod paths;
 pub mod playback;
@@ -17,6 +18,7 @@ pub use cookies::{
     YtdlCookieTestResult,
 };
 pub use error::{YtdlError, YtdlErrorCode};
+pub use headers::PlaybackHeaders;
 pub use model::{YtdlFormat, YtdlInstallEvent, YtdlResolveResult, YtdlStatus, YtdlSubtitleTrack};
 pub use playback::{PlaybackFormatOption, PlaybackFormatsResponse, YtdlPlayTarget};
 pub use provider::{

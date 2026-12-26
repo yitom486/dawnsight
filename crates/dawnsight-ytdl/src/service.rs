@@ -14,7 +14,6 @@ use dawnsight_subtitle::{SubtitleChoice, SubtitleError, Transcript};
 struct CachedResolve {
     page_url: String,
     resolved: YtdlResolveResult,
-    current_format_id: Option<String>,
 }
 
 pub struct YtdlService {
@@ -43,9 +42,10 @@ impl YtdlService {
         input: crate::YtdlCookieConfigInput,
     ) -> Result<crate::YtdlCookieStatus, YtdlError> {
         // Changing cookies invalidates prior resolve cache (signed URLs / auth).
-        let status = crate::cookies::save(input)?;
-        self.clear_cache()?;
-        Ok(status)
+        self.with_busy(|| {
+            self.clear_cache()?;
+            crate::cookies::save(input)
+        })
     }
 
     pub fn list_browser_profiles(
@@ -56,8 +56,7 @@ impl YtdlService {
     }
 
     pub fn test_cookies(&self) -> Result<crate::YtdlCookieTestResult, YtdlError> {
-        let settings = crate::cookies::load();
-        self.with_busy(|| crate::cookies::test_cookies(&settings))
+        self.with_busy(|| crate::cookies::test_cookies(&crate::cookies::load()))
     }
 
     pub fn install<F>(&self, on_event: F) -> Result<YtdlStatus, YtdlError>
@@ -71,11 +70,7 @@ impl YtdlService {
     pub fn resolve(&self, url: &str) -> Result<YtdlResolveResult, YtdlError> {
         self.with_busy(|| {
             let resolved = resolve::resolve_url(url)?;
-            self.store_cache(
-                url,
-                resolved.clone(),
-                resolved.recommended_format_id.clone(),
-            )?;
+            self.store_cache(url, resolved.clone())?;
             Ok(resolved.sanitized_for_ipc())
         })
     }
@@ -91,15 +86,14 @@ impl YtdlService {
             return Err(YtdlError::invalid("请提供在线视频链接"));
         }
 
-        if let Some(target) = self.try_play_from_cache(page, format_id)? {
-            self.set_current_format(&target.format_id)?;
-            return Ok(target);
-        }
-
         self.with_busy(|| {
+            if let Some(target) = self.try_play_from_cache(page, format_id)? {
+                return Ok(target);
+            }
             let resolved = resolve::resolve_url(page)?;
-            let target = playback::play_target(&resolved, page, format_id)?;
-            self.store_cache(page, resolved, Some(target.format_id.clone()))?;
+            let mut target = playback::play_target(&resolved, page, format_id)?;
+            target.cookies = crate::cookies::playback_cookie_file()?;
+            self.store_cache(page, resolved)?;
             Ok(target)
         })
     }
@@ -114,21 +108,22 @@ impl YtdlService {
         if page.is_empty() {
             return Err(YtdlError::invalid("当前没有可切换清晰度的在线视频"));
         }
-        match self.try_play_from_cache(page, Some(format_id))? {
-            Some(target) => {
-                self.set_current_format(&target.format_id)?;
-                Ok(target)
-            }
-            None => Err(YtdlError::invalid("请先解析该在线视频后再切换清晰度")),
-        }
+        self.with_busy(|| {
+            self.try_play_from_cache(page, Some(format_id))?
+                .ok_or_else(|| YtdlError::invalid("请先解析该在线视频后再切换清晰度"))
+        })
     }
 
-    pub fn list_formats(&self) -> Result<PlaybackFormatsResponse, YtdlError> {
+    pub fn list_formats(
+        &self,
+        page_url: &str,
+        current: Option<&str>,
+    ) -> Result<PlaybackFormatsResponse, YtdlError> {
         let guard = self
             .cache
             .lock()
             .map_err(|_| YtdlError::internal(Some("ytdl cache mutex poisoned")))?;
-        let Some(cached) = guard.as_ref() else {
+        let Some(cached) = guard.as_ref().filter(|c| c.page_url == page_url.trim()) else {
             return Ok(PlaybackFormatsResponse {
                 formats: Vec::new(),
                 current_format_id: None,
@@ -136,7 +131,7 @@ impl YtdlService {
         };
         Ok(PlaybackFormatsResponse {
             formats: playback::progressive_options(&cached.resolved.formats),
-            current_format_id: cached.current_format_id.clone(),
+            current_format_id: current.map(str::to_owned),
         })
     }
 
@@ -199,42 +194,25 @@ impl YtdlService {
         let Some(cached) = guard.as_ref() else {
             return Ok(None);
         };
-        if !cache_matches(cached, page_url) {
+        // A stable media ID intentionally ignores queries. Do not use that
+        // looser identity for signed streams, request headers or cookie scope.
+        if cached.page_url.trim() != page_url {
             return Ok(None);
         }
-        Ok(Some(playback::play_target(
-            &cached.resolved,
-            &cached.page_url,
-            format_id,
-        )?))
+        let mut target = playback::play_target(&cached.resolved, page_url, format_id)?;
+        target.cookies = crate::cookies::playback_cookie_file()?;
+        Ok(Some(target))
     }
 
-    fn store_cache(
-        &self,
-        page_url: &str,
-        resolved: YtdlResolveResult,
-        current_format_id: Option<String>,
-    ) -> Result<(), YtdlError> {
+    fn store_cache(&self, page_url: &str, resolved: YtdlResolveResult) -> Result<(), YtdlError> {
         let mut guard = self
             .cache
             .lock()
             .map_err(|_| YtdlError::internal(Some("ytdl cache mutex poisoned")))?;
         *guard = Some(CachedResolve {
-            page_url: page_url.to_string(),
+            page_url: page_url.trim().to_string(),
             resolved,
-            current_format_id,
         });
-        Ok(())
-    }
-
-    fn set_current_format(&self, format_id: &str) -> Result<(), YtdlError> {
-        let mut guard = self
-            .cache
-            .lock()
-            .map_err(|_| YtdlError::internal(Some("ytdl cache mutex poisoned")))?;
-        if let Some(cached) = guard.as_mut() {
-            cached.current_format_id = Some(format_id.to_string());
-        }
         Ok(())
     }
 
@@ -296,6 +274,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn listing_uses_the_player_selection_and_only_the_active_page() {
+        let service = YtdlService::new();
+        let page = "https://example.invalid/watch?part=one";
+        let resolved = serde_json::from_value(serde_json::json!({
+            "mediaId":"sample", "chapters":[], "subtitles":[], "recommendedFormatId":"low",
+            "formats":[{"formatId":"low", "height":480, "acodec":"aac", "vcodec":"vp9", "url":"https://cdn.invalid/low"},
+                       {"formatId":"hd", "height":720, "acodec":"aac", "vcodec":"vp9", "url":"https://cdn.invalid/hd"}]
+        })).unwrap();
+        service.store_cache(page, resolved).unwrap();
+        let selected = service.list_formats(page, Some("hd")).unwrap();
+        assert_eq!(selected.current_format_id.as_deref(), Some("hd"));
+        assert_eq!(selected.formats.len(), 2);
+        let other = service
+            .list_formats("https://example.invalid/watch?part=two", Some("hd"))
+            .unwrap();
+        assert!(other.formats.is_empty() && other.current_format_id.is_none());
+    }
+
+    #[test]
+    fn switching_never_reuses_a_resolve_for_a_different_signed_page() {
+        let service = YtdlService::new();
+        let page = "https://www.youtube.com/watch?v=abc&sig=Private";
+        let resolved = serde_json::from_value(serde_json::json!({
+            "mediaId":"youtube:abc", "formats":[], "chapters":[], "subtitles":[]
+        }))
+        .unwrap();
+        service.store_cache(page, resolved).unwrap();
+        for other in [
+            "https://www.youtube.com/watch?v=abc&sig=private",
+            "https://www.youtube.com/watch?v=abc&sig=different",
+        ] {
+            let err = service.play_target_cached(other, "12").unwrap_err();
+            assert_eq!(err.message, "请先解析该在线视频后再切换清晰度");
+        }
+    }
+
+    #[test]
     fn subtitle_list_without_cache_is_business_error_without_network() {
         let service = YtdlService::new();
         let err = service
@@ -336,7 +351,7 @@ mod tests {
             recommended_format_id: None,
         };
         service
-            .store_cache("https://www.youtube.com/watch?v=abc", resolved, None)
+            .store_cache("https://www.youtube.com/watch?v=abc", resolved)
             .expect("store cache");
         // Cached resolve exists, but the requested language is absent:
         // must fail before any download attempt.

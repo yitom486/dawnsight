@@ -109,13 +109,28 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
+      - name: Check desktop dependency licenses
+        run: bun run check:licenses
+
+      - name: Test patched XDG directory lookups
+        if: matrix.platform == 'linux'
+        run: cargo test --locked -p dirs-sys
+
+      - name: Test desktop asset processing and license resources
+        run: |
+          cargo test --locked -p dom_query --lib
+          cargo test --locked -p dawnsight-app --test windows_runtime_gate
+
+      - name: Validate Alhazen playback, media extraction and MCP
+        run: node scripts/test-alhazen.mjs
+
       - name: Validate Rust
         working-directory: apps/desktop/src-tauri
         run: |
           cargo fmt --check
-          cargo check --all-targets
-          cargo test --lib
-          cargo clippy --all-targets -- -D warnings
+          cargo check --locked --all-targets
+          cargo test --locked --lib
+          cargo clippy --locked --all-targets -- -D warnings
 
   e2e:
     name: Full E2E (deterministic + controlled playback)
@@ -464,7 +479,7 @@ jobs:
           - macOS aarch64：DMG
           - Linux x64：AppImage / deb
 
-          **冒烟**：安装后打开本地视频；Linux 需 X11 会话（Wayland 暂不支持原生视频面）。"
+          安装后请打开本地视频，确认画面、声音和字幕正常。"
           CHANGELOG_BODY=$(awk "/^## ${VERSION}[[:space:]]/{found=1; next} found && /^## /{exit} found{print}" "$GITHUB_WORKSPACE/CHANGELOG.md")
           if [ -n "$CHANGELOG_BODY" ]; then
             BODY="${CHANGELOG_BODY}"

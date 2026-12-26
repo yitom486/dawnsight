@@ -1,21 +1,24 @@
-//! PlayerService — domain API. Does not depend on libmpv FFI types.
+//! PlayerService — domain API over PlaybackBackend (Alhazen).
 
+mod attach;
+mod quality;
+pub use quality::{FormatSwitch, PreparedFormat};
 pub mod replay;
 mod watch;
 use std::time::{Duration, Instant};
 pub use watch::PlayedSpan;
 
+use crate::backend::PlaybackBackend;
 use crate::error::PlayerError;
 use crate::model::{PlayerEvent, PlayerSnapshot, PlayerState};
-use crate::mpv::LibMpvPlayer;
 use dawnsight_core::MediaSourceKind;
 
 const VOLUME_MIN: f64 = 0.0;
 const VOLUME_MAX: f64 = 100.0;
 const RATE_MIN: f64 = 0.25;
 const RATE_MAX: f64 = 4.0;
-/// Remote yt-dlp hook can take several seconds before demux; after this, surface a soft error.
-const REMOTE_DEMUX_TIMEOUT: Duration = Duration::from_secs(12);
+/// Bound remote stream probing and the wait for an initial demux result.
+pub(crate) const REMOTE_DEMUX_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Remembered subtitle choice for loadfile self-heal. `media_id` binds the
 /// choice to the file it was picked for so reopening a different file never
@@ -37,16 +40,26 @@ fn subtitle_owner_matches(owner: Option<&str>, current: Option<&str>) -> bool {
     }
 }
 
+/// Only the request that still owns the selection may commit after disk I/O.
+pub struct PreparedSubtitle {
+    media_epoch: u64,
+    request: u64,
+    index: u32,
+}
+
 pub struct PlayerService {
     snapshot: PlayerSnapshot,
     media_epoch: u64,
     watch: watch::Tracker,
     queue: Option<replay::Queue>,
-    backend: Option<LibMpvPlayer>,
+    backend: Option<Box<dyn PlaybackBackend>>,
     shutdown: bool,
-    /// When set, remote open is waiting for mpv demux (duration/position).
+    /// When set, remote open is waiting for backend demux (duration/position).
     remote_demux_deadline: Option<Instant>,
     active_subtitle: Option<ActiveSubtitle>,
+    subtitle_request: u64,
+    format_request: Option<std::sync::Arc<()>>,
+    last_subtitle_lines: Vec<String>,
     surface_fullscreen: bool,
 }
 
@@ -61,40 +74,10 @@ impl PlayerService {
             shutdown: false,
             remote_demux_deadline: None,
             active_subtitle: None,
+            subtitle_request: 0,
+            format_request: None,
+            last_subtitle_lines: Vec::new(),
             surface_fullscreen: false,
-        }
-    }
-
-    pub fn attach_backend_with_wid(
-        &mut self,
-        wid: i64,
-        script_path: Option<&str>,
-    ) -> Result<(), PlayerError> {
-        if self.shutdown {
-            tracing::info!("skip libmpv init; app is shutting down");
-            return Ok(());
-        }
-        if self.backend.is_some() {
-            return Ok(());
-        }
-
-        match LibMpvPlayer::initialize_with_wid(wid, script_path) {
-            Ok(backend) => {
-                // New backend starts windowed; ensure subtitles clear the bar.
-                if let Err(error) = backend.apply_subtitle_margin(self.surface_fullscreen) {
-                    tracing::warn!(%error, "apply sub-margin-y after attach failed");
-                }
-                self.backend = Some(backend);
-                if matches!(self.snapshot.status, PlayerState::Error | PlayerState::Idle) {
-                    self.snapshot.status = PlayerState::Idle;
-                    self.snapshot.error = None;
-                }
-                Ok(())
-            }
-            Err(error) => {
-                self.fail(error.clone());
-                Err(error)
-            }
         }
     }
 
@@ -102,14 +85,7 @@ impl PlayerService {
         self.change_media();
         self.shutdown = true;
         if let Some(backend) = self.backend.take() {
-            #[cfg(target_os = "linux")]
-            backend.terminate();
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = backend.stop();
-                backend.quit();
-                drop(backend);
-            }
+            backend.shutdown();
             tracing::info!("player backend dropped");
         }
     }
@@ -175,7 +151,7 @@ impl PlayerService {
             resume_ms,
             resume_paused,
             None,
-            crate::mpv::NetworkPlaybackOpts::default(),
+            crate::backend::NetworkPlaybackOpts::default(),
         )
     }
 
@@ -189,7 +165,7 @@ impl PlayerService {
         resume_ms: Option<u64>,
         resume_paused: bool,
         duration_hint_ms: Option<u64>,
-        network: crate::mpv::NetworkPlaybackOpts,
+        network: crate::backend::NetworkPlaybackOpts,
     ) -> Result<(PlayerSnapshot, Vec<PlayerEvent>), PlayerError> {
         if self.snapshot.status == PlayerState::Loading {
             return Err(PlayerError::invalid_state("open", self.snapshot.status));
@@ -197,6 +173,13 @@ impl PlayerService {
 
         self.change_media();
         let display_path = source.playback_target().to_string();
+        let mut network = network;
+        // Only the original page is a trust boundary. A resolver may suggest a
+        // different Referer, but cannot grant access to that site's login.
+        if network.page_url.is_some() || network.cookies_file.is_some() {
+            network.page_url =
+                (source.kind() == MediaSourceKind::Remote).then(|| display_path.clone());
+        }
         let media_id = source.media_id();
         let source_kind = source.kind();
         let playback_target = playback_override
@@ -225,7 +208,7 @@ impl PlayerService {
             return Err(err);
         }
 
-        // Replace previous file on the same mpv instance — no second backend.
+        // Replace previous file on the same backend instance — no second backend.
         if matches!(
             self.snapshot.status,
             PlayerState::Ready | PlayerState::Playing | PlayerState::Paused | PlayerState::Ended
@@ -239,7 +222,7 @@ impl PlayerService {
 
         self.snapshot.status = PlayerState::Loading;
         self.snapshot.current_file = Some(display_path.clone());
-        self.snapshot.media_id = Some(media_id.clone());
+        self.snapshot.media_id = Some(media_id);
         self.snapshot.source_kind = Some(source_kind);
         self.snapshot.playback_format_id = playback_format_id.clone();
         self.snapshot.current_time_ms = 0;
@@ -253,7 +236,6 @@ impl PlayerService {
             None
         };
         tracing::info!(
-            %media_id,
             ?source_kind,
             ?playback_format_id,
             resume_ms,
@@ -335,7 +317,8 @@ impl PlayerService {
             });
         }
 
-        tracing::info!(%media_id, duration_ms, "file opened");
+        self.push_subtitle_delta(&mut events);
+        tracing::info!(?source_kind, duration_ms, "file opened");
         Ok((self.snapshot(), events))
     }
 
@@ -391,9 +374,9 @@ impl PlayerService {
         tracing::info!("pause");
         let result = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)
-            .and_then(LibMpvPlayer::pause);
+            .and_then(PlaybackBackend::pause);
         if let Err(error) = result {
             self.fail(error.clone());
             return Err(error);
@@ -440,21 +423,23 @@ impl PlayerService {
         tracing::info!("stop");
         let result = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)
-            .and_then(LibMpvPlayer::stop);
+            .and_then(PlaybackBackend::stop);
         if let Err(error) = result {
             self.fail(error.clone());
             return Err(error);
         }
         self.snapshot.status = PlayerState::Idle;
         self.snapshot.current_time_ms = 0;
-        Ok((
-            self.snapshot(),
-            vec![PlayerEvent::StateChanged {
-                status: PlayerState::Idle,
-            }],
-        ))
+        let mut events = vec![PlayerEvent::StateChanged {
+            status: PlayerState::Idle,
+        }];
+        if !self.last_subtitle_lines.is_empty() {
+            self.last_subtitle_lines.clear();
+            events.push(PlayerEvent::SubtitlesChanged { lines: Vec::new() });
+        }
+        Ok((self.snapshot(), events))
     }
 
     pub fn seek(
@@ -505,7 +490,9 @@ impl PlayerService {
         } else {
             PlayerEvent::PositionChanged { position_ms }
         };
-        Ok((self.snapshot(), vec![event]))
+        let mut events = vec![event];
+        self.push_subtitle_delta(&mut events);
+        Ok((self.snapshot(), events))
     }
 
     pub fn set_volume(&mut self, volume: f64) -> Result<PlayerSnapshot, PlayerError> {
@@ -543,7 +530,7 @@ impl PlayerService {
             return;
         };
         if let Err(error) = backend.forward_surface_event(phase, x, y) {
-            tracing::debug!(%error, phase, "forward surface event to mpv failed");
+            tracing::debug!(%error, phase, "forward surface event failed");
         }
     }
 
@@ -568,7 +555,9 @@ impl PlayerService {
     /// Periodic poll from the event ticker (~100–250ms). Does not log position.
     pub fn poll_tick(&mut self) -> Vec<PlayerEvent> {
         if self.queue.is_some() {
-            return self.poll_replay();
+            let mut events = self.poll_replay();
+            self.push_subtitle_delta(&mut events);
+            return events;
         }
         let mut events = Vec::new();
         let Some(backend) = self.backend.as_ref() else {
@@ -579,6 +568,29 @@ impl PlayerService {
         // properties so the diagnostic that caused a 0:00 black screen is kept.
         if backend.drain_diagnostic_events() {
             self.watch.interrupt();
+        }
+        if self.snapshot.source_kind == Some(MediaSourceKind::Remote)
+            && matches!(
+                self.snapshot.status,
+                PlayerState::Playing | PlayerState::Paused
+            )
+            && backend.remote_playback_failed()
+        {
+            // A failed seek on either split track invalidates the shared timeline.
+            let _ = backend.stop();
+            self.remote_demux_deadline = None;
+            let error = PlayerError::new(
+                crate::PlayerErrorCode::PlaybackError,
+                "在线播放中断，请重试或选择其他清晰度",
+                None,
+            );
+            self.fail(error.clone());
+            return vec![
+                PlayerEvent::Error { error },
+                PlayerEvent::StateChanged {
+                    status: PlayerState::Error,
+                },
+            ];
         }
 
         if matches!(
@@ -643,6 +655,8 @@ impl PlayerService {
             }
         }
 
+        self.push_subtitle_delta(&mut events);
+
         if let Some(deadline) = self.remote_demux_deadline {
             if Instant::now() >= deadline
                 && self.snapshot.source_kind == Some(MediaSourceKind::Remote)
@@ -657,7 +671,7 @@ impl PlayerService {
                 let error = PlayerError::new(
                     crate::PlayerErrorCode::LoadError,
                     "无法拉取在线视频流，请更新登录态后重试",
-                    Some("remote demux timeout (yt-dlp/mpv)".into()),
+                    Some("remote demux timeout".into()),
                 );
                 tracing::warn!(
                     details = error.details.as_deref().unwrap_or(""),
@@ -674,14 +688,47 @@ impl PlayerService {
         events
     }
 
-    /// Show subtitle on the native video surface (mpv overlay).
-    /// `source`: "Embedded" | "Sidecar" | "None"
-    pub fn set_subtitle(
+    /// The returned work runs on the host worker without holding the player mutex.
+    pub fn prepare_embedded_subtitle(
         &mut self,
-        source: &str,
-        stream_index: Option<u32>,
-        external_path: Option<&str>,
+        index: u32,
+    ) -> Result<impl FnOnce() -> Result<PreparedSubtitle, PlayerError> + Send + 'static, PlayerError>
+    {
+        self.check_subtitle_change()?;
+        self.subtitle_request = self.subtitle_request.wrapping_add(1);
+        let prepared = PreparedSubtitle {
+            media_epoch: self.media_epoch,
+            request: self.subtitle_request,
+            index,
+        };
+        let job = self
+            .backend
+            .as_ref()
+            .ok_or_else(PlayerError::backend_missing)?
+            .preload_embedded(i64::from(index))?;
+        Ok(move || {
+            if let Some(job) = job {
+                job()?;
+            }
+            Ok(prepared)
+        })
+    }
+
+    pub fn apply_embedded_subtitle(
+        &mut self,
+        prepared: PreparedSubtitle,
     ) -> Result<PlayerSnapshot, PlayerError> {
+        if prepared.media_epoch != self.media_epoch || prepared.request != self.subtitle_request {
+            return Err(PlayerError::new(
+                crate::PlayerErrorCode::InvalidState,
+                "播放内容或字幕选择已更改",
+                None,
+            ));
+        }
+        self.set_subtitle("Embedded", Some(prepared.index), None)
+    }
+
+    fn check_subtitle_change(&self) -> Result<(), PlayerError> {
         if self.episode_replaying() {
             return Err(PlayerError::new(
                 crate::PlayerErrorCode::InvalidState,
@@ -689,6 +736,18 @@ impl PlayerService {
                 None,
             ));
         }
+        Ok(())
+    }
+
+    /// Select, replace or clear the active subtitle.
+    pub fn set_subtitle(
+        &mut self,
+        source: &str,
+        stream_index: Option<u32>,
+        external_path: Option<&str>,
+    ) -> Result<PlayerSnapshot, PlayerError> {
+        self.check_subtitle_change()?;
+        self.subtitle_request = self.subtitle_request.wrapping_add(1);
         let backend = self
             .backend
             .as_ref()
@@ -793,7 +852,59 @@ impl PlayerService {
     }
 
     pub fn set_subtitle_track(&mut self, id: i64) -> Result<PlayerSnapshot, PlayerError> {
-        self.set_subtitle("Embedded", Some(id as u32), None)
+        let index = u32::try_from(id)
+            .map_err(|_| PlayerError::unsupported(Some("invalid subtitle stream index")))?;
+        self.set_subtitle("Embedded", Some(index), None)
+    }
+
+    pub fn set_subtitle_delay(&mut self, revision: u64, delay_ms: i32) -> Result<i32, PlayerError> {
+        self.check_subtitle_change()?;
+        if self.snapshot.revision != revision || self.snapshot.current_file.is_none() {
+            return Err(PlayerError::playback(Some("stale subtitle adjustment")));
+        }
+        if self.snapshot.underlay != Some(true) || !(-10000..=10000).contains(&delay_ms) {
+            return Err(PlayerError::unsupported(Some("unsupported subtitle delay")));
+        }
+        self.snapshot.subtitle_delay_ms = delay_ms;
+        Ok(delay_ms)
+    }
+
+    fn push_subtitle_delta(&mut self, events: &mut Vec<PlayerEvent>) {
+        let Some(backend) = self.backend.as_deref() else {
+            return;
+        };
+        if !backend.is_underlay() {
+            return;
+        }
+        let lines = self.active_subtitle_lines();
+        if lines != self.last_subtitle_lines {
+            self.last_subtitle_lines = lines.clone();
+            events.push(PlayerEvent::SubtitlesChanged { lines });
+        }
+    }
+
+    pub fn active_subtitle_lines(&self) -> Vec<String> {
+        // Withhold lines while a replay seek or episode identity is unverified.
+        if self.holding_seek()
+            || self
+                .snapshot
+                .replay
+                .as_ref()
+                .is_some_and(|s| s.restore_failed)
+        {
+            return Vec::new();
+        }
+        self.backend
+            .as_deref()
+            .map(|backend| {
+                let delay_ms = if self.episode_replaying() {
+                    0
+                } else {
+                    self.snapshot.subtitle_delay_ms
+                };
+                backend.active_subtitle_lines(delay_ms)
+            })
+            .unwrap_or_default()
     }
 
     fn require(&self, allowed: &[PlayerState], operation: &str) -> Result<(), PlayerError> {

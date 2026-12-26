@@ -219,7 +219,7 @@ pub async fn subtitle_list_choices(
     })?
 }
 
-/// Heavy ffmpeg extract — must not block the UI thread.
+/// Embedded subtitle extraction — must not block the UI thread.
 #[tauri::command]
 pub async fn subtitle_load_choice(
     app: AppHandle,

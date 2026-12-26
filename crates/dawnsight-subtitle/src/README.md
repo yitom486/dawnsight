@@ -1,6 +1,6 @@
 # dawnsight-subtitle
 
-`dawnsight-subtitle` 是 Dawnsight 的字幕与交互文稿（Transcript）领域库。它负责视频内嵌字幕轨识别、外挂同名字幕扫描、基于 ffmpeg 的流提取、双向格式解析（SRT / WebVTT / ASS）以及结构化文稿的生成与导出。
+`dawnsight-subtitle` 是 Dawnsight 的字幕与交互文稿（Transcript）领域库。它负责视频内嵌字幕轨识别、外挂同名字幕扫描、基于 Alhazen 的文本提取、双向格式解析（SRT / WebVTT / ASS）以及结构化文稿的生成与导出。
 
 ---
 
@@ -23,7 +23,7 @@
 - **职责**：
   - 汇总视频可用的所有字幕轨道：内嵌字幕流（`Embedded`）与同目录下外挂字幕（`Sidecar`，如 `.srt`、`.vtt`、`.ass`）。
   - 识别图形位图字幕（如 PGS/DVDSub 等不可转文本格式）并进行降级标注。
-  - 使用 `ffmpeg` 将内嵌文本字幕轨无损转存提取为标准文本。
+  - 使用 Alhazen 读取所选字幕轨，将非空台词及时间区间转成 SRT。当前不转录位图字幕。
   - 高容错解析 SRT 与 WebVTT 格式，过滤 HTML/样式标签，构建标准化的 `Cue` 序列与 `Transcript`。
   - 提供字幕重命名、格式转换（转 SRT/VTT）与本地落盘写入（`write`）功能。
 - **硬约束**：
@@ -104,7 +104,7 @@ write::write_srt_file(Path::new("D:/Movies/export.srt"), &cues)?;
 | [`service.rs`](./service.rs) | `service` | • `SubtitleService`: 提供 `list_choices`（探测所有内嵌与外挂字幕）和 `load_transcript`（按选项 ID 加载解析）。 |
 | [`model.rs`](./model.rs) | `model` | • `Cue`: 单句字幕（起止毫秒与文本）。<br>• `Transcript`: 整份文稿容器。<br>• `SubtitleChoice`: 可供用户选择的字幕选项。<br>• `SubtitleSource`: `Embedded` / `Sidecar` / `Asr` / `Ytdl`。 |
 | [`parse.rs`](./parse.rs) | `parse` | • 解析 SRT、VTT 及通用字幕文本。<br>• 时间戳正则匹配与转换。<br>• HTML 标签与特效代码清洗。 |
-| [`extract.rs`](./extract.rs) | `extract` | • 调用 `ffmpeg -i ... -map 0:s:{idx}` 将内嵌文本字幕轨抽取为文本。<br>• 判断是否为位图编码（`is_bitmap_codec`，如 `hdmv_pgs_subtitle`）。 |
+| [`extract.rs`](./extract.rs) | `extract` | • 与播放器共用 `dawnsight_media::alhazen_probe::embedded_text`，按完整流索引读取文本字幕。<br>• 判断是否为位图编码（`is_bitmap_codec`，如 `hdmv_pgs_subtitle`）。 |
 | [`write.rs`](./write.rs) | `write` | 将内存中的 `Vec<Cue>` 格式化并安全原子落盘写入为标准 `.srt` 或 `.vtt` 文件。 |
 | [`error.rs`](./error.rs) | `error` | • `SubtitleError` 与 `SubtitleErrorCode`（`FileNotFound`, `ExtractFailed`, `ParseFailed` 等）。 |
 
@@ -117,9 +117,9 @@ flowchart TD
     Req[客户端请求: load_transcript] --> Svc[SubtitleService]
     Svc --> ChoiceCheck{选择来源类型}
 
-    ChoiceCheck -- Embedded (内嵌轨) --> Ext[extract::extract_embedded]
-    Ext -->|ffmpeg 进程调用| Ffmpeg[ffmpeg.exe]
-    Ffmpeg -->|提取流数据| Ext
+    ChoiceCheck -- Embedded (内嵌轨) --> Ext[extract::extract_text_subtitle]
+    Ext -->|完整流索引| Native[alhazen_probe::embedded_text]
+    Native -->|文本字幕轨| Ext
     Ext -->|原始文本| Parse[parse::parse_subtitle_text]
 
     ChoiceCheck -- Sidecar (外挂文件) --> Read[std::fs::read_to_string]

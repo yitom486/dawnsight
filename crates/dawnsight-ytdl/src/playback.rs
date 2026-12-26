@@ -5,15 +5,30 @@ use serde::{Deserialize, Serialize};
 use crate::error::YtdlError;
 use crate::model::{YtdlFormat, YtdlResolveResult};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct YtdlPlayTarget {
+    pub headers: crate::PlaybackHeaders,
+    pub audio_headers: crate::PlaybackHeaders,
+    pub(crate) cookies: Option<crate::cookies::CookieFile>,
     pub page_url: String,
     pub media_id: String,
     pub format_id: String,
     pub stream_url: String,
     pub audio_url: Option<String>,
-    /// yt-dlp known duration; mpv often reports 0 until demux settles.
+    /// Resolver duration hint, until the player reads the media index.
     pub duration_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for YtdlPlayTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YtdlPlayTarget { .. }")
+    }
+}
+
+impl YtdlPlayTarget {
+    pub fn cookies_file(&self) -> Option<&std::path::Path> {
+        self.cookies.as_ref().map(crate::cookies::CookieFile::path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +53,7 @@ impl YtdlResolveResult {
         clone.recommended_url = None;
         for format in &mut clone.formats {
             format.url = None;
+            format.headers = Default::default();
         }
         for subtitle in &mut clone.subtitles {
             subtitle.url = None;
@@ -64,25 +80,18 @@ pub fn play_target(
         .find(|f| f.format_id == chosen_id)
         .ok_or_else(|| YtdlError::invalid("所选清晰度不可用"))?;
 
-    let stream_url = format
-        .url
-        .clone()
-        .or_else(|| {
-            if resolved.recommended_format_id.as_deref() == Some(chosen_id.as_str()) {
-                resolved.recommended_url.clone()
-            } else {
-                None
-            }
-        })
-        .ok_or_else(|| YtdlError::resolve_failed(Some("format url missing")))?;
-
-    let audio_url = if has_audio(format) {
-        None
-    } else {
-        pick_best_audio_url(&resolved.formats)
-    };
+    let candidate = candidate(format, best_audio(&resolved.formats))
+        .ok_or_else(|| YtdlError::invalid("该清晰度缺少可播放的音视频，请选择其他清晰度"))?;
+    let stream_url = candidate.url.to_string();
+    let audio_url = candidate.audio.map(|(_, url)| url.to_string());
 
     Ok(YtdlPlayTarget {
+        headers: format.headers.for_page(page_url),
+        audio_headers: candidate
+            .audio
+            .map(|(track, _)| track.headers.for_page(page_url))
+            .unwrap_or_default(),
+        cookies: None,
         page_url: page_url.to_string(),
         media_id: resolved.media_id.clone(),
         format_id: chosen_id,
@@ -94,26 +103,17 @@ pub fn play_target(
 
 /// Progressive or video-only (pairable) options with a URL, highest first, one per height.
 pub fn progressive_options(formats: &[YtdlFormat]) -> Vec<PlaybackFormatOption> {
-    let has_audio_track = formats
-        .iter()
-        .any(|f| has_audio(f) && !has_video(f) && f.url.is_some());
+    let audio = best_audio(formats);
     let mut candidates: Vec<&YtdlFormat> = formats
         .iter()
-        .filter(|f| {
-            if is_hls_url(f.url.as_deref()) || f.ext.as_deref() == Some("m3u8") {
-                return false;
-            }
-            if !has_video(f) || f.url.as_ref().is_none_or(|u| u.is_empty()) {
-                return false;
-            }
-            has_audio(f) || has_audio_track
-        })
+        .filter(|f| candidate(f, audio).is_some_and(|c| c.kind != Kind::Hls))
         .collect();
 
     candidates.sort_by(|a, b| {
         b.height
             .unwrap_or(0)
             .cmp(&a.height.unwrap_or(0))
+            .then_with(|| has_audio(b).cmp(&has_audio(a)))
             .then_with(|| {
                 b.tbr
                     .unwrap_or(0.0)
@@ -164,23 +164,88 @@ fn has_video(format: &YtdlFormat) -> bool {
     }
 }
 
-fn is_hls_url(url: Option<&str>) -> bool {
-    url.is_some_and(|u| {
-        let lower = u.to_ascii_lowercase();
-        lower.contains(".m3u8") || lower.contains("/manifest/hls")
-    })
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Muxed,
+    Split,
+    Hls,
+    Unspecified,
 }
 
-fn pick_best_audio_url(formats: &[YtdlFormat]) -> Option<String> {
+struct Candidate<'a> {
+    kind: Kind,
+    url: &'a str,
+    audio: Option<(&'a YtdlFormat, &'a str)>,
+}
+
+// Signed query parameters are opaque. Test the path alone for playlist suffixes.
+fn resource(format: &YtdlFormat) -> Option<(&str, bool)> {
+    let url = format.url.as_deref()?.trim();
+    let uri = url.parse::<ureq::http::Uri>().ok()?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.authority()?.as_str().contains('@')
+        || uri.host()?.is_empty()
+    {
+        return None;
+    }
+    let path = uri.path().to_ascii_lowercase();
+    let ext = format.ext.as_deref().unwrap_or_default();
+    if path.ends_with(".mpd") || path.contains("/manifest/dash") || ext.eq_ignore_ascii_case("mpd")
+    {
+        return None;
+    }
+    let hls = path.ends_with(".m3u8");
+    if !hls && (path.contains("/manifest/hls") || ext.eq_ignore_ascii_case("m3u8")) {
+        return None;
+    }
+    Some((url, hls))
+}
+
+fn best_audio(formats: &[YtdlFormat]) -> Option<(&YtdlFormat, &str)> {
     formats
         .iter()
-        .filter(|f| has_audio(f) && !has_video(f) && f.url.is_some())
-        .max_by(|a, b| {
-            a.tbr
-                .partial_cmp(&b.tbr)
-                .unwrap_or(std::cmp::Ordering::Equal)
+        .filter(|f| has_audio(f) && !has_video(f))
+        .filter_map(|f| {
+            let (url, hls) = resource(f)?;
+            (!hls).then_some((f, url))
         })
-        .and_then(|f| f.url.clone())
+        .max_by(|a, b| {
+            a.0.tbr
+                .unwrap_or_default()
+                .total_cmp(&b.0.tbr.unwrap_or_default())
+        })
+}
+
+fn candidate<'a>(
+    format: &'a YtdlFormat,
+    audio: Option<(&'a YtdlFormat, &'a str)>,
+) -> Option<Candidate<'a>> {
+    let (url, hls) = resource(format)?;
+    let (kind, audio) = match (has_video(format), has_audio(format), hls) {
+        (true, true, false) => (Kind::Muxed, None),
+        (true, true, true) => (Kind::Hls, None),
+        (true, false, false) if format.acodec.as_deref() == Some("none") => {
+            (Kind::Split, Some(audio.filter(|&(_, a)| a != url)?))
+        }
+        // Generic direct files can have no codec metadata until native probing.
+        _ if format.acodec.is_none() && format.vcodec.as_deref() != Some("none") => {
+            (if hls { Kind::Hls } else { Kind::Unspecified }, None)
+        }
+        _ => return None,
+    };
+    Some(Candidate { kind, url, audio })
+}
+
+pub(crate) fn recommended(formats: &[YtdlFormat]) -> Option<&YtdlFormat> {
+    let audio = best_audio(formats);
+    formats
+        .iter()
+        .filter_map(|f| candidate(f, audio).map(|c| (f, c.kind)))
+        .min_by_key(|(f, kind)| {
+            let height = f.height.unwrap_or_default();
+            (*kind, height > 720, std::cmp::Reverse(height))
+        })
+        .map(|(f, _)| f)
 }
 
 #[cfg(test)]
@@ -196,6 +261,7 @@ mod tests {
         tbr: Option<f64>,
     ) -> YtdlFormat {
         YtdlFormat {
+            headers: Default::default(),
             format_id: id.into(),
             ext: Some("mp4".into()),
             height,

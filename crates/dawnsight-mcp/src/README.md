@@ -24,37 +24,26 @@
  (播放快照、截图抓取)      (分窗返回文稿台词)        (剧集世界观背景查询)
 ```
 
-- **职责**：
-  - MCP stdio 服务端运行（`server`）：使用 MCP `2026-07-28` 的逐请求元数据，支持 `server/discover` 和直接 `tools/list`、`tools/call`，旧客户端仍可用 `initialize` 协商 `2024-11-05`；只读工具经有界 worker 并行执行，写入工具保持独占。
-  - 单一无锁只读快照机制（`snapshot`）：通过 `.dawnsight/agent-context.json` 快照解耦主进程与 MCP 子进程，避免跨进程死锁与状态竞态。
-  - 提供 10 个标准的 Agent 工具（对应 `dawnsight-core::tool_contract` 中的规范）：
-    1. `dawnsight_get_playback_context`：查询快照锚点（进度/时长）与本集剧情 `currentEpisode`。
-    2. `dawnsight_get_library_context`：查询当前媒体所属剧集/电影的元数据信息。
-    3. `dawnsight_get_episode_index`：查询当前剧集所在季度的所有分集列表。
-    4. `dawnsight_get_transcript_window`：按时间窗口滑动拉取当前播放点附近的字幕台词。
-    - `dawnsight_search_transcript`：对当前视频已选字幕按原词检索（单条字幕、忽略大小写），分批返回原文、前后行和可引用时间点。
-    - `dawnsight_collect_chapter_evidence`：读取当前播放位置所在的内嵌/在线章节（或传当前媒体的 `chapterId`，或同时传 `startMs`、`endMs`）。用 `throughMs` 截止到已看位置，并用 `nextOffset` 分页。只读，不发布或写入章节；保留原始毫秒时间。仅本地识图会话可能获得截图候选时间，真正截图走现有工具。
-    5. `dawnsight_get_episode_transcript`：读取指定单集的完整台词文稿。
-    6. `dawnsight_get_audio_marks`：获取当前视频的音频能量与静音区间。
-    7. `dawnsight_get_subtitle_cues`：结构化获取字幕行（支持按区间范围过滤）。
-    8. `dawnsight_write_subtitle_track`：允许 Agent 写入或导出校对后的字幕轨。
-    9. `dawnsight_capture_frames`：按时间戳、时间窗口或场景切换采集画面，支持局部裁剪与多档画质。
-    10. `dawnsight_propose_video_annotation`：向用户提出视频笔记标注建议。
-  - 双重拦截与最小权限策略（`policy`）：确保 `tools/call` 无法绕过 `tools/list` 声明的范围；支持按任务场景（如仅字幕工作台、仅剧集元信息查询）分发不同的工具策略。
-- **硬约束**：
-  - 脱敏原则：快照与工具输出中绝对不包含 Cookie、临时签名 URL、本地绝对敏感路径或子进程 stderr。
-  - 与主应用同二进制可执行文件：通过主程序追加 `--dawnsight-mcp` 参数直接作为轻量 MCP 服务器启动。
+工具契约由 [dawnsight-core](../../dawnsight-core/src/tool_contract.rs) 维护。当前定义 25 个工具名，单次会话只开放其中一部分。客户端用 `server/discover` 或旧版 `initialize` 获取使用说明，用 `tools/list` 读取当前目录。每次 `tools/call` 都重新校验授权，客户端声明支持某种格式不会授予访问权限。
+
+| 会话 | 可用范围 |
+| --- | --- |
+| `chat` | 播放锚点、台词和剧情等工具。识图、音视频片段、批注和字幕操作还受各自的能力与授权限制。 |
+| `chapter` | 只开放 `CHAPTER_TASK_TOOLS` 的 10 个工具，用于读取证据、剧情记忆、大纲、章节取证、草稿与提交。缺少受信的 `chapterTask` 时目录为空。旧版宿主用 `chat` 传入章节快照时同样受限。 |
+| `watched` 和 `watched-visual` | 只查本轮已看台词。视觉会话可按台词引用请求画面，宿主复核文件版本、授权时间段和台词。 |
+| `subtitle-workshop` | 仅提供字幕行读取和整轨写入。写入还会校验快照权限。 |
+| `metadata-resolver` 和 `no-tools` | 不提供 Dawnsight 工具。 |
+
+章节工具禁止跳转播放、提出私人批注、改写字幕或调用普通聊天的通用截图。章节截图只接收章节和时间点，任务、尝试、剧集和文件路径由宿主提供。输出给模型的画面证据不包含本地路径。
 
 ---
 
 ## 2. 构建思路与设计原则
 
-1. **同进程二进制派生（In-Process Subcommand Spawn）**：
-   - 不需要单独分发一个庞大的独立 Node.js/Python 服务。主程序在启动时检测 `std::env::args()` 是否包含 `--dawnsight-mcp`，若存在则直接进入 `run_stdio_server()`，资源消耗极低。
-2. **基于快照的无状态交互（Snapshot-Based Isolation）**：
-   - MCP 工具调用频繁。如果每个工具都去跨进程 IPC 实时锁死正在运行的 `libmpv` 播放器，极易引起 UI 掉帧卡顿。主程序在关键事件（切换视频、暂停、跳转）时异步写入脱敏的 `DawnsightMcpSnapshot` 快照，MCP 工具只读取该快照，保证瞬时响应。
-3. **策略双重守护（Dual-Defense Policy）**：
-   - 外部 Agent 即使尝试盲调未开放的工具名称，`policy::ToolPolicy` 也会在分发执行前强制阻断，确保数据安全。
+- 桌面程序通过 `--dawnsight-mcp` 启动独立的 stdio 子进程。主聊天与章节任务分别使用 `agent-context.json` 和 `chapter-agent-context.json`。Alhazen 按请求时间取帧，MCP 不持有播放窗口或显卡句柄。
+- 只读请求可并行执行，重型查询最多并行两项，等候名额时不持有读锁。写入请求独占执行。
+- 收到 `notifications/cancelled` 后，服务端停止等待解码名额，通知关联的媒体处理流程并丢弃迟到的回复。章节取证在提交前收到取消时回滚并清理本次图片。已提交的事务和播放器已执行的跳转不会撤销。
+- `dawnsight_get_audio_marks` 对指定时间窗解码一次，再从同一份源音频分别生成 16 kHz 静音和 48 kHz 响度分析所需的数据。响度滤波器仅保留 400 毫秒的加权平方值。不同会话之间不缓存原始音频。
 
 ---
 
@@ -106,8 +95,8 @@ let mcp_config = dawnsight_mcp_servers(snapshot_path);
 | [`lib.rs`](./lib.rs) | 根模块 | • `run_if_invoked`: 进程入口劫持。<br>• `dawnsight_mcp_server_entry`: 构造 Agent 所需的 MCP 启动命令。 |
 | [`server.rs`](./server.rs) | `server` | 遵循 MCP 规范的标准输入输出循环泵（Stdio Event Loop），处理请求路由与 JSON 响应封装。 |
 | [`executor.rs`](./executor.rs) | `executor` | 固定 worker 数量的有界任务执行器；让独立工具并行运行，避免无限创建线程。 |
-| [`policy.rs`](./policy.rs) | `policy` | • `McpToolProfile`: `All` / `Chat` / `SubtitleWorkshop` / `MetadataResolver` / `NoTools`。<br>• `ToolPolicy`: 工具可见性与调用权限双重校验器。 |
-| [`tools.rs`](./tools.rs) | `tools` | 10 个标准工具的具体分发执行函数（`handle_tool_call`），与下游各 crate 联动处理业务。 |
+| [`policy.rs`](./policy.rs) | `policy` | 依据会话类型和快照权限生成目录，校验调用。 |
+| [`tools/mod.rs`](./tools/mod.rs) | `tools` | 将授权后的请求和取消信号传给相应工具。 |
 | [`snapshot.rs`](./snapshot.rs) | `snapshot` | • `DawnsightMcpSnapshot`: 脱敏只读快照数据结构。<br>• 快照文件读写、版本控制（`SNAPSHOT_SCHEMA_VERSION`）与安全路径探测。 |
 | [`build.rs`](./build.rs) | `build` | 汇总媒体、文稿、媒体库信息，组装构建 `DawnsightMcpSnapshot` 的辅助构造器。 |
 
@@ -141,11 +130,12 @@ sequenceDiagram
 
 ## 视频与音频片段工具
 
-主聊天默认在 Agent 设置中的「原生音视频片段」允许发送本地音视频（自动持久化并在切换 Agent 后保留），可随时切换为「仅使用截图和字幕」或「跟随启动环境变量」（`DAWNSIGHT_ALLOW_VIDEO_CLIPS=1`）。其中原生 MP4 视频片段仍额外受识图能力门控，章节任务与在线源保持禁用。
+只有已授权「原生音视频片段」的主聊天可请求本地片段。两个工具都使用半开区间 `[startMs, endMs)`，终点不得超过提问位置或已知媒体时长。解码数据不足以覆盖请求区间时返回错误。
 
-授权后，一级目录直接开放两个独立工具（`dawnsight_capture_frames` 保持 JPEG 截图保底，同时保留旧扩展协商兼容）：
-- **`dawnsight_capture_audio_clip`**：按 `startMs`/`endMs` 或 `centerMs`/`atSec` + `beforeSec`/`afterSec` 截取本地单声道音频（默认 `mp3` 64kbps，可选 `wav` 16kHz PCM；默认 `audioTrackIndex=0`，可由模型指定音轨；最长 60 秒、上限 4 MiB，窗口终点不得超过当前播放锚点），返回标准 MCP `type: "audio"` 块。
-- **`dawnsight_capture_video_clip`**：按时间区间截取本地 H.264/AAC MP4 片段，支持 `quality` 档位（`low` 360p@6fps 最长 20s、`standard` 默认 480p@12fps 最长 15s、`high` 720p@15fps 最长 10s；超体积预算自动降档一次）与可选 `audioTrackIndex`（默认 0），返回内嵌 `video/mp4` MCP 资源。
+时间字段须为非负整数。显式指定起止时间时必须同时传入 `startMs` 和 `endMs`，且不能再传相对窗口参数。使用相对窗口时，中心可选 `centerMs` 或 `atSec`，默认使用提问位置。窗口可用 `beforeSec` 和 `afterSec` 指定，也可单独用 `radiusSec`。混用两种中心或窗口、传入未知字段均会被拒绝。
+
+- `dawnsight_capture_audio_clip` 截取 16 kHz 单声道 PCM 音频。默认取提问前 10 秒，最长 60 秒、上限 4 MiB，仅接受 `wav`。`audioTrackIndex` 按音轨顺序从 0 开始，默认取第一条，最大为 31。根据客户端能力，以音频块或内嵌资源返回。
+- `dawnsight_capture_video_clip` 还要求开启识图。以内嵌资源返回无声 H.264 MP4，默认取提问前 4 秒。`quality` 可选 `low`、`standard`（默认）或 `high`，上限分别为 20 秒 / 4 MiB、15 秒 / 6 MiB、10 秒 / 8 MiB。需要声音时用相同区间单独请求 WAV，视频工具不接受 `audioTrackIndex`。协商 MP4 的截图窗口在编码失败时仍可返回截图。
 
 在支持 Code Mode 的 Agent 中，跨集检索与信号初筛（`library_context`、`episode_index`、`entity_timeline`、`episode_transcript`、`collect_chapter_evidence`、`audio_marks`）作为 Code Mode 编排域使用，可在 Agent 设置的「Code Mode 工具编排」中切换自动或关闭。
 
@@ -156,12 +146,19 @@ sequenceDiagram
 | 需求 | 调用参数 |
 | --- | --- |
 | 查看原片小字 | `{"quality":"original","crop":{"x":0.5,"y":0.5,"width":0.5,"height":0.5}}` |
-| 比较不连续的三个位置 | `{"timestampsMs":[1234,2510,8000],"quality":"high","format":"webp"}` |
+| 比较不连续的三个位置 | `{"timestampsMs":[1234,2510,8000],"quality":"high","format":"png"}` |
 | 观察过去两秒的连续动作 | `{"beforeSec":2,"fps":12,"maxFrames":25}` |
 | 优先选取切镜画面 | `{"radiusSec":3,"mode":"scene","sceneThreshold":0.4}` |
 
-- `quality` 的 low、standard、high、ultra 分别限制宽度为 480、768、1280、1920 像素。可用 `width`（64 至 3840）覆盖，`format` 支持 jpeg、png、webp。original 保留裁剪后的原始尺寸，固定 PNG，不能指定宽度或有损格式。
+- `quality` 的 low、standard、high、ultra 分别限制宽度为 480、768、1280、1920 像素。可用 `width`（64 至 3840）覆盖，`format` 支持 jpeg 和 png。original 保留裁剪后的原始尺寸，固定 PNG，不能指定宽度或有损格式。
 - `crop` 从左上角起算，四个数值都是相对原画面的比例，矩形不得越界。
 - `centerMs` 优先于 `atSec`。窗口每侧最多 7 秒，`fps` 范围 0.2 至 12，默认 1。窗口保留中心点，按帧数预算优先选场景切换，再补均匀采样。场景检测失败时使用均匀采样。
 - `timestampsMs` 使用互不重复的非负整数，按时间升序返回。不能与中心、窗口、采样率或场景参数混用。标签表示请求的采样时间，实际画面取决于源视频帧时间。
-- `maxFrames` 默认 15，最大 30。显式时间点超出帧数上限或单次图片合计超过 6 MiB（Base64 前）时返回错误，请减少张数或裁剪后重试。显式图片选项始终返回截图，旧式仅带时间窗口的请求保留视频协商行为。
+- `maxFrames` 默认 15，最大 30。显式时间点超出帧数上限或单次图片合计超过 6 MiB（Base64 前）时返回错误，请减少张数或裁剪后重试。生产构建的显式截图和旧版时间窗口请求均返回图片。
+
+### 同一轮提问内的画面复用
+
+- 本地聊天按媒体版本、提问锚点、请求时间和实际截图参数匹配，只在当前 MCP 进程内保留编码后的 JPEG 或 PNG。最多保留 30 张、合计 6 MiB，优先淘汰最近最少使用的图片。部分命中时只为缺失时间点取帧，所有返回图片一起计算本次预算。场景模式只保留最近一次成功采样的时间点。相同窗口、中心、帧数上限、帧率和切镜阈值可以沿用这些时间点。扫描失败后回退到均匀采样，下次请求重新检测。
+- 取帧前后核对上下文与媒体文件版本。切换问题、媒体或权限后，上一轮结果失效。章节任务和已看问答各自校验权限，不读取聊天缓存。
+- 已看问答只在本次提问的宿主内复用同一台词引用、同一采样点的 JPEG。每次请求消耗一次额度，读取前和交付前都要核对实际观看区间、文件版本和台词。严格区间不使用末帧补齐。
+- 批量取帧只对选中的画面做 RGB 转换和编码。Linux 联调引擎支持让 NVDEC 跳过无用画面的像素回读。选中画面仍需读回编码，MCP 不持有播放器的显存或窗口句柄。

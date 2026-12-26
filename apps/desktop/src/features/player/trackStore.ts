@@ -12,7 +12,15 @@ import {
   subtitlePreferenceFromChoice,
 } from "@dawnsight/player-ui";
 
+type CaptionStyle = {
+  size: "small" | "normal" | "large";
+  position: "low" | "normal" | "high";
+  background: boolean;
+};
+
 type TrackState = {
+  captionStyle: CaptionStyle;
+  setCaptionStyle: (patch: Partial<CaptionStyle>) => void;
   /** 选中的字幕轨：文稿/AI/翻译的数据源。显示开关从不清空它，
    * 空只代表"无可用轨"。 */
   subtitleChoiceId: string | null;
@@ -36,6 +44,9 @@ type TrackState = {
 export const useTrackStore = create<TrackState>()(
   persist(
     (set) => ({
+      captionStyle: { size: "normal", position: "normal", background: false },
+      setCaptionStyle: (patch) =>
+        set((s) => ({ captionStyle: { ...s.captionStyle, ...patch } })),
       subtitleChoiceId: null,
       subtitleVisible: true,
       audioStreamIndex: null,
@@ -80,13 +91,20 @@ export const useTrackStore = create<TrackState>()(
       partialize: (state) => ({
         directoryPrefs: state.directoryPrefs,
         subtitleVisible: state.subtitleVisible,
+        captionStyle: state.captionStyle,
       }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<
-          Pick<TrackState, "directoryPrefs" | "subtitleVisible">
+          Pick<TrackState, "directoryPrefs" | "subtitleVisible" | "captionStyle">
         >;
+        const style = saved.captionStyle;
         return {
           ...current,
+          captionStyle: {
+            size: style?.size === "small" || style?.size === "large" ? style.size : "normal",
+            position: style?.position === "low" || style?.position === "high" ? style.position : "normal",
+            background: style?.background === true,
+          },
           directoryPrefs:
             saved.directoryPrefs ?? current.directoryPrefs ?? {},
           subtitleVisible: saved.subtitleVisible ?? true,

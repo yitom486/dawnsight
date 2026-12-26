@@ -1,6 +1,7 @@
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use dawnsight_library::{
     Database, NewChapter, NewChapterAsset, NewChapterRevision, NewQuestionCandidate,
     NewWatchFeedItem,
 };
-use dawnsight_media::frame_capture::capture_frames;
+use dawnsight_media::frame_capture::capture_frames_cancellable;
 
 #[cfg(feature = "test-support")]
 const TEST_CAPTURE_FIXTURE_DIR_ENV: &str = "DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR";
@@ -188,9 +189,24 @@ pub(super) fn create_chapter_outline(
     }))
 }
 
+// Only remove a directory this request created exclusively. Once its asset
+// transaction commits, the chapter owns the files even if the client disconnects.
+struct PendingCapture(Option<PathBuf>);
+
+impl Drop for PendingCapture {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            if let Err(error) = fs::remove_dir_all(dir) {
+                tracing::warn!(%error, "failed to remove incomplete chapter capture");
+            }
+        }
+    }
+}
+
 pub(super) fn capture_chapter_evidence(
     context: &ChapterTaskContext,
     args: &Value,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     let (database_path, media_path) = validate_context(context)?;
     let (task_id, attempt_id, episode_id) = required_scope(args, context)?;
@@ -241,24 +257,50 @@ pub(super) fn capture_chapter_evidence(
         return Err("截图时间必须位于当前章节边界内".to_string());
     }
 
-    let capture_root = database_path
+    super::check_cancelled(cancel)?;
+    let chapter_dir = database_path
         .parent()
         .ok_or_else(|| "数据库位置缺少父目录".to_string())?
         .join("chapter-assets")
         .join(format!("task-{task_id}"))
-        .join(format!("chapter-{chapter_id}"))
-        .join(format!("capture-{}-{}", now_ms(), std::process::id()));
+        .join(format!("chapter-{chapter_id}"));
+    let mut nonce = [0_u8; 8];
+    getrandom::fill(&mut nonce).map_err(|_| "章节画面保存失败".to_string())?;
+    let capture_root = chapter_dir.join(format!(
+        "capture-{}-{:016x}",
+        now_ms(),
+        u64::from_le_bytes(nonce)
+    ));
+    fs::create_dir_all(&chapter_dir)
+        .and_then(|_| fs::create_dir(&capture_root))
+        .map_err(|error| {
+            tracing::warn!(%error, "cannot prepare chapter capture directory");
+            "章节画面保存失败".to_string()
+        })?;
+    let mut pending = PendingCapture(Some(capture_root.clone()));
     let sample_times = timestamps
         .iter()
         .map(|time| *time as f64 / 1000.0)
         .collect::<Vec<_>>();
-    let paths = capture_chapter_evidence_frames(&media_path, &sample_times, &capture_root)?;
+    let paths = capture_chapter_evidence_frames(&media_path, &sample_times, &capture_root, cancel)?;
+    super::check_cancelled(cancel)?;
     if paths.len() != timestamps.len() {
         return Err("章节画面采集结果数量不一致".to_string());
     }
 
+    let image_bytes = paths
+        .iter()
+        .map(|path| fs::read(path).map_err(|_| "章节画面读取失败".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let check_active = || {
+        super::check_cancelled(cancel).map_err(|message| dawnsight_library::DatabaseError {
+            code: dawnsight_library::DatabaseErrorCode::InvalidInput,
+            message,
+            details: None,
+        })
+    };
     let mut database = Database::open(&database_path).map_err(database_message)?;
-    let assets = database
+    let (assets, duplicates) = database
         .transaction(|repository| {
             validate_agent_context(repository, context, task_id, attempt_id, episode_id).map_err(
                 |message| dawnsight_library::DatabaseError {
@@ -268,12 +310,9 @@ pub(super) fn capture_chapter_evidence(
                 },
             )?;
             let mut assets = Vec::with_capacity(paths.len());
-            for (path, timestamp) in paths.iter().zip(timestamps.iter()) {
-                let bytes = fs::read(path).map_err(|error| dawnsight_library::DatabaseError {
-                    code: dawnsight_library::DatabaseErrorCode::QueryFailed,
-                    message: "章节画面读取失败".to_string(),
-                    details: Some(error.to_string()),
-                })?;
+            let mut duplicates = Vec::new();
+            for ((path, timestamp), bytes) in paths.iter().zip(&timestamps).zip(&image_bytes) {
+                check_active()?;
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 bytes.hash(&mut hasher);
                 let mut input = NewChapterAsset::new(
@@ -287,19 +326,29 @@ pub(super) fn capture_chapter_evidence(
                 input.width = Some(640);
                 let asset =
                     repository.insert_chapter_asset_for_agent_task(task_id, episode_id, &input)?;
+                // The repository deduplicates identical frames by chapter and
+                // content. Keep the existing file and discard only our new copy.
+                if asset.path != input.path {
+                    duplicates.push(path);
+                }
                 assets.push(json!({
                     "assetId": asset.id,
                     "timestampMs": timestamp,
                     "visualContext": format!("本地媒体在 {}ms 的 JPEG 画面证据", timestamp),
                 }));
             }
-            Ok(assets)
+            check_active()?;
+            Ok((assets, duplicates))
         })
         .map_err(database_message)?;
-    let image_bytes = paths
-        .iter()
-        .map(|path| fs::read(path).map_err(|_| "章节画面读取失败".to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+    if duplicates.len() < paths.len() {
+        pending.0 = None;
+        for path in duplicates {
+            if let Err(error) = fs::remove_file(path) {
+                tracing::warn!(%error, "failed to remove duplicate chapter frame");
+            }
+        }
+    }
     chapter_evidence_result(
         &json!({
         "taskId": task_id,
@@ -311,24 +360,19 @@ pub(super) fn capture_chapter_evidence(
     )
 }
 
-/// Test-only seam for the black-box MCP harness.
-///
-/// The normal path remains the project-local FFmpeg capture implementation.
-/// An explicit fixture directory lets a protocol-level test exercise the
-/// complete MCP/database path on hosts that do not carry the bundled FFmpeg;
-/// the environment variable is never set by the desktop application.
-pub(super) fn capture_frames_with_test_seam(
+// Protocol fixtures are available only to the test server.
+fn capture_chapter_evidence_frames(
     media_path: &Path,
     sample_times: &[f64],
     output_dir: &Path,
+    cancel: &AtomicBool,
 ) -> Result<Vec<PathBuf>, String> {
     #[cfg(feature = "test-support")]
     if let Some(fixture_dir) = std::env::var_os(TEST_CAPTURE_FIXTURE_DIR_ENV) {
         let fixture_dir = PathBuf::from(fixture_dir);
-        fs::create_dir_all(output_dir)
-            .map_err(|error| format!("测试截图输出目录创建失败: {error}"))?;
         let mut outputs = Vec::with_capacity(sample_times.len());
         for (index, _) in sample_times.iter().enumerate() {
+            super::check_cancelled(cancel)?;
             let candidate = fixture_dir.join(format!("frame-{index:02}.jpg"));
             let fallback = fixture_dir.join("frame.jpg");
             let source = if candidate.is_file() {
@@ -344,20 +388,25 @@ pub(super) fn capture_frames_with_test_seam(
             fs::copy(&source, &output)
                 .map_err(|error| format!("测试截图 fixture 复制失败: {error}"))?;
             outputs.push(output);
+            if index == 0 && fixture_dir.join("pause-capture").is_file() {
+                // Let the test cancel after a file exists but before any DB write.
+                fs::write(fixture_dir.join("capture-started"), []).map_err(|e| e.to_string())?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
         }
         return Ok(outputs);
     }
 
-    capture_frames(media_path, sample_times, output_dir)
-        .map_err(|error| format!("章节画面采集失败: {error}"))
-}
-
-pub(super) fn capture_chapter_evidence_frames(
-    media_path: &Path,
-    sample_times: &[f64],
-    output_dir: &Path,
-) -> Result<Vec<PathBuf>, String> {
-    capture_frames_with_test_seam(media_path, sample_times, output_dir)
+    capture_frames_cancellable(media_path, sample_times, output_dir, || {
+        cancel.load(Ordering::Acquire)
+    })
+    .map_err(|error| {
+        tracing::warn!(?error, "chapter frame capture failed");
+        "章节画面采集失败".to_string()
+    })
 }
 
 pub(super) fn chapter_evidence_result(

@@ -63,7 +63,7 @@ pub fn available_js_runtimes() -> Vec<JsRuntime> {
     runtimes
 }
 
-/// Primary JS runtime name (if any), suitable for mpv `ytdl-raw-options`.
+/// Primary JS runtime detected for online resolution.
 pub fn primary_js_runtime_name() -> Option<&'static str> {
     available_js_runtimes().first().map(|r| r.name)
 }

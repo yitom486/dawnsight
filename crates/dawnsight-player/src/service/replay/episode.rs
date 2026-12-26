@@ -1,8 +1,8 @@
 //! The origin remains the public session owner until a deliberate takeover.
 //! Replacing mpv's input must never dispatch an ordinary FileLoaded event.
 use super::*;
-pub use crate::mpv::player::episode::Subtitle;
-use crate::mpv::player::episode::Tracks;
+pub use crate::backend::Subtitle;
+use crate::backend::Tracks;
 use dawnsight_core::media_source::FileRevision;
 
 pub enum EpisodeAnchor {
@@ -46,7 +46,7 @@ impl Journey {
 
     pub(super) fn load(
         &mut self,
-        backend: &LibMpvPlayer,
+        backend: &dyn crate::backend::PlaybackBackend,
         status: &mut ReplayStatus,
         target: u64,
     ) -> Result<(), PlayerError> {
@@ -61,7 +61,7 @@ impl Journey {
 
     pub(super) fn ready(
         &mut self,
-        backend: &LibMpvPlayer,
+        backend: &dyn crate::backend::PlaybackBackend,
         status: &ReplayStatus,
         target: u64,
     ) -> Result<bool, PlayerError> {
@@ -89,7 +89,7 @@ impl Journey {
 
     pub(super) fn verify_landing(
         &self,
-        backend: &LibMpvPlayer,
+        backend: &dyn crate::backend::PlaybackBackend,
         status: &ReplayStatus,
     ) -> Result<(), PlayerError> {
         check(self.target(status))?;

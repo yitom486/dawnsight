@@ -255,7 +255,8 @@ pub fn sync_snapshot_capabilities(path: &Path, vision_capable: bool) -> Result<(
     // Chapter scope is intentionally a sidecar so existing chat snapshot
     // literals remain compatible. Preserve it only on the dedicated chapter
     // path; a normal chat snapshot must never inherit stale task scope.
-    let chapter_task = if is_chapter_snapshot_path(path) && path.is_file() {
+    let chapter_path = is_chapter_snapshot_path(path);
+    let chapter_task = if chapter_path && path.is_file() {
         read_chapter_task_context(path)?
     } else {
         None
@@ -268,7 +269,7 @@ pub fn sync_snapshot_capabilities(path: &Path, vision_capable: bool) -> Result<(
     snapshot.capabilities = Some(AgentCapabilities {
         vision_capable,
         subtitle_workshop_enabled: false,
-        video_annotations_enabled: true,
+        video_annotations_enabled: !chapter_path,
     });
     snapshot.updated_at_ms = now_ms();
     match chapter_task {
@@ -550,13 +551,13 @@ mod tests {
             read_chapter_task_context(&path).expect("read chapter scope"),
             Some(context)
         );
-        assert!(
-            read_snapshot(&path)
-                .expect("read synced snapshot")
-                .capabilities
-                .expect("capabilities")
-                .vision_capable
-        );
+        let caps = read_snapshot(&path)
+            .expect("read synced snapshot")
+            .capabilities
+            .expect("capabilities");
+        assert!(caps.vision_capable);
+        assert!(!caps.video_annotations_enabled);
+        assert!(!caps.subtitle_workshop_enabled);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -584,6 +585,13 @@ mod tests {
         write_chapter_task_snapshot(&path, &DawnsightMcpSnapshot::empty(), &context)
             .expect("write stale snapshot");
         sync_snapshot_capabilities(&path, false).expect("sync ordinary snapshot");
+        assert!(
+            read_snapshot(&path)
+                .unwrap()
+                .capabilities
+                .unwrap()
+                .video_annotations_enabled
+        );
 
         assert_eq!(
             read_chapter_task_context(&path).expect("read ordinary scope"),

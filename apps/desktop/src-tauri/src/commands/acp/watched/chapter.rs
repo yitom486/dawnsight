@@ -3,7 +3,7 @@
 use super::AcpError;
 use dawnsight_core::media_source::FileRevision;
 use dawnsight_library::WatchCoverage;
-use dawnsight_media::{ffprobe, MediaChapter};
+use dawnsight_media::{MediaChapter, MediaInspector};
 use std::path::PathBuf;
 
 pub(super) fn split(text: &str) -> Result<(Option<usize>, &str), AcpError> {
@@ -60,7 +60,8 @@ pub(super) fn restrict(
     let invalid = || AcpError::bad_request("无法核验所选视频的内嵌章节，请检查章节编号或调整选集");
     // Probe the selected local file directly. Never fall back to a different
     // edition, chapter list or the entire episode for a scoped question.
-    let info = ffprobe::probe_file_with(&file.canonical, resources).map_err(|_| invalid())?;
+    let info =
+        MediaInspector::probe_fresh_with(&file.canonical, resources).map_err(|_| invalid())?;
     if FileRevision::read(&file.canonical).ok().as_ref() != Some(file) {
         return Err(invalid());
     }

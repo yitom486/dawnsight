@@ -2095,6 +2095,253 @@ pub(crate) enum EngineRuntime {
     Custom(String, Vec<String>),
 }
 
+/// Convert the engine `modelOptions` projection into [`AcpSessionModelOptions`].
+pub(crate) fn convert_engine_model_options(
+    value: &Value,
+) -> Result<AcpSessionModelOptions, AcpError> {
+    let option = |item: &Value| {
+        Some(AcpSessionOption {
+            value: item.get("value")?.as_str()?.to_string(),
+            name: item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            description: item
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+    };
+    let models = value
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(option).collect())
+        .unwrap_or_default();
+    let mut reasoning_efforts = Vec::new();
+    let mut extra_options = Vec::new();
+    if let Some(items) = value.get("extra_options").and_then(Value::as_array) {
+        for item in items {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string();
+            let kind = item.get("kind");
+            let select = kind.and_then(|kind| kind.get("Select"));
+            let boolean = kind.and_then(|kind| kind.get("Boolean"));
+            if id == "reasoning_effort" {
+                if let Some(select) = select {
+                    for entry in select
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(option)
+                    {
+                        reasoning_efforts.push(entry);
+                    }
+                }
+            }
+            let kind = if let Some(select) = select {
+                SessionConfigKind::Select {
+                    options: select
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .filter_map(|entry| {
+                                    Some(SessionConfigValue {
+                                        value: entry.get("value")?.as_str()?.to_string(),
+                                        name: entry
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        description: entry
+                                            .get("description")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    current: select
+                        .get("current")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                }
+            } else if let Some(boolean) = boolean {
+                SessionConfigKind::Boolean {
+                    current: boolean
+                        .get("current")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                }
+            } else {
+                SessionConfigKind::Unsupported
+            };
+            extra_options.push(SessionConfigOption {
+                id: id.to_string(),
+                name,
+                description: None,
+                category: None,
+                kind,
+            });
+        }
+    }
+    Ok(AcpSessionModelOptions {
+        models,
+        reasoning_efforts,
+        current_model_id: value
+            .get("current_model_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        current_reasoning_effort: value
+            .get("current_reasoning_effort")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        extra_options,
+    })
+}
+
+/// Accumulates `session/load` history replay into public turns.
+#[derive(Default)]
+struct LoadTranscriptProjector {
+    turns: Vec<LoadedTurn>,
+    pending_role: Option<String>,
+    pending_text: String,
+    notes_seen: usize,
+    user_chunks: usize,
+    agent_chunks: usize,
+    ignored_notes: usize,
+    truncated: bool,
+    saturated: bool,
+}
+
+impl LoadTranscriptProjector {
+    fn push(&mut self, note: &Value) {
+        self.notes_seen += 1;
+        let params = note.get("params").unwrap_or(note);
+        let update = params.get("update").unwrap_or(params);
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        let (role, text) = match kind {
+            Some("user_message_chunk") => {
+                self.user_chunks += 1;
+                ("user", content_blocks_text(update.get("content")))
+            }
+            Some("agent_message_chunk") => {
+                self.agent_chunks += 1;
+                ("agent", content_blocks_text(update.get("content")))
+            }
+            _ => {
+                self.ignored_notes += 1;
+                return;
+            }
+        };
+        if text.is_empty() {
+            return;
+        }
+        match self.pending_role.as_deref() {
+            Some(current) if current == role => {
+                self.pending_text.push_str(&text);
+            }
+            _ => {
+                self.flush();
+                self.pending_role = Some(role.to_string());
+                self.pending_text = text;
+            }
+        }
+        if self.pending_text.len() > MAX_LOADED_TRANSCRIPT_MESSAGE_CHARS {
+            // Byte truncation panics on non-char-boundaries (fatal for CJK
+            // histories); walk back to one instead of losing the whole load.
+            let mut end = MAX_LOADED_TRANSCRIPT_MESSAGE_CHARS;
+            while !self.pending_text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.pending_text.truncate(end);
+            self.truncated = true;
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(role) = self.pending_role.take() {
+            if self.turns.len() < MAX_LOADED_TRANSCRIPT_TURNS {
+                if let Some(turn) = LoadedTurn::new(&role, std::mem::take(&mut self.pending_text)) {
+                    self.turns.push(turn);
+                }
+            } else {
+                self.saturated = true;
+            }
+            self.pending_text.clear();
+        }
+    }
+
+    fn finish(mut self) -> Vec<LoadedTurn> {
+        self.flush();
+        self.turns
+    }
+}
+
+/// Filter `session/list` results down to Dawnsight-owned sessions in `workspace`.
+///
+/// Check Dawnsight ownership (`SessionRegistry` or active `live` session in
+/// `(profile_id, workspace)`) FIRST so agents that normalize or alter `item.cwd`
+/// (e.g. Windows `file:///` URIs, `/C:/...`, or agent default dirs) can never
+/// wipe out Dawnsight's own sessions. Foreign IDE/CLI sessions and sessions
+/// belonging to other drama folders are neither owned nor live in `workspace`
+/// and remain strictly excluded.
+fn filter_owned_sessions(
+    items: Vec<AgentSessionInfo>,
+    profile_id: &str,
+    workspace: &Path,
+    registry: &SessionRegistry,
+    live: Option<&LiveSession>,
+    seen_ids: &mut HashSet<String>,
+) -> Vec<AgentSessionInfo> {
+    let workspace_str = workspace.to_string_lossy();
+    let mut kept = Vec::new();
+    for mut item in items {
+        let session_id = item.session_id.trim();
+        if session_id.is_empty() || !seen_ids.insert(session_id.to_string()) {
+            continue;
+        }
+        if let Some(title) = item.title.as_deref() {
+            if title.starts_with("<dawnsight-chat-display>") {
+                let cleaned = without_display_hint(title);
+                item.title = (!cleaned.is_empty()).then(|| cleaned.to_owned());
+            }
+        }
+        let is_live = live.is_some_and(|active| {
+            active.profile_id == profile_id
+                && active.session_id == session_id
+                && same_workspace(&active.cwd.to_string_lossy(), &workspace_str)
+        });
+        let is_owned = registry.owns_in_workspace(profile_id, workspace, session_id);
+        if is_owned || is_live {
+            kept.push(item);
+            continue;
+        }
+        let item_cwd = item.cwd.trim();
+        let is_tagged_chat = item.kind.as_deref() == Some("chat")
+            && !item_cwd.is_empty()
+            && same_workspace(item_cwd, &workspace_str);
+        if is_tagged_chat {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
+impl Default for AcpService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2861,252 +3108,5 @@ mod tests {
                 .id,
             "claude"
         );
-    }
-}
-
-/// Convert the engine `modelOptions` projection into [`AcpSessionModelOptions`].
-pub(crate) fn convert_engine_model_options(
-    value: &Value,
-) -> Result<AcpSessionModelOptions, AcpError> {
-    let option = |item: &Value| {
-        Some(AcpSessionOption {
-            value: item.get("value")?.as_str()?.to_string(),
-            name: item
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            description: item
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        })
-    };
-    let models = value
-        .get("models")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(option).collect())
-        .unwrap_or_default();
-    let mut reasoning_efforts = Vec::new();
-    let mut extra_options = Vec::new();
-    if let Some(items) = value.get("extra_options").and_then(Value::as_array) {
-        for item in items {
-            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(id)
-                .to_string();
-            let kind = item.get("kind");
-            let select = kind.and_then(|kind| kind.get("Select"));
-            let boolean = kind.and_then(|kind| kind.get("Boolean"));
-            if id == "reasoning_effort" {
-                if let Some(select) = select {
-                    for entry in select
-                        .get("options")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(option)
-                    {
-                        reasoning_efforts.push(entry);
-                    }
-                }
-            }
-            let kind = if let Some(select) = select {
-                SessionConfigKind::Select {
-                    options: select
-                        .get("options")
-                        .and_then(Value::as_array)
-                        .map(|entries| {
-                            entries
-                                .iter()
-                                .filter_map(|entry| {
-                                    Some(SessionConfigValue {
-                                        value: entry.get("value")?.as_str()?.to_string(),
-                                        name: entry
-                                            .get("name")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .to_string(),
-                                        description: entry
-                                            .get("description")
-                                            .and_then(Value::as_str)
-                                            .map(str::to_string),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    current: select
-                        .get("current")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                }
-            } else if let Some(boolean) = boolean {
-                SessionConfigKind::Boolean {
-                    current: boolean
-                        .get("current")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                }
-            } else {
-                SessionConfigKind::Unsupported
-            };
-            extra_options.push(SessionConfigOption {
-                id: id.to_string(),
-                name,
-                description: None,
-                category: None,
-                kind,
-            });
-        }
-    }
-    Ok(AcpSessionModelOptions {
-        models,
-        reasoning_efforts,
-        current_model_id: value
-            .get("current_model_id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        current_reasoning_effort: value
-            .get("current_reasoning_effort")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        extra_options,
-    })
-}
-
-/// Accumulates `session/load` history replay into public turns.
-#[derive(Default)]
-struct LoadTranscriptProjector {
-    turns: Vec<LoadedTurn>,
-    pending_role: Option<String>,
-    pending_text: String,
-    notes_seen: usize,
-    user_chunks: usize,
-    agent_chunks: usize,
-    ignored_notes: usize,
-    truncated: bool,
-    saturated: bool,
-}
-
-impl LoadTranscriptProjector {
-    fn push(&mut self, note: &Value) {
-        self.notes_seen += 1;
-        let params = note.get("params").unwrap_or(note);
-        let update = params.get("update").unwrap_or(params);
-        let kind = update.get("sessionUpdate").and_then(Value::as_str);
-        let (role, text) = match kind {
-            Some("user_message_chunk") => {
-                self.user_chunks += 1;
-                ("user", content_blocks_text(update.get("content")))
-            }
-            Some("agent_message_chunk") => {
-                self.agent_chunks += 1;
-                ("agent", content_blocks_text(update.get("content")))
-            }
-            _ => {
-                self.ignored_notes += 1;
-                return;
-            }
-        };
-        if text.is_empty() {
-            return;
-        }
-        match self.pending_role.as_deref() {
-            Some(current) if current == role => {
-                self.pending_text.push_str(&text);
-            }
-            _ => {
-                self.flush();
-                self.pending_role = Some(role.to_string());
-                self.pending_text = text;
-            }
-        }
-        if self.pending_text.len() > MAX_LOADED_TRANSCRIPT_MESSAGE_CHARS {
-            // Byte truncation panics on non-char-boundaries (fatal for CJK
-            // histories); walk back to one instead of losing the whole load.
-            let mut end = MAX_LOADED_TRANSCRIPT_MESSAGE_CHARS;
-            while !self.pending_text.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.pending_text.truncate(end);
-            self.truncated = true;
-        }
-    }
-
-    fn flush(&mut self) {
-        if let Some(role) = self.pending_role.take() {
-            if self.turns.len() < MAX_LOADED_TRANSCRIPT_TURNS {
-                if let Some(turn) = LoadedTurn::new(&role, std::mem::take(&mut self.pending_text)) {
-                    self.turns.push(turn);
-                }
-            } else {
-                self.saturated = true;
-            }
-            self.pending_text.clear();
-        }
-    }
-
-    fn finish(mut self) -> Vec<LoadedTurn> {
-        self.flush();
-        self.turns
-    }
-}
-
-/// Filter `session/list` results down to Dawnsight-owned sessions in `workspace`.
-///
-/// Check Dawnsight ownership (`SessionRegistry` or active `live` session in
-/// `(profile_id, workspace)`) FIRST so agents that normalize or alter `item.cwd`
-/// (e.g. Windows `file:///` URIs, `/C:/...`, or agent default dirs) can never
-/// wipe out Dawnsight's own sessions. Foreign IDE/CLI sessions and sessions
-/// belonging to other drama folders are neither owned nor live in `workspace`
-/// and remain strictly excluded.
-fn filter_owned_sessions(
-    items: Vec<AgentSessionInfo>,
-    profile_id: &str,
-    workspace: &Path,
-    registry: &SessionRegistry,
-    live: Option<&LiveSession>,
-    seen_ids: &mut HashSet<String>,
-) -> Vec<AgentSessionInfo> {
-    let workspace_str = workspace.to_string_lossy();
-    let mut kept = Vec::new();
-    for mut item in items {
-        let session_id = item.session_id.trim();
-        if session_id.is_empty() || !seen_ids.insert(session_id.to_string()) {
-            continue;
-        }
-        if let Some(title) = item.title.as_deref() {
-            if title.starts_with("<dawnsight-chat-display>") {
-                let cleaned = without_display_hint(title);
-                item.title = (!cleaned.is_empty()).then(|| cleaned.to_owned());
-            }
-        }
-        let is_live = live.is_some_and(|active| {
-            active.profile_id == profile_id
-                && active.session_id == session_id
-                && same_workspace(&active.cwd.to_string_lossy(), &workspace_str)
-        });
-        let is_owned = registry.owns_in_workspace(profile_id, workspace, session_id);
-        if is_owned || is_live {
-            kept.push(item);
-            continue;
-        }
-        let item_cwd = item.cwd.trim();
-        let is_tagged_chat = item.kind.as_deref() == Some("chat")
-            && !item_cwd.is_empty()
-            && same_workspace(item_cwd, &workspace_str);
-        if is_tagged_chat {
-            kept.push(item);
-        }
-    }
-    kept
-}
-
-impl Default for AcpService {
-    fn default() -> Self {
-        Self::new()
     }
 }

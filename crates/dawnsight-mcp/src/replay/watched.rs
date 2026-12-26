@@ -51,6 +51,7 @@ pub struct WatchedOffer {
     query: WatchedQuery,
     has_visible: bool,
     sampled: HashSet<String>,
+    samples: Vec<frames::Sample>,
     hint_ids: Vec<HintRef>,
     local: Vec<Cue>,
     // Only AI turns can publish a filtered, private lookup catalog.
@@ -105,6 +106,7 @@ impl WatchedOffer {
             query: query.clone(),
             has_visible,
             sampled: HashSet::new(),
+            samples: Vec::new(),
             hint_ids,
             local,
             visible,

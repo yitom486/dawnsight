@@ -37,6 +37,9 @@ type PlayerStore = PlayerSnapshot & {
   /** Rust is authoritative; false means the WebView must not hide/show HWND yet. */
   runtimeSynced: boolean;
   busy: boolean;
+  /** Local lifetime of a format list. Never put signed media URLs in query keys. */
+  formatSession: number;
+  switchingQuality: boolean;
   statusMessage: string;
   isSeeking: boolean;
   seekOriginMs: number | null;
@@ -49,6 +52,8 @@ type PlayerStore = PlayerSnapshot & {
   /** Same-folder videos (sorted). */
   playlist: string[];
   playlistIndex: number;
+  /** Active subtitle lines synced to playback clock when running in Underlay mode. */
+  activeSubtitles: string[];
 
   applySnapshot: (snapshot: PlayerSnapshot) => void;
   applyEvent: (event: PlayerEvent) => void;
@@ -86,6 +91,13 @@ type PlayerStore = PlayerSnapshot & {
   }) => Promise<void>;
   setAudio: (streamIndex: number) => Promise<void>;
 };
+
+/** A pending switch owns only the quality picker. Other playback controls stay usable. */
+export function canSwitchPlaybackFormat(state: PlayerStore): boolean {
+  return state.sourceKind === "remote" && !!state.currentFile &&
+    (state.status === "Playing" || state.status === "Paused") &&
+    !state.busy && !state.switchingQuality;
+}
 
 function fileName(path: string | null): string | null {
   if (!path) return null;
@@ -226,6 +238,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   coldRestore: null,
   runtimeSynced: false,
   busy: false,
+  formatSession: 0,
+  switchingQuality: false,
   statusMessage: "打开本地视频开始观看",
   isSeeking: false,
   seekOriginMs: null,
@@ -234,6 +248,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   pendingResumePath: null,
   playlist: [],
   playlistIndex: -1,
+  activeSubtitles: [],
 
   applySnapshot: (snapshot) => {
     // A seek reply may arrive before the matching ReplayChanged event.
@@ -265,9 +280,19 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         sourceKind: snapshot.sourceKind ?? null,
         playbackFormatId: snapshot.playbackFormatId ?? null,
         durationHintMs: snapshot.durationHintMs ?? null,
+        subtitleDelayMs: snapshot.subtitleDelayMs ?? 0,
+        underlay: snapshot.underlay ?? state.underlay ?? false,
         error: snapshot.error,
         ...(fileChanged
-          ? { pendingResumePath: null, resumeHandledForPath: null, isSeeking: false, seekOriginMs: null }
+          ? {
+              formatSession: state.formatSession + 1,
+              switchingQuality: false,
+              pendingResumePath: null,
+              resumeHandledForPath: null,
+              isSeeking: false,
+              seekOriginMs: null,
+              activeSubtitles: [],
+            }
           : {}),
       };
     });
@@ -321,6 +346,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         const idx = indexOfPath(get().playlist, path);
         set((state) => ({
           currentFile: path,
+          // Reopening the same page can produce different signed streams.
+          formatSession: state.formatSession + 1,
+          switchingQuality: false,
+          playbackFormatId: state.currentFile === path ? state.playbackFormatId : null,
           replay: null,
           currentTimeMs: state.currentFile === path && !state.replay ? state.currentTimeMs : 0,
           durationMs:
@@ -340,6 +369,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         set({ status: "Ended", statusMessage: "播放结束" });
         // Auto-advance folder playlist when possible.
         void get().playNext();
+        break;
+      case "SubtitlesChanged":
+        set({ activeSubtitles: event.payload.lines });
         break;
       case "Error":
         set({
@@ -645,15 +677,36 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   setPlaybackFormat: async (formatId) => {
-    set({ busy: true });
+    const start = get();
+    if (!canSwitchPlaybackFormat(start) || start.playbackFormatId === formatId) return;
+    const sameSession = () => get().formatSession === start.formatSession;
+    // Channel errors and end-of-playback can precede a command reply without
+    // advancing the snapshot revision. Keep those newer status messages.
+    const stillActive = () => sameSession() && get().status === start.status;
+    set({ switchingQuality: true });
     try {
       const snapshot = await api.setPlaybackFormat(formatId);
-      get().applySnapshot(snapshot);
-      set({ statusMessage: "已切换清晰度" });
+      if (
+        !stillActive() ||
+        snapshot.currentFile !== start.currentFile ||
+        snapshot.sourceKind !== "remote" ||
+        snapshot.revision <= start.revision ||
+        snapshot.revision < get().revision
+      ) return;
+      // Until the seek commits, the slider owns the displayed time.
+      const { isSeeking, currentTimeMs, applySnapshot } = get();
+      applySnapshot(isSeeking ? { ...snapshot, currentTimeMs } : snapshot);
+      if (snapshot.error || snapshot.status === "Error") {
+        set({ statusMessage: errorMessage(snapshot.error) });
+      } else if (snapshot.playbackFormatId === formatId) {
+        set({ statusMessage: "已切换清晰度" });
+      }
     } catch (error) {
-      set({ statusMessage: errorMessage(error) });
+      if (stillActive() && get().revision === start.revision) {
+        set({ statusMessage: errorMessage(error) });
+      }
     } finally {
-      set({ busy: false });
+      if (sameSession()) set({ switchingQuality: false });
     }
   },
 

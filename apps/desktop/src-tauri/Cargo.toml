@@ -2,17 +2,19 @@
 name = "dawnsight-app"
 version = "0.5.5"
 license-file = "../../../LICENSE"
-description = "AI Video Reader desktop app with native libmpv playback"
+description = "AI Video Reader desktop app with native Alhazen playback"
 authors = ["you"]
 edition = "2021"
 
 [lib]
 name = "dawnsight_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-pkg-config = "0.3"
+
+[dev-dependencies]
+tauri-utils = { version = "2.9.3", default-features = false, features = ["html-manipulation-2"] }
 
 [dependencies]
 dawnsight-core.workspace = true
@@ -24,13 +26,17 @@ futures-util = "0.3"
 dawnsight-library.workspace = true
 dawnsight-notes.workspace = true
 dawnsight-player.workspace = true
+alhazen-core = { workspace = true, features = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "dx12", "metal", "gles", "wgsl"] }
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
 dawnsight-ytdl.workspace = true
 dawnsight-mcp.workspace = true
 dawnsight-media.workspace = true
 dawnsight-subtitle.workspace = true
 dawnsight-asr.workspace = true
 dawnsight-updater.workspace = true
-tauri = { version = "2", default-features = false, features = ["wry", "compression", "dynamic-acl", "x11", "dbus"] }
+tauri = { version = "2", default-features = false, features = ["wry", "compression", "dynamic-acl", "x11", "dbus", "macos-private-api"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -41,9 +47,6 @@ base64 = "0.22"
 ureq = { version = "3.1", features = ["json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 url = "2"
-libmpv2 = "6"
-libmpv2-sys = "4"
-libloading = "0.8"
 which = "7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -56,19 +59,23 @@ cocoa = "0.26"
 objc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.9"
+ash = { version = "0.38", default-features = false, features = ["std"] }
 x11 = { version = "2.21", features = ["xlib"] }
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wgpu = { version = "31", default-features = false, features = ["noop"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_System_LibraryLoader",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
-    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
