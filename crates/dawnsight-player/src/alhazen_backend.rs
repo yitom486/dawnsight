@@ -18,6 +18,16 @@ use dawnsight_core::media_source::FileRevision;
 use crate::backend::{NetworkPlaybackOpts, PlaybackBackend, Subtitle, Tracks};
 use crate::error::PlayerError;
 
+fn texture_formats() -> Vec<FrameFormat> {
+    vec![
+        // The Linux presenter tone maps HDR before reducing samples to 8 bits.
+        #[cfg(target_os = "linux")]
+        FrameFormat::Yuv10,
+        FrameFormat::Yuv,
+        FrameFormat::Bgra,
+    ]
+}
+
 struct FrameSlot {
     #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
     importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
@@ -186,7 +196,7 @@ impl AlhazenBackend {
                 max_output_size,
                 // Prefer planar YUV (GPU shader converts directly with 3x lower bandwidth),
                 // falling back to BGRA automatically when needed.
-                frame_formats: vec![FrameFormat::Yuv, FrameFormat::Bgra],
+                frame_formats: texture_formats(),
                 ..Default::default()
             };
 
@@ -702,12 +712,15 @@ mod tests {
         let source = AlhazenFrameSource::new();
         let config = || PlayerConfig {
             registry: Some(Arc::new(alhazen_core::backend::Registry::empty())),
-            frame_formats: vec![FrameFormat::Yuv, FrameFormat::Bgra],
+            frame_formats: texture_formats(),
             ..Default::default()
         };
         let mut initial = config();
         source.configure_dmabuf(&mut initial);
-        assert_eq!(initial.frame_formats, [FrameFormat::Yuv, FrameFormat::Bgra]);
+        assert_eq!(
+            initial.frame_formats,
+            [FrameFormat::Yuv10, FrameFormat::Yuv, FrameFormat::Bgra]
+        );
         source.set_dmabuf_importer(Some(alhazen_core::dmabuf::DmaBufImporter::new(
             |_| None::<()>,
         )));
@@ -715,7 +728,12 @@ mod tests {
         source.configure_dmabuf(&mut connected);
         assert_eq!(
             connected.frame_formats,
-            [FrameFormat::DmaBuf, FrameFormat::Yuv, FrameFormat::Bgra]
+            [
+                FrameFormat::DmaBuf,
+                FrameFormat::Yuv10,
+                FrameFormat::Yuv,
+                FrameFormat::Bgra
+            ]
         );
         source.set_dmabuf_importer(None);
         let mut detached = config();

@@ -97,7 +97,7 @@ bun run tauri dev
 
 ### 本地联调 Alhazen
 
-默认构建仍锁定 crates.io 的 `alhazen-core 0.9.2`。要联调内嵌字幕、音轨切换与 Linux 直连，请将本地 Alhazen 提交 `6f460bb` 或兼容版本放在同级目录 `../alhazen-core`，在 Dawnsight 根目录准备以下 `.cargo/alhazen-local.toml`，再运行测试。本地开关需与源码覆盖一起使用。若使用 `60dcf1f`，请去掉 `DAWNSIGHT_LOCAL_DMABUF`，该版本缺少 `DmaBufImporter`、`DmaBufObject::padding_initialized` 和 `Registry::set_dmabuf_importer`。
+默认构建仍锁定 crates.io 的 `alhazen-core 0.9.2`。要联调内嵌字幕、音轨切换与 Linux 直连，请将本地 Alhazen 提交 `5d4c705` 或兼容版本放在同级目录 `../alhazen-core`，在 Dawnsight 根目录准备以下 `.cargo/alhazen-local.toml`，再运行测试。本地开关需与源码覆盖一起使用。若使用 `60dcf1f`，请去掉 `DAWNSIGHT_LOCAL_DMABUF`，该版本缺少 `DmaBufImporter`、`DmaBufObject::padding_initialized` 和 `Registry::set_dmabuf_importer`。
 
 ```toml
 paths = ["../alhazen-core"]
@@ -115,7 +115,7 @@ cargo --config .cargo/alhazen-local.toml test --locked -p dawnsight-media -p daw
 
 Linux 直连需要 Vulkan 的 DMA-BUF、外部内存文件描述符和外部队列所有权支持。启动日志 `Vulkan DMA-BUF capability check` 记录设备能力。首次出现 `DMA-BUF picture bound for Vulkan presentation` 时，呈现器已经绑定一帧共享缓冲区。当前支持单对象、线性布局的 SDR NV12 和 P010。带填充的缓冲区要求生产端已初始化填充字节。
 
-设备不支持或拒绝导入时继续使用 YUV/BGRA。可在启动前设置 `DAWNSIGHT_DISABLE_DMABUF=1` 强制使用原路径。只禁用编译开关时应从本地配置移除 `DAWNSIGHT_LOCAL_DMABUF`。默认依赖版本不启用直连。
+设备不支持或拒绝导入时继续使用 YUV/BGRA。Linux 呈现器对 PQ 和 HLG 画面保留原始采样精度，使用 Alhazen 做色调映射后再上传 SDR 画面。可在启动前设置 `DAWNSIGHT_DISABLE_DMABUF=1` 强制使用纹理上传。只禁用编译开关时应从本地配置移除 `DAWNSIGHT_LOCAL_DMABUF`。默认依赖版本不启用直连。
 
 常用检查：
 

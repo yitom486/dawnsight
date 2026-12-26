@@ -7,6 +7,9 @@
 #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
 #[path = "dmabuf.rs"]
 mod dmabuf;
+#[cfg(target_os = "linux")]
+#[path = "upload.rs"]
+mod upload;
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -586,40 +589,52 @@ impl GpuState {
                 height,
                 bgra,
                 ..
-            } => {
-                if *width == 0 || *height == 0 {
-                    return false;
+            } => self.upload_bgra(*width, *height, bgra),
+            #[cfg(target_os = "linux")]
+            VideoFrame::Yuv(yuv) => match upload::prepare(yuv) {
+                Ok(upload::Image::Planar(planes)) => self.upload_yuv(&planes),
+                Ok(upload::Image::Bgra(bytes)) => self.upload_bgra(yuv.width, yuv.height, &bytes),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Could not tone map video frame");
+                    false
                 }
-                self.ensure_textures(TextureSpec {
-                    mode: 0,
-                    w: *width,
-                    h: *height,
-                    cw: 1,
-                    ch: 1,
-                });
-                let Some(tex) = self.textures.as_ref() else {
-                    return false;
-                };
-                self.queue.write_texture(
-                    tex.tex_y.as_image_copy(),
-                    bgra,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(*width * 4),
-                        rows_per_image: Some(*height),
-                    },
-                    wgpu::Extent3d {
-                        width: *width,
-                        height: *height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                self.write_uniforms(*width, *height, 0, 0, 1);
-                true
-            }
+            },
+            #[cfg(not(target_os = "linux"))]
             VideoFrame::Yuv(yuv) => self.upload_yuv(yuv),
             _ => false,
         }
+    }
+
+    fn upload_bgra(&mut self, width: u32, height: u32, bgra: &[u8]) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        self.ensure_textures(TextureSpec {
+            mode: 0,
+            w: width,
+            h: height,
+            cw: 1,
+            ch: 1,
+        });
+        let Some(tex) = self.textures.as_ref() else {
+            return false;
+        };
+        self.queue.write_texture(
+            tex.tex_y.as_image_copy(),
+            bgra,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.write_uniforms(width, height, 0, 0, 1);
+        true
     }
 
     fn upload_yuv(&mut self, yuv: &YuvFrame) -> bool {

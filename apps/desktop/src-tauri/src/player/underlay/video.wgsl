@@ -86,8 +86,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 cb = (cb - (128.0 / 255.0)) * (255.0 / 224.0);
                 cr = (cr - (128.0 / 255.0)) * (255.0 / 224.0);
             } else {
-                cb = cb - 0.5;
-                cr = cr - 0.5;
+                cb = cb - (128.0 / 255.0);
+                cr = cr - (128.0 / 255.0);
             }
         } else {
             if u.full_range == 0u {
