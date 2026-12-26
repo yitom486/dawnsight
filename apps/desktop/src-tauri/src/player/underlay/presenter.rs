@@ -7,11 +7,15 @@
 #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
 #[path = "dmabuf.rs"]
 mod dmabuf;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "readback.rs"]
+mod readback;
 #[cfg(target_os = "linux")]
 #[path = "upload.rs"]
 mod upload;
 
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -21,7 +25,6 @@ use alhazen_core::VideoFrame;
 use bytemuck::{Pod, Zeroable};
 use dawnsight_player::AlhazenFrameSource;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use wgpu::util::DeviceExt;
 
 use crate::player::error::{PlayerError, PlayerErrorCode};
 
@@ -99,7 +102,7 @@ impl GpuPresenter {
                     Ok(state) => {
                         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
                         frame_source.set_dmabuf_importer(
-                            state.direct.as_ref().map(dmabuf::Direct::importer),
+                            state.video.direct.as_ref().map(dmabuf::Direct::importer),
                         );
                         let _ = init_tx.send(Ok(()));
                         state
@@ -181,23 +184,12 @@ struct VideoTextures {
 struct GpuState {
     // Keep platform hook alive as long as the `wgpu::Surface` lives.
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    video: VideoRenderer,
     config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    uniform_buf: wgpu::Buffer,
-    textures: Option<VideoTextures>,
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-    direct: Option<dmabuf::Direct>,
     hook: Box<dyn SurfaceHook>,
     visible: bool,
     configured: bool,
-    last_pts: Option<Duration>,
-    last_video_size: (u32, u32),
     dirty: bool,
-    srgb_output: bool,
     // Keep instance last so surface drops before instance.
     _instance: wgpu::Instance,
 }
@@ -231,13 +223,7 @@ impl GpuState {
             "wgpu underlay presenter adapter ready"
         );
 
-        let desc = wgpu::DeviceDescriptor {
-            label: Some("dawnsight-video-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                .using_resolution(adapter.limits()),
-            ..Default::default()
-        };
+        let desc = video_device_descriptor(&adapter);
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
         let direct_device = dmabuf::open(&adapter, &desc);
         #[cfg(not(all(target_os = "linux", alhazen_local_dmabuf)))]
@@ -258,7 +244,6 @@ impl GpuState {
             .find(|f| !format_is_srgb(*f))
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| "surface reported no texture formats".to_string())?;
-        let srgb_output = format_is_srgb(format);
 
         let alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
             wgpu::CompositeAlphaMode::Opaque
@@ -287,97 +272,20 @@ impl GpuState {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("dawnsight-video-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
-        });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("dawnsight-video-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dawnsight-video-uniforms"),
-            contents: bytemuck::bytes_of(&VideoUniforms {
-                scale: [1.0, 1.0],
-                mode: 0,
-                matrix: 0,
-                full_range: 0,
-                srgb_output: u32::from(srgb_output),
-                ..VideoUniforms::zeroed()
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("dawnsight-video-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                tex_entry(2),
-                tex_entry(3),
-                tex_entry(4),
-            ],
-        });
-
-        let pipeline = video_pipeline(&device, format, &bind_group_layout, &shader, "fs_main");
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        let direct = if can_import {
-            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let pipeline = dmabuf::Direct::new(&device, format);
-            if let Some(err) = pollster::block_on(scope.pop()) {
-                tracing::warn!(error=%err, "DMA-BUF pipeline rejected, using texture uploads");
-                None
-            } else {
-                Some(pipeline)
-            }
-        } else {
-            None
-        };
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        tracing::info!(
-            available = direct.is_some(),
-            "Vulkan DMA-BUF capability check"
-        );
-
         Ok(Self {
             surface,
-            device,
-            queue,
+            video: VideoRenderer::new(
+                device,
+                queue,
+                format,
+                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                can_import,
+            ),
             config,
-            pipeline,
-            bind_group_layout,
-            sampler,
-            uniform_buf,
-            textures: None,
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-            direct,
             hook,
             visible: false,
             configured: false,
-            last_pts: None,
-            last_video_size: (0, 0),
             dirty: false,
-            srgb_output,
             _instance: instance,
         })
     }
@@ -434,6 +342,8 @@ impl GpuState {
             if self.visible {
                 self.visible = false;
                 self.configured = false;
+                // Hidden windows stop polling, including when playback ends.
+                self.video.update(None);
                 self.hook.on_hide();
             }
             return;
@@ -446,7 +356,7 @@ impl GpuState {
         if !self.configured || self.config.width != px_w || self.config.height != px_h {
             self.config.width = px_w;
             self.config.height = px_h;
-            self.surface.configure(&self.device, &self.config);
+            self.surface.configure(&self.video.device, &self.config);
             self.configured = true;
             frame_source.set_max_output_size(Some((px_w, px_h)));
         }
@@ -455,37 +365,172 @@ impl GpuState {
     }
 
     fn tick_frame(&mut self, frame_source: &AlhazenFrameSource) {
-        let frame = frame_source.current_frame();
-        if let Some(frame) = frame {
-            let pts = frame.pts();
-            let size = frame.size();
-            let changed = self.last_pts != Some(pts) || self.last_video_size != size;
-            // A seek or a new source can reuse the same timestamp and dimensions.
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-            let changed = changed
-                || self
-                    .direct
-                    .as_ref()
-                    .is_some_and(|direct| direct.changed(&frame));
-            if changed && self.upload_frame(&frame) {
-                self.last_pts = Some(pts);
-                self.last_video_size = size;
-                self.dirty = true;
-            }
-        } else if self.last_pts.is_some() {
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-            if let Some(direct) = &mut self.direct {
-                direct.current = None;
-            }
-            self.last_pts = None;
-            self.last_video_size = (0, 0);
-            self.dirty = true;
-        }
-
+        self.dirty |= self.video.update(frame_source.current_frame());
         if self.dirty {
             // A paused frame has no new timestamp to trigger another redraw.
             self.dirty = !self.render();
         }
+    }
+
+    fn render(&mut self) -> bool {
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.video.device, &self.config);
+                return false;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => return false,
+        };
+
+        let view = frame.texture.create_view(&Default::default());
+        if !self.video.draw_to(&view) {
+            return false;
+        }
+        self.video.queue.present(frame);
+        true
+    }
+}
+
+fn video_device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        label: Some("dawnsight-video-device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+            .using_resolution(adapter.limits()),
+        ..Default::default()
+    }
+}
+
+// The window owns presentation and retries. The renderer only needs a target view.
+struct VideoRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform_buf: wgpu::Buffer,
+    textures: Option<VideoTextures>,
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    direct: Option<dmabuf::Direct>,
+    current: Option<UploadedFrame>,
+}
+
+struct UploadedFrame {
+    frame: VideoFrame,
+    group: wgpu::BindGroup,
+    uniforms: VideoUniforms,
+}
+
+impl VideoRenderer {
+    fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))] can_import: bool,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("dawnsight-video-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("dawnsight-video-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dawnsight-video-uniforms"),
+            size: std::mem::size_of::<VideoUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("dawnsight-video-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                tex_entry(2),
+                tex_entry(3),
+                tex_entry(4),
+            ],
+        });
+
+        let pipeline = video_pipeline(&device, format, &bind_group_layout, &shader, "fs_main");
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        let direct = if can_import {
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = dmabuf::Direct::new(&device, format);
+            if let Some(err) = pollster::block_on(scope.pop()) {
+                tracing::warn!(error=%err, "DMA-BUF pipeline rejected, using texture uploads");
+                None
+            } else {
+                Some(pipeline)
+            }
+        } else {
+            None
+        };
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        tracing::info!(
+            available = direct.is_some(),
+            "Vulkan DMA-BUF capability check"
+        );
+
+        Self {
+            device,
+            queue,
+            pipeline,
+            bind_group_layout,
+            sampler,
+            uniform_buf,
+            textures: None,
+            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            direct,
+            current: None,
+        }
+    }
+
+    fn update(&mut self, frame: Option<VideoFrame>) -> bool {
+        let Some(frame) = frame else {
+            return self.current.take().is_some();
+        };
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|active| same_picture(&active.frame, &frame))
+        {
+            return false;
+        }
+        let Some((group, uniforms)) = self.upload_frame(&frame) else {
+            return false;
+        };
+        self.current = Some(UploadedFrame {
+            frame,
+            group,
+            uniforms,
+        });
+        true
     }
 
     fn ensure_textures(&mut self, spec: TextureSpec) {
@@ -553,37 +598,26 @@ impl GpuState {
         });
     }
 
-    fn upload_frame(&mut self, frame: &VideoFrame) -> bool {
+    fn upload_frame(&mut self, frame: &VideoFrame) -> Option<(wgpu::BindGroup, VideoUniforms)> {
         #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        if let Some(direct) = &mut self.direct {
-            if let VideoFrame::DmaBuf(picture) = frame {
-                let Some(layout) = direct.bind(&self.device, &self.uniform_buf, picture) else {
-                    return false;
-                };
-                let color = picture.color();
-                let uniforms = VideoUniforms {
-                    scale: fit_aspect_scale(
-                        picture.width(),
-                        picture.height(),
-                        self.config.width,
-                        self.config.height,
-                    ),
-                    mode: layout.mode,
-                    matrix: matrix_id(color.matrix),
-                    full_range: u32::from(color.full_range),
-                    srgb_output: u32::from(self.srgb_output),
-                    size: layout.size,
-                    offsets: layout.offsets,
-                    pitches: layout.pitches,
-                    ..VideoUniforms::zeroed()
-                };
-                self.queue
-                    .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
-                return true;
-            }
-            direct.current = None;
+        if let VideoFrame::DmaBuf(picture) = frame {
+            let (layout, group) =
+                self.direct
+                    .as_mut()?
+                    .bind(&self.device, &self.uniform_buf, picture)?;
+            let color = picture.color();
+            let uniforms = VideoUniforms {
+                mode: layout.mode,
+                matrix: matrix_id(color.matrix),
+                full_range: u32::from(color.full_range),
+                size: layout.size,
+                offsets: layout.offsets,
+                pitches: layout.pitches,
+                ..VideoUniforms::zeroed()
+            };
+            return Some((group, uniforms));
         }
-        match frame {
+        let uniforms = match frame {
             VideoFrame::Bgra {
                 width,
                 height,
@@ -596,18 +630,19 @@ impl GpuState {
                 Ok(upload::Image::Bgra(bytes)) => self.upload_bgra(yuv.width, yuv.height, &bytes),
                 Err(err) => {
                     tracing::warn!(error = %err, "Could not tone map video frame");
-                    false
+                    None
                 }
             },
             #[cfg(not(target_os = "linux"))]
             VideoFrame::Yuv(yuv) => self.upload_yuv(yuv),
-            _ => false,
-        }
+            _ => None,
+        }?;
+        Some((self.textures.as_ref()?.bind_group.clone(), uniforms))
     }
 
-    fn upload_bgra(&mut self, width: u32, height: u32, bgra: &[u8]) -> bool {
+    fn upload_bgra(&mut self, width: u32, height: u32, bgra: &[u8]) -> Option<VideoUniforms> {
         if width == 0 || height == 0 {
-            return false;
+            return None;
         }
         self.ensure_textures(TextureSpec {
             mode: 0,
@@ -616,9 +651,7 @@ impl GpuState {
             cw: 1,
             ch: 1,
         });
-        let Some(tex) = self.textures.as_ref() else {
-            return false;
-        };
+        let tex = self.textures.as_ref()?;
         self.queue.write_texture(
             tex.tex_y.as_image_copy(),
             bgra,
@@ -633,16 +666,16 @@ impl GpuState {
                 depth_or_array_layers: 1,
             },
         );
-        self.write_uniforms(width, height, 0, 0, 1);
-        true
+        Some(VideoUniforms {
+            full_range: 1,
+            ..VideoUniforms::zeroed()
+        })
     }
 
-    fn upload_yuv(&mut self, yuv: &YuvFrame) -> bool {
-        let Some(planes) = yuv.u8_planes() else {
-            return false;
-        };
+    fn upload_yuv(&mut self, yuv: &YuvFrame) -> Option<VideoUniforms> {
+        let planes = yuv.u8_planes()?;
         if yuv.width == 0 || yuv.height == 0 {
-            return false;
+            return None;
         }
         let (cw, ch, mode) = match yuv.layout {
             PixelLayout::I420 => (yuv.width.div_ceil(2), yuv.height.div_ceil(2), 1),
@@ -657,9 +690,7 @@ impl GpuState {
             cw,
             ch,
         });
-        let Some(tex) = self.textures.as_ref() else {
-            return false;
-        };
+        let tex = self.textures.as_ref()?;
 
         upload_r8_plane(
             &self.queue,
@@ -674,97 +705,64 @@ impl GpuState {
             upload_r8_plane(&self.queue, &tex.tex_v, &planes[2], yuv.strides[2], cw, ch);
         }
 
-        let matrix = matrix_id(yuv.color.matrix);
-        self.write_uniforms(
-            yuv.width,
-            yuv.height,
+        Some(VideoUniforms {
             mode,
-            matrix,
-            u32::from(yuv.color.full_range),
-        );
-        true
-    }
-
-    fn write_uniforms(&self, vid_w: u32, vid_h: u32, mode: u32, matrix: u32, full_range: u32) {
-        let scale = fit_aspect_scale(vid_w, vid_h, self.config.width, self.config.height);
-        let uniforms = VideoUniforms {
-            scale,
-            mode,
-            matrix,
-            full_range,
-            srgb_output: u32::from(self.srgb_output),
+            matrix: matrix_id(yuv.color.matrix),
+            full_range: u32::from(yuv.color.full_range),
             ..VideoUniforms::zeroed()
-        };
-        self.queue
-            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+        })
     }
 
-    fn render(&mut self) -> bool {
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(tex)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return false;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return false,
-        };
-
-        if self.last_video_size.0 > 0 && self.last_video_size.1 > 0 {
-            let scale = fit_aspect_scale(
-                self.last_video_size.0,
-                self.last_video_size.1,
-                self.config.width,
-                self.config.height,
-            );
-            // Refresh aspect scale on resize even when frame PTS is unchanged.
-            self.queue
-                .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&scale));
-        }
-
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        let shared = self.direct.as_ref().and_then(|direct| {
-            let (source, group) = direct.current.as_ref()?;
-            Some((
-                &direct.pipeline,
-                group,
-                source.imported::<dmabuf::Picture>()?,
-            ))
-        });
-        let view = frame.texture.create_view(&Default::default());
+    fn draw_to(&self, view: &wgpu::TextureView) -> bool {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("dawnsight-video-encoder"),
             });
-
-        let draw = self
-            .textures
-            .as_ref()
-            .map(|tex| (&self.pipeline, &tex.bind_group));
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        let draw = shared
-            .map(|(pipeline, group, _)| (pipeline, group))
-            .or(draw);
-        draw_video(
-            &mut encoder,
-            &view,
-            draw.filter(|_| self.last_pts.is_some()),
-        );
-
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-        if let Some((_, _, picture)) = shared {
-            if !picture.submit(&self.device, &self.queue, encoder.finish()) {
-                return false;
+        if let Some(active) = &self.current {
+            let (width, height) = active.frame.size();
+            let target = view.texture();
+            // Write all parameters together. Paused redraws can change the target size.
+            let uniforms = VideoUniforms {
+                scale: fit_aspect_scale(width, height, target.width(), target.height()),
+                srgb_output: u32::from(format_is_srgb(target.format())),
+                ..active.uniforms
+            };
+            self.queue
+                .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            if let VideoFrame::DmaBuf(frame) = &active.frame {
+                let (Some(direct), Some(picture)) =
+                    (&self.direct, frame.imported::<dmabuf::Picture>())
+                else {
+                    return false;
+                };
+                draw_video(&mut encoder, view, Some((&direct.pipeline, &active.group)));
+                return picture.submit(&self.device, &self.queue, encoder.finish());
             }
-            self.queue.present(frame);
-            return true;
+            draw_video(&mut encoder, view, Some((&self.pipeline, &active.group)));
+        } else {
+            draw_video(&mut encoder, view, None);
         }
-        self.queue.submit(Some(encoder.finish()));
-        self.queue.present(frame);
-        true
+        self.queue.submit([encoder.finish()]).is_some()
+    }
+}
+
+// A seek or a new source can reuse the timestamp and dimensions. Alhazen
+// returns cheap clones of the same allocation until a new picture is due.
+fn same_picture(previous: &VideoFrame, next: &VideoFrame) -> bool {
+    if previous.pts() != next.pts() || previous.size() != next.size() {
+        return false;
+    }
+    match (previous, next) {
+        (VideoFrame::Bgra { bgra: a, .. }, VideoFrame::Bgra { bgra: b, .. }) => Arc::ptr_eq(a, b),
+        (VideoFrame::Yuv(a), VideoFrame::Yuv(b)) => Arc::ptr_eq(a, b),
+        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        (VideoFrame::DmaBuf(a), VideoFrame::DmaBuf(b)) => a
+            .imported::<dmabuf::Picture>()
+            .zip(b.imported::<dmabuf::Picture>())
+            .is_some_and(|(a, b)| std::ptr::eq(a, b)),
+        _ => false,
     }
 }
 

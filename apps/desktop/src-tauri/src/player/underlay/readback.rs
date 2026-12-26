@@ -1,0 +1,348 @@
+//! Run the window's upload and draw paths without a window. The noop backend
+//! validates commands only. Pixel assertions require the explicit Vulkan test.
+use super::*;
+use alhazen_core::audio::AudioOutputConfig;
+use alhazen_core::backend::Registry;
+use alhazen_core::{FrameFormat, Player, PlayerConfig, Source};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("crates/dawnsight-player/tests/fixtures/seek.webm"))
+        .find(|path| path.is_file())
+        .expect("missing VP9 fixture")
+}
+
+fn first_frame(path: PathBuf, registry: Registry, backend: &'static str) -> VideoFrame {
+    let config = PlayerConfig {
+        registry: Some(Arc::new(registry)),
+        backend_order: Some(vec![backend]),
+        autoplay: false,
+        auto_fallback: false,
+        audio_output: AudioOutputConfig::Disabled,
+        frame_formats: vec![
+            #[cfg(alhazen_local_dmabuf)]
+            FrameFormat::DmaBuf,
+            FrameFormat::Yuv10,
+            FrameFormat::Yuv,
+            FrameFormat::Bgra,
+        ],
+        ..PlayerConfig::default()
+    };
+    let player = Player::open(Source::File(path), config).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(frame) = player.current_frame() {
+            assert_eq!(player.stats().video_backend, Some(backend));
+            return frame;
+        }
+        let state = player.state();
+        assert!(
+            !state.is_error() && start.elapsed() < TIMEOUT,
+            "waiting for {backend}: {state:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("video-readback"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+// Copy rows independently of the texture pitch, including targets whose
+// visible width does not align to wgpu's 256-byte copy requirement.
+fn readback(video: &VideoRenderer, width: u32, height: u32) -> Vec<u8> {
+    let device = &video.device;
+    let target = target(device, width, height, FORMAT);
+    assert!(video.draw_to(&target.create_view(&Default::default())));
+    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("video-staging"),
+        size: u64::from(stride) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        target.size(),
+    );
+    let submission = video
+        .queue
+        .submit([encoder.finish()])
+        .expect("readback submission failed");
+    let (tx, rx) = mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(TIMEOUT),
+        })
+        .unwrap();
+    rx.recv_timeout(TIMEOUT).unwrap().unwrap();
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    {
+        let bytes = buffer.slice(..).get_mapped_range().unwrap();
+        for row in bytes.chunks_exact(stride as usize) {
+            pixels.extend_from_slice(&row[..width as usize * 4]);
+        }
+    }
+    buffer.unmap();
+    assert_eq!(pixels.len(), width as usize * height as usize * 4);
+    pixels
+}
+
+fn noop_renderer() -> VideoRenderer {
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+        ..Default::default()
+    });
+    VideoRenderer::new(
+        device,
+        queue,
+        FORMAT,
+        #[cfg(alhazen_local_dmabuf)]
+        false,
+    )
+}
+
+#[test]
+fn native_decode_upload_resize_and_clear_without_a_driver() {
+    let frame = first_frame(fixture(), Registry::empty_with_native(), "native");
+    assert_eq!((frame.size(), frame.pts()), ((64, 48), Duration::ZERO));
+    let VideoFrame::Yuv(source) = &frame else {
+        panic!("expected planar YUV");
+    };
+    let lease = Arc::downgrade(source);
+    let mut video = noop_renderer();
+    assert!(video.update(Some(frame.clone())));
+    assert_eq!(readback(&video, 64, 48).len(), 64 * 48 * 4);
+    assert!(!video.update(Some(frame)));
+    assert_eq!(readback(&video, 85, 51).len(), 85 * 51 * 4);
+    let replacement = first_frame(fixture(), Registry::empty_with_native(), "native");
+    let VideoFrame::Yuv(next) = &replacement else {
+        panic!("expected planar YUV");
+    };
+    let next_lease = Arc::downgrade(next);
+    assert!(video.update(Some(replacement)));
+    assert!(lease.upgrade().is_none());
+    assert!(video.update(None));
+    assert!(next_lease.upgrade().is_none());
+    assert!(!video.update(None));
+    assert_eq!(readback(&video, 17, 15).len(), 17 * 15 * 4);
+}
+
+#[test]
+fn replacing_a_paused_frame_at_the_same_timestamp_requires_an_upload() {
+    let frame = |value| VideoFrame::Bgra {
+        width: 2,
+        height: 2,
+        bgra: vec![value; 16].into(),
+        pts: Duration::ZERO,
+    };
+    let first = frame(20);
+    let mut video = noop_renderer();
+    assert!(video.update(Some(first.clone())));
+    assert!(!video.update(Some(first)));
+    assert!(video.update(Some(frame(30))));
+    assert_eq!(readback(&video, 2, 2).len(), 16);
+}
+
+#[test]
+fn rejected_draw_can_retry_the_same_paused_frame() {
+    let mut video = noop_renderer();
+    let frame = VideoFrame::Bgra {
+        width: 2,
+        height: 2,
+        bgra: vec![255; 16].into(),
+        pts: Duration::ZERO,
+    };
+    assert!(video.update(Some(frame.clone())));
+    // A pipeline for BGRA cannot draw to an RGBA target.
+    let incompatible = target(&video.device, 2, 2, wgpu::TextureFormat::Rgba8Unorm);
+    let errors = video.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let drawn = video.draw_to(&incompatible.create_view(&Default::default()));
+    assert!(pollster::block_on(errors.pop()).is_some());
+    assert!(!drawn);
+    assert!(!video.update(Some(frame)));
+    assert_eq!(readback(&video, 2, 2).len(), 16);
+}
+
+// An empty, flat or monochrome image cannot catch broken chroma addressing.
+// Reject it even when *both* paths produced exactly the same bytes.
+#[cfg(alhazen_local_dmabuf)]
+fn max_color_error(reference: &[u8], actual: &[u8]) -> Option<u8> {
+    if reference.len() != actual.len() || !reference.len().is_multiple_of(4) {
+        return None;
+    }
+    let first = reference.get(..4)?;
+    let (mut varied, mut colored, mut error) = (false, false, 0);
+    for (a, b) in reference
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(actual.as_chunks::<4>().0)
+    {
+        if a[3] != 255 || b[3] != 255 {
+            return None;
+        }
+        varied |= a[..3] != first[..3];
+        colored |= a[0].abs_diff(a[1]).max(a[1].abs_diff(a[2])) > 16;
+        for channel in 0..3 {
+            error = error.max(a[channel].abs_diff(b[channel]));
+        }
+    }
+    (varied && colored).then_some(error)
+}
+
+#[cfg(alhazen_local_dmabuf)]
+#[test]
+fn pixel_comparison_rejects_empty_output_and_catches_channel_errors() {
+    let VideoFrame::Yuv(frame) = first_frame(fixture(), Registry::empty_with_native(), "native")
+    else {
+        panic!("expected planar YUV");
+    };
+    let mut reference = Vec::new();
+    alhazen_core::convert::frame_to_bgra(&frame, &mut reference).unwrap();
+    assert_eq!(max_color_error(&reference, &reference), Some(0));
+    let black = [0, 0, 0, 255].repeat(reference.len() / 4);
+    assert_eq!(max_color_error(&black, &black), None);
+    assert_eq!(max_color_error(&reference, &reference[4..]), None);
+    let mut changed = reference.clone();
+    changed[0] ^= 128;
+    assert_eq!(max_color_error(&reference, &changed), Some(128));
+}
+
+// Explicit hardware gate. Use an SDR clip with a colorful first picture on a
+// VA-API device that can export a single linear NV12 or P010 object. Any
+// missing capability or silent software fallback must fail this test.
+#[cfg(alhazen_local_dmabuf)]
+#[test]
+#[ignore = "requires VA-API export and a compatible Vulkan DMA-BUF importer"]
+fn vulkan_dmabuf_matches_same_frame_texture_upload() {
+    use alhazen_core::dmabuf::{fourcc, DmaBufImporter};
+    use alhazen_core::vaapi::VaapiBackend;
+
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("Vulkan adapter");
+    let info = adapter.get_info();
+    assert_ne!(
+        info.device_type,
+        wgpu::DeviceType::Cpu,
+        "software adapter: {}",
+        info.name
+    );
+    eprintln!("Vulkan adapter: {}", info.name);
+    let (device, queue) = dmabuf::open(&adapter, &video_device_descriptor(&adapter))
+        .expect("Vulkan DMA-BUF import unavailable or disabled");
+    let mut video = VideoRenderer::new(device, queue, FORMAT, true);
+    let import = video.direct.as_ref().expect("DMA-BUF pipeline").importer();
+    let mut registry = Registry::empty_with_native();
+    registry.register(Arc::new(VaapiBackend::new(true)));
+    let (tx, rx) = mpsc::sync_channel(1);
+    // Keep the real import alive and tell the decoder to copy this very
+    // surface as well. Neither a second decode nor a seek is involved.
+    registry.set_dmabuf_importer(DmaBufImporter::new(move |candidate| {
+        let prepared = import.prepare(candidate.clone());
+        if prepared.is_none() {
+            eprintln!("Vulkan rejected {candidate:?}");
+        }
+        let _ = tx.try_send(prepared);
+        None::<()>
+    }));
+    let path = std::env::var_os("DAWNSIGHT_DMABUF_FIXTURE")
+        .map(PathBuf::from)
+        .unwrap_or_else(fixture);
+    let fallback = first_frame(path, registry, "vaapi");
+    let shared = rx
+        .try_recv()
+        .expect("decoder did not export a DMA-BUF")
+        .expect("DMA-BUF import failed");
+    let VideoFrame::Yuv(planes) = &fallback else {
+        panic!("expected same-frame YUV fallback");
+    };
+    assert_eq!(shared.pts(), planes.pts);
+    assert_eq!((shared.width(), shared.height()), fallback.size());
+    assert_eq!(*shared.color(), planes.color);
+    // Linear filtering rounds on the texture path. P010 also loses two
+    // low bits per sample when converted to 8-bit textures.
+    let tolerance = match (shared.drm_format(), planes.bit_depth) {
+        (fourcc::NV12, 8) => 3,
+        (fourcc::P010, 10) => 6,
+        _ => panic!("unexpected plane depth or format: {shared:?}"),
+    };
+    let (width, height) = fallback.size();
+    let direct = VideoFrame::DmaBuf(shared);
+    assert!(video.update(Some(direct.clone())));
+    let pixels = readback(&video, width, height);
+    assert!(!video.update(Some(direct.clone())));
+    assert!(
+        pixels == readback(&video, width, height),
+        "paused redraw changed pixels"
+    );
+    assert!(video.update(Some(fallback)));
+    assert!(matches!(
+        video.current.as_ref().map(|active| &active.frame),
+        Some(VideoFrame::Yuv(_))
+    ));
+    let reference = readback(&video, width, height);
+    let error =
+        max_color_error(&reference, &pixels).expect("expected nonempty, opaque color pattern");
+    assert!(
+        error <= tolerance,
+        "worst channel error {error} exceeds {tolerance}"
+    );
+    assert!(video.update(Some(direct)));
+    assert!(
+        pixels == readback(&video, width, height),
+        "switching back changed pixels"
+    );
+    assert!(video.update(None));
+    assert!(readback(&video, width, height)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| *p == [0, 0, 0, 255]));
+}

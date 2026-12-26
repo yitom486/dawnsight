@@ -350,8 +350,7 @@ impl Picture {
         else {
             return false;
         };
-        queue.submit([before, draw, after]);
-        true
+        queue.submit([before, draw, after]).is_some()
     }
 }
 
@@ -359,7 +358,6 @@ pub(super) struct Direct {
     device: Arc<wgpu::Device>,
     pub pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    pub current: Option<(DmaBufFrame, wgpu::BindGroup)>,
     reported: bool,
 }
 
@@ -379,22 +377,6 @@ impl Direct {
             }
             picture
         })
-    }
-
-    pub fn changed(&self, frame: &alhazen_core::VideoFrame) -> bool {
-        let previous = self
-            .current
-            .as_ref()
-            .and_then(|(frame, _)| frame.imported::<Picture>());
-        let current = match frame {
-            alhazen_core::VideoFrame::DmaBuf(d) => d.imported::<Picture>(),
-            _ => None,
-        };
-        match (previous, current) {
-            (Some(a), Some(b)) => !std::ptr::eq(a, b),
-            (None, None) => false,
-            _ => true,
-        }
     }
 
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -438,7 +420,6 @@ impl Direct {
         Self {
             pipeline,
             layout,
-            current: None,
             reported: false,
             device: Arc::new(device.clone()),
         }
@@ -471,7 +452,7 @@ impl Direct {
         device: &wgpu::Device,
         uniforms: &wgpu::Buffer,
         frame: &DmaBufFrame,
-    ) -> Option<Layout> {
+    ) -> Option<(Layout, wgpu::BindGroup)> {
         let picture = frame.imported::<Picture>()?;
         // SAFETY: only compare device handles; resources never cross devices.
         if unsafe { device.as_hal::<Vulkan>()? }.raw_device().handle() != picture.device.handle() {
@@ -487,8 +468,7 @@ impl Direct {
             );
             self.reported = true;
         }
-        self.current = Some((frame.clone(), group));
-        Some(picture.layout)
+        Some((picture.layout, group))
     }
 }
 
