@@ -141,11 +141,10 @@ sequenceDiagram
 
 ## 视频与音频片段工具
 
-主聊天默认在 Agent 设置中的「原生音视频片段」允许发送本地音视频（自动持久化并在切换 Agent 后保留），可随时切换为「仅使用截图和字幕」或「跟随启动环境变量」（`DAWNSIGHT_ALLOW_VIDEO_CLIPS=1`）。其中原生 MP4 视频片段仍额外受识图能力门控，章节任务与在线源保持禁用。
+主聊天仍受「原生音视频片段」授权和已看范围限制。当前本地媒体工具支持截帧和 WAV 音频。在线源不开放本地音视频片段。
 
-授权后，一级目录直接开放两个独立工具（`dawnsight_capture_frames` 保持 JPEG 截图保底，同时保留旧扩展协商兼容）：
-- **`dawnsight_capture_audio_clip`**：按 `startMs`/`endMs` 或 `centerMs`/`atSec` + `beforeSec`/`afterSec` 截取本地单声道音频（默认 `mp3` 64kbps，可选 `wav` 16kHz PCM；默认 `audioTrackIndex=0`，可由模型指定音轨；最长 60 秒、上限 4 MiB，窗口终点不得超过当前播放锚点），返回标准 MCP `type: "audio"` 块。
-- **`dawnsight_capture_video_clip`**：按时间区间截取本地 H.264/AAC MP4 片段，支持 `quality` 档位（`low` 360p@6fps 最长 20s、`standard` 默认 480p@12fps 最长 15s、`high` 720p@15fps 最长 10s；超体积预算自动降档一次）与可选 `audioTrackIndex`（默认 0），返回内嵌 `video/mp4` MCP 资源。
+- `dawnsight_capture_audio_clip` 按 `startMs` 和 `endMs` 或中心时间与前后窗口截取 16 kHz 单声道 PCM 音频。默认 `audioTrackIndex=0`，最长 60 秒、上限 4 MiB，返回 MCP `type: "audio"` 块。仅接受 `wav`。
+- `dawnsight_capture_video_clip` 暂停对外提供。生产构建不编码 MP4，测试夹具仅用于验证协议。
 
 在支持 Code Mode 的 Agent 中，跨集检索与信号初筛（`library_context`、`episode_index`、`entity_timeline`、`episode_transcript`、`collect_chapter_evidence`、`audio_marks`）作为 Code Mode 编排域使用，可在 Agent 设置的「Code Mode 工具编排」中切换自动或关闭。
 
@@ -156,11 +155,11 @@ sequenceDiagram
 | 需求 | 调用参数 |
 | --- | --- |
 | 查看原片小字 | `{"quality":"original","crop":{"x":0.5,"y":0.5,"width":0.5,"height":0.5}}` |
-| 比较不连续的三个位置 | `{"timestampsMs":[1234,2510,8000],"quality":"high","format":"webp"}` |
+| 比较不连续的三个位置 | `{"timestampsMs":[1234,2510,8000],"quality":"high","format":"png"}` |
 | 观察过去两秒的连续动作 | `{"beforeSec":2,"fps":12,"maxFrames":25}` |
 | 优先选取切镜画面 | `{"radiusSec":3,"mode":"scene","sceneThreshold":0.4}` |
 
-- `quality` 的 low、standard、high、ultra 分别限制宽度为 480、768、1280、1920 像素。可用 `width`（64 至 3840）覆盖，`format` 支持 jpeg、png、webp。original 保留裁剪后的原始尺寸，固定 PNG，不能指定宽度或有损格式。
+- `quality` 的 low、standard、high、ultra 分别限制宽度为 480、768、1280、1920 像素。可用 `width`（64 至 3840）覆盖，`format` 支持 jpeg 和 png。original 保留裁剪后的原始尺寸，固定 PNG，不能指定宽度或有损格式。
 - `crop` 从左上角起算，四个数值都是相对原画面的比例，矩形不得越界。
 - `centerMs` 优先于 `atSec`。窗口每侧最多 7 秒，`fps` 范围 0.2 至 12，默认 1。窗口保留中心点，按帧数预算优先选场景切换，再补均匀采样。场景检测失败时使用均匀采样。
 - `timestampsMs` 使用互不重复的非负整数，按时间升序返回。不能与中心、窗口、采样率或场景参数混用。标签表示请求的采样时间，实际画面取决于源视频帧时间。

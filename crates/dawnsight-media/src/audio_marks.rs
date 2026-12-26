@@ -8,9 +8,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::process::command;
-use crate::tools::resolve_ffmpeg;
 use crate::MediaError;
+#[cfg(test)]
+use crate::{process::command, tools::resolve_ffmpeg};
 
 /// Defaults: -30 dB floor, at least 0.5 s long.
 pub const DEFAULT_SILENCE_NOISE_DB: i32 = -30;
@@ -40,8 +40,7 @@ pub struct AudioMarks {
     pub peaks: Vec<EnergyPeak>,
 }
 
-/// Silence intervals inside `[from_sec, to_sec)`. Uses native Alhazen decoding
-/// first (zero `ffmpeg`), falling back to external `ffmpeg` only when needed.
+/// Silence intervals inside the requested half-open time range.
 pub fn detect_silence(
     media_path: &Path,
     from_sec: f64,
@@ -49,75 +48,20 @@ pub fn detect_silence(
     noise_db: i32,
     min_sec: f64,
 ) -> Result<Vec<SilenceMark>, MediaError> {
-    if let Ok(marks) =
-        crate::alhazen_audio::detect_silence_native(media_path, from_sec, to_sec, noise_db, min_sec)
-    {
-        return Ok(marks);
-    }
-    let ffmpeg = resolve_ffmpeg()?;
-    let duration = (to_sec - from_sec).max(0.0);
-    let output = command(&ffmpeg)
-        .args(["-hide_banner", "-ss", &format!("{from_sec:.3}"), "-i"])
-        .arg(media_path)
-        .args([
-            "-t",
-            &format!("{duration:.3}"),
-            "-af",
-            &format!("silencedetect=noise={noise_db}dB:d={min_sec}"),
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
-        .map_err(|error| MediaError::internal(Some(&format!("spawn ffmpeg: {error}"))))?;
-    if !output.status.success() {
-        return Err(MediaError::internal(Some("silence detection failed")));
-    }
-    Ok(parse_silence_stderr(
-        &String::from_utf8_lossy(&output.stderr),
-        from_sec,
-        to_sec,
-    ))
+    crate::alhazen_audio::detect_silence_native(media_path, from_sec, to_sec, noise_db, min_sec)
 }
 
 /// Energy-spike candidates from EBU R128 momentary loudness: local maxima
 /// within `PEAK_PROMINENCE_LU` of the window max, merged inside 1 s.
-/// Uses native Alhazen decoding first (zero `ffmpeg`), with external fallback.
 pub fn detect_loudness_peaks(
     media_path: &Path,
     from_sec: f64,
     to_sec: f64,
 ) -> Result<Vec<EnergyPeak>, MediaError> {
-    if let Ok(peaks) =
-        crate::alhazen_audio::detect_loudness_peaks_native(media_path, from_sec, to_sec)
-    {
-        return Ok(peaks);
-    }
-    let ffmpeg = resolve_ffmpeg()?;
-    let duration = (to_sec - from_sec).max(0.0);
-    let output = command(&ffmpeg)
-        .args(["-hide_banner", "-ss", &format!("{from_sec:.3}"), "-i"])
-        .arg(media_path)
-        .args([
-            "-t",
-            &format!("{duration:.3}"),
-            "-af",
-            "ebur128",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
-        .map_err(|error| MediaError::internal(Some(&format!("spawn ffmpeg: {error}"))))?;
-    if !output.status.success() {
-        return Err(MediaError::internal(Some("loudness scan failed")));
-    }
-    Ok(pick_peaks(
-        &parse_loudness_stderr(&String::from_utf8_lossy(&output.stderr)),
-        from_sec,
-    ))
+    crate::alhazen_audio::detect_loudness_peaks_native(media_path, from_sec, to_sec)
 }
 
+#[cfg(test)]
 fn parse_silence_stderr(stderr: &str, from_sec: f64, to_sec: f64) -> Vec<SilenceMark> {
     let mut marks = Vec::new();
     let mut start: Option<f64> = None;
@@ -140,6 +84,7 @@ fn parse_silence_stderr(stderr: &str, from_sec: f64, to_sec: f64) -> Vec<Silence
 
 /// `(time_sec, momentary_lufs)` samples from ebur128 `M:` readings.
 /// Real lines separate key and value (`t: 1.0`, tab or space); tolerate both.
+#[cfg(test)]
 fn parse_loudness_stderr(stderr: &str) -> Vec<(f64, f64)> {
     let mut samples = Vec::new();
     for line in stderr.lines() {

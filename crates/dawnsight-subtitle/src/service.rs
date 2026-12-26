@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::SubtitleError;
-use crate::extract::{self, is_bitmap_codec};
+use crate::extract;
 use crate::model::{Cue, SubtitleChoice, SubtitleSource, Transcript};
 use crate::parse::parse_subtitle_text;
 use dawnsight_media::StreamKind;
@@ -13,8 +13,7 @@ const SIDECAR_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt"];
 pub struct SubtitleService;
 
 impl SubtitleService {
-    /// Discover supported sidecar subtitle files beside `media_path` without
-    /// spawning `ffprobe`/`ffmpeg`.
+    /// Discover supported sidecar subtitle files beside the media.
     pub fn discover_sidecars(path: impl AsRef<Path>) -> Vec<PathBuf> {
         discover_sidecars(path.as_ref())
     }
@@ -24,8 +23,7 @@ impl SubtitleService {
         Self::list_choices_with(path, None)
     }
 
-    /// Same, with an explicit Tauri resource dir so packaged builds resolve
-    /// the same ffprobe binary as `media_inspect` (one tool, one answer).
+    /// Keep the Tauri resource argument for compatibility with existing callers.
     pub fn list_choices_with(
         path: impl AsRef<Path>,
         resource_dir: Option<&PathBuf>,
@@ -53,7 +51,7 @@ impl SubtitleService {
                     .iter()
                     .filter(|s| s.kind == StreamKind::Subtitle)
                 {
-                    let supported = !is_bitmap_codec(stream.codec_name.as_deref());
+                    let supported = stream.subtitle_text;
                     let label = embedded_label(
                         stream.subtitle_title.as_deref(),
                         stream.language.as_deref(),
@@ -218,7 +216,13 @@ fn embedded_label(
             other => other,
         });
     let kind = if forced { " · 强制" } else { "" };
-    let suffix = if supported { "" } else { "（仅画面）" };
+    let suffix = if supported {
+        ""
+    } else if extract::is_bitmap_codec(codec) {
+        "（仅画面）"
+    } else {
+        "（暂不支持）"
+    };
     format!("内嵌 · {name}{kind} · {}{suffix}", codec.unwrap_or("sub"))
 }
 
@@ -289,6 +293,10 @@ mod tests {
         assert_eq!(
             embedded_label(None, Some("eng"), Some("pgs"), true, false),
             "内嵌 · 英语 · 强制 · pgs（仅画面）"
+        );
+        assert_eq!(
+            embedded_label(None, Some("eng"), Some("unknown"), false, false),
+            "内嵌 · 英语 · unknown（暂不支持）"
         );
     }
 

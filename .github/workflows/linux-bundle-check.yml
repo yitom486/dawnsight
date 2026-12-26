@@ -1,8 +1,6 @@
 name: Linux bundle check
 
-# Builds Linux packages without signing or publishing and checks that
-# bundled FFmpeg/ffprobe survive packaging, while libmpv and legacy Bun
-# acp-engine sidecars are absent now that playback uses Alhazen and ACP uses turnforge.
+# Reject bundled external media tools and legacy sidecars in Linux packages.
 
 on:
   workflow_dispatch:
@@ -90,7 +88,7 @@ jobs:
         if: inputs.include_rpm
         run: sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
 
-      - name: Check bundled FFmpeg and absence of libmpv and legacy acp-engine
+      - name: Check absence of FFmpeg, libmpv and legacy acp-engine
         shell: bash
         env:
           CHECK_RPM: ${{ inputs.include_rpm && 'true' || 'false' }}
@@ -104,7 +102,6 @@ jobs:
 
           check_bundle() {
             local label="$1" root="$2"
-            local ffdir="$root/usr/lib/Dawnsight/ffmpeg"
             local mpvdir="$root/usr/lib/Dawnsight/mpv"
             echo "== $label"
             if [ -e "$root/usr/bin/acp-engine" ] || [ -e "$root/usr/share/dawnsight/acp-engine" ]; then
@@ -115,15 +112,20 @@ jobs:
               echo "::error::$label unexpectedly ships libmpv artifacts"
               exit 1
             fi
-            if readelf -d "$root/usr/bin/dawnsight-app" 2>/dev/null | grep -qi 'libmpv'; then
-              echo "::error::$label dawnsight-app binary unexpectedly links libmpv"
+            local dynamic
+            dynamic="$(readelf -d "$root/usr/bin/dawnsight-app")"
+            if grep -Eqi 'libmpv|libav(codec|format|util|filter|device)|libsw(resample|scale)|libpostproc' <<< "$dynamic"; then
+              echo "::error::$label dawnsight-app binary unexpectedly links libmpv or FFmpeg"
               exit 1
             fi
 
-            # Verify shared FFmpeg/ffprobe work even under AppImage's LD_LIBRARY_PATH.
-            du -sh "$ffdir"
-            ls -lh "$ffdir"
-            LD_LIBRARY_PATH="$root/usr/lib" node .github/actions/setup-native-tools/check-ffmpeg.mjs "$ffdir"
+            if find "$root" \( -iname 'ffmpeg' -o -iname 'ffprobe' -o -iname 'ffplay' \
+              -o -iname 'libavcodec.so*' -o -iname 'libavformat.so*' -o -iname 'libavutil.so*' \
+              -o -iname 'libavfilter.so*' -o -iname 'libavdevice.so*' -o -iname 'libpostproc.so*' \
+              -o -iname 'libswresample.so*' -o -iname 'libswscale.so*' \) -print -quit | grep -q .; then
+              echo "::error::$label unexpectedly ships external media tools or codecs"
+              exit 1
+            fi
           }
 
           work="$(mktemp -d)"

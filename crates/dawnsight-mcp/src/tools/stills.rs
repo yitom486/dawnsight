@@ -38,7 +38,7 @@ fn build_schema() -> Value {
                 "description":"Exact requested positions in ms, returned in chronological order. Replaces window, mode and fps. Increase maxFrames for more than 15."},
             "quality":{"type":"string","enum":["low","standard","high","ultra","original"],"default":"standard",
                 "description":"Width limits 480, 768, 1280, 1920 or native PNG. original excludes width and lossy formats."},
-            "format":{"type":"string","enum":["jpeg","png","webp"],"description":"JPEG unless original quality is requested."},
+            "format":{"type":"string","enum":["jpeg","png"],"description":"JPEG unless original quality is requested."},
             "width":{"type":"integer","minimum":MIN_WIDTH,"maximum":MAX_WIDTH,"description":"Override preset width after cropping. Never enlarges."},
             "crop":{"type":"object","additionalProperties":false,"required":["x","y","width","height"],
                 "description":"Normalized top-left and size in the source frame. Must fit inside [0,1].",
@@ -64,7 +64,6 @@ fn options(args: &Value) -> Result<StillOptions, &'static str> {
         None if width.is_none() => Encoding::Png,
         None | Some(Some("jpeg")) => Encoding::Jpeg,
         Some(Some("png")) => Encoding::Png,
-        Some(Some("webp")) => Encoding::Webp,
         _ => return Err(INVALID),
     };
     if width.is_none() && (encoding != Encoding::Png || args.get("width").is_some()) {

@@ -68,3 +68,16 @@ fn embedded_mkv_and_mp4_subtitles_extract_natively_without_ffmpeg() {
         .iter()
         .any(|cue| cue.text.contains("English · Part 1")));
 }
+
+#[test]
+fn interleaved_audio_and_subtitles_use_full_stream_indices() {
+    let media = player_fixture("dual-audio.mkv");
+    for (index, expected) in [(2, "中文 · 第 1 段"), (4, "English · Part 1")] {
+        let transcript = SubtitleService::load_choice(&media, format!("embedded:{index}")).unwrap();
+        assert_eq!(transcript.stream_index, Some(index));
+        assert_eq!(transcript.cues[0].text, expected);
+    }
+    for index in [0, 1, 3, 19, 42] {
+        assert!(extract_text_subtitle_native(&media, index).is_err());
+    }
+}

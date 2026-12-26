@@ -63,6 +63,13 @@ fn native_probe_inspects_mkv_mp4_webm_without_ffprobe() {
         );
         assert_eq!(subs[0].index, 2);
         assert_eq!(subs[1].index, 4);
+        assert_eq!(subs[0].language.as_deref(), Some("zho"));
+        assert_eq!(subs[0].subtitle_title.as_deref(), Some("中文"));
+        assert_eq!(subs[1].language.as_deref(), Some("eng"));
+        assert_eq!(subs[1].subtitle_title.as_deref(), Some("English"));
+        assert!(subs
+            .iter()
+            .all(|s| s.codec_name.as_deref() == Some("subrip")));
 
         let tracks_mkv = MediaInspector::inspect(player_fixture("tracks.mkv")).expect("tracks.mkv");
         let mkv_subs: Vec<_> = tracks_mkv
@@ -180,4 +187,63 @@ fn native_audio_marks_detect_silence_and_loudness_peaks_without_ffmpeg() {
     assert_eq!(native_peaks, public_peaks);
     assert_eq!(public_peaks.len(), 1);
     assert!((public_peaks[0].at_ms as i64 - 2500).abs() < 600);
+}
+
+#[test]
+fn desktop_resources_and_ci_exclude_external_media_tools() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in [
+        "apps/desktop/src-tauri/tauri.conf.json",
+        "apps/desktop/src-tauri/tauri.linux.conf.json",
+        "apps/desktop/src-tauri/tauri.macos.conf.json",
+        "apps/desktop/src-tauri/tauri.windows.conf.json",
+        ".github/actions/setup-native-tools/action.yml",
+    ] {
+        let body = std::fs::read_to_string(root.join(rel)).expect("packaging manifest");
+        if rel.ends_with(".json") {
+            serde_json::from_str::<serde_json::Value>(&body).expect("valid Tauri configuration");
+        }
+        let lower = body.to_ascii_lowercase();
+        for forbidden in ["ffmpeg", "ffprobe", "libmpv", "native/mpv"] {
+            assert!(!lower.contains(forbidden), "{rel} reintroduces {forbidden}");
+        }
+    }
+}
+
+#[test]
+fn desktop_bundles_current_license_and_alhazen_notice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let desktop = root.join("apps/desktop/src-tauri");
+    let config: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(desktop.join("tauri.conf.json")).expect("desktop manifest"),
+    )
+    .expect("valid desktop manifest");
+    let resources = &config["bundle"]["resources"];
+    for (source, destination, expected) in [
+        (
+            "../../../LICENSE",
+            "licenses/Apache-2.0.txt",
+            "Apache License",
+        ),
+        (
+            "../../../licenses/alhazen-core-NOTICE.txt",
+            "licenses/alhazen-core-NOTICE.txt",
+            "alhazen-core",
+        ),
+        (
+            "../../../THIRD_PARTY_NOTICES.md",
+            "licenses/THIRD_PARTY_NOTICES.md",
+            "Apache",
+        ),
+    ] {
+        assert_eq!(resources[source], destination);
+        let text = std::fs::read_to_string(desktop.join(source)).expect("license resource");
+        assert!(
+            text.contains(expected),
+            "unexpected license resource {source}"
+        );
+    }
+    let license = std::fs::read_to_string(root.join("LICENSE")).expect("Dawnsight license");
+    assert!(license.contains("Version 2.0, January 2004"));
+    assert!(!resources.to_string().contains("Dawnsight-GPL"));
 }

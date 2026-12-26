@@ -224,6 +224,7 @@ fn next_stream_packet(
     {
         demuxer
             .next_packet_for(stream_id)
+            .map(|sample| sample.map(|timed| timed.packet))
             .map_err(|error| MediaError::internal(Some(&format!("alhazen read packet: {error}"))))
     }
     #[cfg(not(alhazen_local_subtitles))]

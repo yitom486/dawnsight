@@ -1,10 +1,38 @@
-# Dawnsight 0.5.5
+# Dawnsight
 
-Dawnsight is distributed under the GNU General Public License version 3.
-See the accompanying GPL text (LICENSE in the repository) for terms and
-the disclaimer of warranty. Third-party software retains its own licenses.
+Dawnsight's own code in this source tree is licensed under the Apache
+License, Version 2.0. See [LICENSE](LICENSE) in the repository or
+`licenses/Apache-2.0.txt` in the application resources. Earlier releases
+distributed under GPLv3 retain their original terms. Third-party software
+retains its own licenses.
 
-## Sources and build instructions
+## Alhazen playback builds
+
+The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
+0.9.2 or a local development fork with subtitle, audio-track and DMA-BUF changes.
+The [Apache-2.0 license](LICENSE) and the
+[upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
+The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.
+
+The Linux Vulkan presenter uses [wgpu and wgpu-hal 31.0.1](https://github.com/gfx-rs/wgpu)
+and [ash 0.38.0+1.3.281](https://crates.io/crates/ash/0.38.0+1.3.281)
+under the Apache-2.0 option of their dual licenses.
+
+The desktop toolchain also includes MPL-2.0 components. The locked Linux
+dependency graph includes cssparser 0.36.0, cssparser-macros 0.6.1,
+dtoa-short 0.3.5, selectors 0.36.1 and option-ext 0.2.0. Their original
+license terms remain in force. See the [MPL-2.0 text](https://mozilla.org/MPL/2.0/)
+and the corresponding source archives on crates.io for
+[cssparser](https://crates.io/crates/cssparser/0.36.0),
+[cssparser-macros](https://crates.io/crates/cssparser-macros/0.6.1),
+[dtoa-short](https://crates.io/crates/dtoa-short/0.3.5),
+[selectors](https://crates.io/crates/selectors/0.36.1) and
+[option-ext](https://crates.io/crates/option-ext/0.2.0).
+
+## Historical media packages for v0.5.5
+
+The following sources and build instructions apply to earlier packages that
+included these tools.
 
 - [Application source, lockfiles and build scripts](https://github.com/yitom486/dawnsight/tree/v0.5.5)
   and [native tool setup](https://github.com/yitom486/dawnsight/tree/v0.5.5/.github/actions/setup-native-tools).

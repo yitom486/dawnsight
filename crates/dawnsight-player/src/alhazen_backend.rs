@@ -3,7 +3,6 @@
 //! Decouples the 60/120fps GPU frame consumer (`AlhazenFrameSource`) from
 //! `PlayerService`'s control mutex so rendering never stalls on IPC commands.
 
-#[cfg(alhazen_local_subtitles)]
 mod embedded;
 
 use std::path::{Path, PathBuf};
@@ -20,6 +19,8 @@ use crate::backend::{NetworkPlaybackOpts, PlaybackBackend, Subtitle, Tracks};
 use crate::error::PlayerError;
 
 struct FrameSlot {
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
     player: Option<Arc<Player>>,
     max_output_size: Option<(u32, u32)>,
 }
@@ -34,6 +35,8 @@ impl AlhazenFrameSource {
     pub(crate) fn new() -> Self {
         Self {
             slot: Arc::new(Mutex::new(FrameSlot {
+                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                importer: None,
                 player: None,
                 max_output_size: None,
             })),
@@ -79,6 +82,27 @@ impl AlhazenFrameSource {
         }
     }
 
+    /// Only request Linux shared pictures when the active presenter can import them.
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    pub fn set_dmabuf_importer(&self, importer: Option<alhazen_core::dmabuf::DmaBufImporter>) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.importer = importer;
+        }
+    }
+
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    fn configure_dmabuf(&self, config: &mut PlayerConfig) {
+        let Some(importer) = self.slot.lock().ok().and_then(|slot| slot.importer.clone()) else {
+            return;
+        };
+        let mut registry = config.registry.as_deref().cloned().unwrap_or_else(|| {
+            alhazen_core::backend::Registry::with_options(&config.ffmpeg, config.prefer_hardware)
+        });
+        registry.set_dmabuf_importer(importer);
+        config.registry = Some(Arc::new(registry));
+        config.frame_formats.insert(0, FrameFormat::DmaBuf);
+    }
+
     fn set_player(&self, player: Option<Arc<Player>>) {
         if let Ok(mut guard) = self.slot.lock() {
             if let (Some(p), Some(size)) = (player.as_ref(), guard.max_output_size) {
@@ -98,7 +122,6 @@ struct AlhazenInner {
     next_event: Option<Box<dyn Fn() -> Option<EngineEvent> + Send>>,
     current_path: Option<String>,
     subtitle: Option<LoadedSubtitle>,
-    #[cfg(alhazen_local_subtitles)]
     embedded: Option<Arc<embedded::EmbeddedTracks>>,
     volume: f64,
     rate: f64,
@@ -125,7 +148,6 @@ impl AlhazenBackend {
                 next_event: None,
                 current_path: None,
                 subtitle: None,
-                #[cfg(alhazen_local_subtitles)]
                 embedded: None,
                 volume: 100.0,
                 rate: 1.0,
@@ -147,25 +169,34 @@ impl AlhazenBackend {
             Source::File(PathBuf::from(target))
         };
 
-        #[cfg(alhazen_local_subtitles)]
         let embedded = match &source {
-            Source::File(path) => FileRevision::read(path)
+            Source::File(path) if cfg!(alhazen_local_subtitles) => FileRevision::read(path)
                 .ok()
                 .map(embedded::EmbeddedTracks::new)
                 .map(Arc::new),
             _ => None,
         };
         let max_output_size = self.frame_source.max_output_size();
-        let make_config = |audio_output| PlayerConfig {
-            autoplay: false,
-            audio_output,
-            prefer_hardware: true,
-            auto_fallback: true,
-            max_output_size,
-            // Prefer planar YUV (GPU shader converts directly with 3x lower bandwidth),
-            // falling back to BGRA automatically when needed.
-            frame_formats: vec![FrameFormat::Yuv, FrameFormat::Bgra],
-            ..Default::default()
+        let make_config = |audio_output| {
+            let config = PlayerConfig {
+                autoplay: false,
+                audio_output,
+                prefer_hardware: true,
+                auto_fallback: true,
+                max_output_size,
+                // Prefer planar YUV (GPU shader converts directly with 3x lower bandwidth),
+                // falling back to BGRA automatically when needed.
+                frame_formats: vec![FrameFormat::Yuv, FrameFormat::Bgra],
+                ..Default::default()
+            };
+
+            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            let config = {
+                let mut config = config;
+                self.frame_source.configure_dmabuf(&mut config);
+                config
+            };
+            config
         };
 
         let player = match Player::open(source.clone(), make_config(self.audio_output.clone())) {
@@ -210,16 +241,12 @@ impl AlhazenBackend {
         guard.player = Some(player);
         guard.next_event = Some(Box::new(move || events.try_recv().ok()));
         guard.current_path = Some(target.to_string());
-        #[cfg(alhazen_local_subtitles)]
-        {
-            guard.embedded = embedded;
-        }
+        guard.embedded = embedded;
         // A new media instance must explicitly select its own track, including replay loads.
         guard.subtitle = None;
         Ok(())
     }
 
-    #[cfg(alhazen_local_subtitles)]
     fn embedded(&self) -> Result<Arc<embedded::EmbeddedTracks>, PlayerError> {
         self.inner
             .lock()
@@ -233,16 +260,7 @@ impl AlhazenBackend {
         let player = self.current_player()?;
         let track = match &selection {
             Subtitle::Sidecar(revision) => Arc::new(load_sidecar(revision)?),
-            #[cfg(alhazen_local_subtitles)]
             Subtitle::Embedded(index) => self.embedded()?.get(*index)?,
-            #[cfg(not(alhazen_local_subtitles))]
-            Subtitle::Embedded(_) => {
-                return Err(PlayerError::new(
-                    crate::PlayerErrorCode::UnsupportedMedia,
-                    "当前播放器暂不支持内嵌字幕，请选择外挂字幕",
-                    None,
-                ))
-            }
         };
         let mut guard = self
             .inner
@@ -406,10 +424,7 @@ impl PlaybackBackend for AlhazenBackend {
             guard.player = None;
             guard.next_event = None;
             guard.current_path = None;
-            #[cfg(alhazen_local_subtitles)]
-            {
-                guard.embedded = None;
-            }
+            guard.embedded = None;
             guard.subtitle = None;
         }
         Ok(())
@@ -680,6 +695,33 @@ mod tests {
 
     const VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek.webm");
     const SRT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek.srt");
+
+    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[test]
+    fn only_request_dmabuf_when_a_renderer_is_attached() {
+        let source = AlhazenFrameSource::new();
+        let config = || PlayerConfig {
+            registry: Some(Arc::new(alhazen_core::backend::Registry::empty())),
+            frame_formats: vec![FrameFormat::Yuv, FrameFormat::Bgra],
+            ..Default::default()
+        };
+        let mut initial = config();
+        source.configure_dmabuf(&mut initial);
+        assert_eq!(initial.frame_formats, [FrameFormat::Yuv, FrameFormat::Bgra]);
+        source.set_dmabuf_importer(Some(alhazen_core::dmabuf::DmaBufImporter::new(
+            |_| None::<()>,
+        )));
+        let mut connected = config();
+        source.configure_dmabuf(&mut connected);
+        assert_eq!(
+            connected.frame_formats,
+            [FrameFormat::DmaBuf, FrameFormat::Yuv, FrameFormat::Bgra]
+        );
+        source.set_dmabuf_importer(None);
+        let mut detached = config();
+        source.configure_dmabuf(&mut detached);
+        assert_eq!(detached.frame_formats, initial.frame_formats);
+    }
 
     #[test]
     fn invalid_selections_preserve_the_active_track() {

@@ -4,7 +4,7 @@
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 
-Dawnsight 采用 [GNU GPL v3](LICENSE)。随包组件的授权与源码见[第三方声明](THIRD_PARTY_NOTICES.md)。
+当前开发分支的 Dawnsight 自有代码采用 [Apache-2.0](LICENSE)。历史版本沿用各自发布时的许可证。第三方组件的授权与源码见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
 它把“播放视频”和“阅读视频内容”放在同一个工作流里：你可以观看本地或在线媒体，打开可检索的字幕文稿，按时间点记录笔记，再在需要时让 AI 基于实际观看进度、字幕台词、画面和剧情档案回答问题。
 
@@ -18,7 +18,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 
 ### 像阅读一样观看视频
 
-- 原生 `libmpv` 播放，支持播放、暂停、跳转、调速、音量、音轨与软硬字幕切换。
+- 使用 Alhazen 原生播放，支持暂停、跳转、调速、音量和外挂文本字幕。本地联调版还支持切换内嵌文本字幕与音轨。
 - 支持本地视频，也支持按需通过 `yt-dlp` 打开在线视频。
 - 自动识别同目录及媒体库中的分集，方便连续观看。
 - 支持全屏 AI 侧栏：点击顶部星形按钮开关对话、拖动分隔条调节宽度，窗口与全屏模式分别记忆宽度，按 `Esc` 优先收起对话。
@@ -47,7 +47,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 - 只有主动发起会话或任务时才按需启动 ACP Agent，不影响普通播放与阅读。
 - 支持 ChatGPT/Codex、Claude、Gemini、Copilot、OpenCode、Cursor、DeepSeek、agy 及自定义命令共 9 种画像，各画像独立保存会话记忆。
 - 按运行时能力提供流式交互卡片（含 `VideoMoment` 与 `FrameStrip`）、模型思考档位、额度查询、表单提问与生成途中文字纠偏；断线重连优先恢复原会话，失败时明确提示新开会话。
-- 支持画面核对：普通对话可分析刚才连续画面、查找本集较早的相似镜头；在「已看问答」中可单次开启「本次允许 AI 查画面」（授权仅对当前问题生效）。支持音视频模态的模型可按授权接收原生音视频片段，不支持时自动回退字幕与截帧。
+- 画面核对使用已授权区间内的原生截帧与字幕。音频片段输出 16 kHz 单声道 WAV。当前版本暂不提供 MP3 或 MP4 片段编码。
 
 ### 媒体库、在线能力与自动更新
 
@@ -88,12 +88,34 @@ Dawnsight 仍在持续开发中。截至 `0.5.3`，原生播放、媒体探测�
 - Bun 1.3.14；
 - Rust stable 与 Windows MSVC C++ Build Tools（Windows）；
 - 对应平台的 WebView 运行时；
-- 播放所需的本地原生依赖。具体维护说明见 [`apps/desktop/src-tauri/native/`](apps/desktop/src-tauri/native/) 下的 README。
+- 对应平台的编译工具与音频开发库，见 [CI 原生构建环境](.github/actions/setup-native-tools/action.yml)。播放、媒体探测和截帧无需安装外部媒体工具。
 
 ```powershell
 bun install --frozen-lockfile
 bun run tauri dev
 ```
+
+### 本地联调 Alhazen
+
+默认构建仍锁定 crates.io 的 `alhazen-core 0.9.2`。要联调内嵌字幕、音轨切换与 Linux 直连，请将本地 Alhazen 提交 `6f460bb` 或兼容版本放在同级目录 `../alhazen-core`，在 Dawnsight 根目录准备以下 `.cargo/alhazen-local.toml`，再运行测试。本地开关需与源码覆盖一起使用。若使用 `60dcf1f`，请去掉 `DAWNSIGHT_LOCAL_DMABUF`，该版本缺少 `DmaBufImporter`、`DmaBufObject::padding_initialized` 和 `Registry::set_dmabuf_importer`。
+
+```toml
+paths = ["../alhazen-core"]
+
+[env]
+DAWNSIGHT_LOCAL_SUBTITLES = "1"
+DAWNSIGHT_LOCAL_AUDIO_TRACKS = "1"
+# 仅在联调源码包含上述 DMA-BUF 接口时启用
+DAWNSIGHT_LOCAL_DMABUF = "1"
+```
+
+```sh
+cargo --config .cargo/alhazen-local.toml test --locked -p dawnsight-media -p dawnsight-subtitle -p dawnsight-player
+```
+
+Linux 直连需要 Vulkan 的 DMA-BUF、外部内存文件描述符和外部队列所有权支持。启动日志 `Vulkan DMA-BUF capability check` 记录设备能力。首次出现 `DMA-BUF picture bound for Vulkan presentation` 时，呈现器已经绑定一帧共享缓冲区。当前支持单对象、线性布局的 SDR NV12 和 P010。带填充的缓冲区要求生产端已初始化填充字节。
+
+设备不支持或拒绝导入时继续使用 YUV/BGRA。可在启动前设置 `DAWNSIGHT_DISABLE_DMABUF=1` 强制使用原路径。只禁用编译开关时应从本地配置移除 `DAWNSIGHT_LOCAL_DMABUF`。默认依赖版本不启用直连。
 
 常用检查：
 
@@ -103,7 +125,7 @@ bun run test
 bun run check:rust
 ```
 
-Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它依次验证已暂存的 libmpv、合成本地 MP4 的播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
+Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它验证 Alhazen 后端初始化、测试 WebM 的本地播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
 
 更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
 

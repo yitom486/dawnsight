@@ -185,6 +185,7 @@ impl VideoSession {
         {
             self.demuxer
                 .next_packet_for(stream_id)
+                .map(|sample| sample.map(|timed| timed.packet))
                 .map_err(|error| MediaError::internal(Some(&format!("alhazen video pkt: {error}"))))
         }
         #[cfg(not(alhazen_local_subtitles))]
@@ -835,8 +836,7 @@ pub fn capture_frames_native(
     Ok(outputs)
 }
 
-/// Native replacement for `stills::capture` (supports `Jpeg` and `Png`; returns `None` for `Webp`
-/// or unsupported codecs so caller may fall back if an external encoder is available).
+/// Native JPEG and PNG capture. Unsupported encodings return None.
 pub fn capture_stills_native(
     media: &Path,
     times: &[u64],

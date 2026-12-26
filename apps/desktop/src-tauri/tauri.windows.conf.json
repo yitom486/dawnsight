@@ -1,8 +1,1 @@
-{
-  "bundle": {
-    "resources": {
-      "native/ffmpeg/ffprobe.exe": "ffmpeg/ffprobe.exe",
-      "native/ffmpeg/ffmpeg.exe": "ffmpeg/ffmpeg.exe"
-    }
-  }
-}
+{}

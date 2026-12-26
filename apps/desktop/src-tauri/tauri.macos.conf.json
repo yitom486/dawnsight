@@ -1,8 +1,1 @@
-{
-  "bundle": {
-    "resources": {
-      "native/ffmpeg/ffprobe": "ffmpeg/ffprobe",
-      "native/ffmpeg/ffmpeg": "ffmpeg/ffmpeg"
-    }
-  }
-}
+{}

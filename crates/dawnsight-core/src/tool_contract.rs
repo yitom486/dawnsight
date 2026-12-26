@@ -398,10 +398,10 @@ impl VideoClipQuality {
 /// Output format options for `dawnsight_capture_audio_clip`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioClipFormat {
-    /// Compact mono MP3 (default, 64kbps @ 24kHz).
-    #[default]
+    /// Legacy wire value. No MP3 encoder is bundled.
     Mp3,
-    /// Uncompressed 16kHz mono PCM WAV for wav-only consumers.
+    /// Uncompressed 16 kHz mono PCM.
+    #[default]
     Wav,
 }
 

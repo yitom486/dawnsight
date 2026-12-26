@@ -1,12 +1,12 @@
-//! Media inspection domain (library crate). Native Alhazen probe runs first,
-//! with optional external `ffprobe` fallback for legacy containers.
+//! Native in-process media inspection and bounded capture.
 
 pub mod alhazen_audio;
 pub mod alhazen_probe;
 pub mod alhazen_video;
 pub mod audio_marks;
 pub mod error;
-pub mod ffprobe;
+#[cfg(test)]
+mod ffprobe;
 pub mod frame_capture;
 pub mod model;
 pub mod process;

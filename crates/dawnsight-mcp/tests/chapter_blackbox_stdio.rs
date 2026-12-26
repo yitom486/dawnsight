@@ -1657,7 +1657,6 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("local chat snapshot");
 
     fs::write(fixture.capture_dir.join("clip.mp4"), b"fixture-mp4-data").expect("mp4 fixture");
-    fs::write(fixture.capture_dir.join("clip.mp3"), b"fixture-mp3-data").expect("mp3 fixture");
     fs::write(fixture.capture_dir.join("clip.wav"), b"RIFFfixture-wav").expect("wav fixture");
 
     let list_names = |driver: &mut McpDriver, log: &mut JsonlLog| -> Vec<String> {
@@ -1676,7 +1675,7 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     assert!(names.contains(&"dawnsight_capture_video_clip".to_string()));
     assert!(names.contains(&"dawnsight_capture_audio_clip".to_string()));
 
-    // 2. Happy paths: video (with quality + audioTrackIndex) & audio (mp3 + wav + default track 0).
+    // 2. Happy paths: video (with quality + audioTrackIndex) & audio (default WAV and explicit track selection).
     let video = chat.call(
         "dawnsight_capture_video_clip",
         json!({
@@ -1703,19 +1702,30 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         .is_some_and(|t| t.contains("quality: high") && t.contains("audioTrackIndex: 0")));
     assert!(!video.to_string().contains("Fixture.Show"));
 
-    let mp3 = chat.call(
+    let default_wav = chat.call(
         "dawnsight_capture_audio_clip",
         json!({ "startMs": 1_000, "endMs": 4_000 }),
-        "audio_clip_mp3",
+        "audio_clip_default_wav",
         &mut log,
     );
-    assert!(!is_tool_error(&mp3), "mp3 clip failed: {mp3}");
-    assert_eq!(mp3["content"][1]["type"], "audio");
-    assert_eq!(mp3["content"][1]["mimeType"], "audio/mpeg");
-    assert_eq!(mp3["content"][1]["data"], "Zml4dHVyZS1tcDMtZGF0YQ==");
-    assert!(mp3["content"][0]["text"]
+    assert!(
+        !is_tool_error(&default_wav),
+        "default_wav clip failed: {default_wav}"
+    );
+    assert_eq!(default_wav["content"][1]["type"], "audio");
+    assert_eq!(default_wav["content"][1]["mimeType"], "audio/wav");
+    assert_eq!(default_wav["content"][1]["data"], "UklGRmZpeHR1cmUtd2F2");
+    assert!(default_wav["content"][0]["text"]
         .as_str()
-        .is_some_and(|t| t.contains("format: mp3") && t.contains("audioTrackIndex: 0")));
+        .is_some_and(|t| t.contains("format: wav") && t.contains("audioTrackIndex: 0")));
+
+    let unsupported = chat.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "startMs": 1_000, "endMs": 4_000, "format": "mp3" }),
+        "audio_clip_unsupported",
+        &mut log,
+    );
+    assert!(is_tool_error(&unsupported));
 
     let wav = chat.call(
         "dawnsight_capture_audio_clip",
@@ -1837,7 +1847,7 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         "codex audio failed: {codex_audio}"
     );
     assert_eq!(codex_audio["content"][1]["type"], "audio");
-    assert_eq!(codex_audio["content"][1]["mimeType"], "audio/mpeg");
+    assert_eq!(codex_audio["content"][1]["mimeType"], "audio/wav");
 
     let mut agy_client = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
     agy_client.modern = false;
@@ -1870,16 +1880,13 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     );
     assert!(!is_tool_error(&agy_audio), "agy audio failed: {agy_audio}");
     assert_eq!(agy_audio["content"][1]["type"], "resource");
-    assert_eq!(
-        agy_audio["content"][1]["resource"]["mimeType"],
-        "audio/mpeg"
-    );
+    assert_eq!(agy_audio["content"][1]["resource"]["mimeType"], "audio/wav");
     assert!(agy_audio["content"][1]["resource"]["uri"]
         .as_str()
-        .is_some_and(|uri| uri.ends_with(".mp3")));
+        .is_some_and(|uri| uri.ends_with(".wav")));
     assert_eq!(
         agy_audio["content"][1]["resource"]["blob"],
-        "Zml4dHVyZS1tcDMtZGF0YQ=="
+        "UklGRmZpeHR1cmUtd2F2"
     );
 
     // 6. Modern MCP 2026-07-28 server/discover returns ttlMs + cacheScope
@@ -1915,7 +1922,7 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     assert_eq!(modern_agy_audio["content"][1]["type"], "resource");
     assert_eq!(
         modern_agy_audio["content"][1]["resource"]["mimeType"],
-        "audio/mpeg"
+        "audio/wav"
     );
 
     log.final_status(chat.turn, "completed", None);

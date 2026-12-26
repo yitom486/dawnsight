@@ -1,4 +1,4 @@
-//! MediaInspector — domain API over ffprobe. No libmpv dependency.
+//! Cached native media inspection.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -7,10 +7,9 @@ use std::time::SystemTime;
 
 use crate::alhazen_probe;
 use crate::error::MediaError;
-use crate::ffprobe;
 use crate::model::MediaInfo;
 
-/// Process-wide probe cache: one ffprobe run per unchanged file.
+/// Process-wide probe cache: one probe per unchanged file.
 /// Open flows hit the same file repeatedly (media panel, subtitle listing,
 /// transcript load); without this a 37-stream file pays ~0.5 s three times.
 static PROBE_CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
@@ -81,40 +80,14 @@ fn cache_put(path: &Path, info: &MediaInfo) {
 pub struct MediaInspector;
 
 impl MediaInspector {
-    /// Uncached probe: tries native Alhazen demuxer first (zero `ffprobe` spawn),
-    /// falling back to external `ffprobe` only for legacy unsupported containers.
+    /// Probe without using the cache. The host resource path is retained for API compatibility.
     pub fn probe_fresh_with(
         path: impl AsRef<Path>,
-        resource_dir: Option<&PathBuf>,
+        _resource_dir: Option<&PathBuf>,
     ) -> Result<MediaInfo, MediaError> {
-        let path = path.as_ref();
-        if !path.is_file() {
-            return Err(MediaError::file_not_found(&path.to_string_lossy()));
-        }
-        #[cfg(alhazen_local_subtitles)]
-        {
-            match alhazen_probe::probe_file(path) {
-                Ok(info) => Ok(info),
-                Err(native_err) => {
-                    tracing::debug!(
-                        path = %path.display(),
-                        details = ?native_err.details,
-                        "native Alhazen probe declined file; trying external ffprobe fallback"
-                    );
-                    ffprobe::probe_file_with(path, resource_dir).map_err(|_| native_err)
-                }
-            }
-        }
-        #[cfg(not(alhazen_local_subtitles))]
-        {
-            match ffprobe::probe_file_with(path, resource_dir) {
-                Ok(info) => Ok(info),
-                Err(_) => alhazen_probe::probe_file(path),
-            }
-        }
+        alhazen_probe::probe_file(path.as_ref())
     }
 
-    /// 打包后版本：传入 Tauri `resource_dir` 以正确定位可选外部 ffprobe。
     pub fn inspect_with(
         path: impl AsRef<Path>,
         resource_dir: Option<&PathBuf>,

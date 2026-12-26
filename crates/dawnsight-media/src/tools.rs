@@ -1,4 +1,4 @@
-//! Shared resolution of project-local FFmpeg tools.
+//! Native inspection readiness, resource paths and legacy test fixture lookup.
 
 use std::path::PathBuf;
 
@@ -119,11 +119,6 @@ fn tool_candidates(
                 paths.push(resources.join("ffmpeg").join(unix_name));
             }
         }
-    }
-
-    // 5. macOS/Linux：系统 PATH（开发机或旧安装的 fallback）
-    if let Ok(p) = which::which(unix_name) {
-        paths.push(p);
     }
 
     paths

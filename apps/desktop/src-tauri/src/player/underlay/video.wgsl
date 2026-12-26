@@ -12,6 +12,10 @@ struct Uniforms {
     // srgb_output: 1 when swapchain texture is *Srgb (convert sRGB -> linear)
     srgb_output: u32,
     _pad: vec2<u32>,
+    size: vec2<u32>,
+    offsets: vec2<u32>,
+    pitches: vec2<u32>,
+    _reserved: vec2<u32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -91,31 +95,41 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
 
-        if u.matrix == 1u {
-            // BT.601
-            rgb = vec3<f32>(
-                y + 1.402 * cr,
-                y - 0.344136 * cb - 0.714136 * cr,
-                y + 1.772 * cb,
-            );
-        } else if u.matrix == 2u {
-            // BT.2020
-            rgb = vec3<f32>(
-                y + 1.4746 * cr,
-                y - 0.164553 * cb - 0.571353 * cr,
-                y + 1.8814 * cb,
-            );
-        } else {
-            // BT.709 (default HD)
-            rgb = vec3<f32>(
-                y + 1.5748 * cr,
-                y - 0.187324 * cb - 0.468124 * cr,
-                y + 1.8556 * cb,
-            );
-        }
-        rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        rgb = convert_yuv(y, cb, cr);
     }
 
+    return output_color(rgb);
+}
+
+fn convert_yuv(y: f32, cb: f32, cr: f32) -> vec3<f32> {
+    var rgb: vec3<f32>;
+    if u.matrix == 1u {
+        // BT.601
+        rgb = vec3<f32>(
+            y + 1.402 * cr,
+            y - 0.344136 * cb - 0.714136 * cr,
+            y + 1.772 * cb,
+        );
+    } else if u.matrix == 2u {
+        // BT.2020
+        rgb = vec3<f32>(
+            y + 1.4746 * cr,
+            y - 0.164553 * cb - 0.571353 * cr,
+            y + 1.8814 * cb,
+        );
+    } else {
+        // BT.709 (default HD)
+        rgb = vec3<f32>(
+            y + 1.5748 * cr,
+            y - 0.187324 * cb - 0.468124 * cr,
+            y + 1.8556 * cb,
+        );
+    }
+    return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn output_color(value: vec3<f32>) -> vec4<f32> {
+    var rgb = value;
     if u.srgb_output == 1u {
         rgb = srgb_to_linear(rgb);
     }

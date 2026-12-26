@@ -6,6 +6,7 @@ edition = "2021"
 
 [dependencies]
 dawnsight-core.workspace = true
+dawnsight-media.workspace = true
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 alhazen-core = { version = "=0.9.2", default-features = false, features = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }

@@ -1,10 +1,5 @@
 //! Per-media text tracks. A separate demuxer keeps extraction off the playback cursor.
 use super::{subtitle_error, FileRevision, PlayerError, SubtitleTrack};
-use alhazen_core::{
-    demux::{probe, ContainerFormat, Demuxer, MatroskaDemuxer, Mp4Demuxer},
-    source::FileSource,
-    subtitle::{extract_track, SubtitleTrackInfo},
-};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -49,32 +44,10 @@ impl EmbeddedTracks {
             return Ok(track);
         }
 
-        let mut source = FileSource::open(&self.file.canonical).map_err(subtitle_error)?;
-        let mut demuxer: Box<dyn Demuxer> = match probe(&mut source).map_err(subtitle_error)? {
-            Some(ContainerFormat::Matroska) => {
-                Box::new(MatroskaDemuxer::open(Box::new(source)).map_err(subtitle_error)?)
-            }
-            Some(ContainerFormat::Mp4) => {
-                Box::new(Mp4Demuxer::open(Box::new(source)).map_err(subtitle_error)?)
-            }
-            _ => return Err(unsupported()),
-        };
-        // The desktop selects an ordinal among ALL streams, including audio and video.
-        // Only the demuxer's own id may be used to match packets.
-        let streams = demuxer.streams();
-        let info = usize::try_from(index)
-            .ok()
-            .and_then(|i| streams.get(i))
-            .and_then(SubtitleTrackInfo::from_stream)
-            .filter(|info| info.is_text())
-            .ok_or_else(unsupported)?;
-        if streams.iter().filter(|s| s.id == info.id).count() != 1 {
-            return Err(unsupported());
-        }
-        let track = extract_track(demuxer.as_mut(), info.id)
+        let ordinal = usize::try_from(index).map_err(|_| unsupported())?;
+        let track = dawnsight_media::alhazen_probe::embedded_text(&self.file.canonical, ordinal)
             .map_err(subtitle_error)?
-            .ok_or_else(unsupported)?
-            .track;
+            .ok_or_else(unsupported)?;
         if track.cues().is_empty() {
             return Err(subtitle_error("no usable embedded cues"));
         }

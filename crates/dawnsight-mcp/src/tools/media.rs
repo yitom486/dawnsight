@@ -233,11 +233,12 @@ fn parse_video_quality(args: &Value) -> Result<VideoClipQuality, String> {
 
 fn parse_audio_format(args: &Value) -> Result<AudioClipFormat, String> {
     match args.get("format") {
-        None | Some(Value::Null) => Ok(AudioClipFormat::Mp3),
+        None | Some(Value::Null) => Ok(AudioClipFormat::default()),
         Some(value) => value
             .as_str()
             .and_then(AudioClipFormat::parse)
-            .ok_or_else(|| "format 仅支持 mp3 或 wav".to_string()),
+            .filter(|format| *format == AudioClipFormat::Wav)
+            .ok_or_else(|| "当前仅支持 WAV 音频片段".to_string()),
     }
 }
 

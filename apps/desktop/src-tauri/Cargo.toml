@@ -56,9 +56,13 @@ cocoa = "0.26"
 objc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
 x11 = { version = "2.21", features = ["xlib"] }
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wgpu = { version = "31", default-features = false, features = ["noop"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }

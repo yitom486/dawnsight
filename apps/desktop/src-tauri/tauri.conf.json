@@ -38,7 +38,8 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "../../../LICENSE": "licenses/Dawnsight-GPL-3.0.txt",
+      "../../../LICENSE": "licenses/Apache-2.0.txt",
+      "../../../licenses/alhazen-core-NOTICE.txt": "licenses/alhazen-core-NOTICE.txt",
       "../../../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
     },
     "icon": [

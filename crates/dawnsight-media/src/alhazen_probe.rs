@@ -15,13 +15,11 @@ use alhazen_core::source::FileSource;
 use crate::error::MediaError;
 use crate::model::{MediaChapter, MediaInfo, MediaStream, StreamKind};
 
-/// Probe a local media file natively using `alhazen-core` (no external `ffprobe`).
-pub fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
+fn open_file(path: &Path) -> Result<(ContainerFormat, Box<dyn demux::Demuxer>), MediaError> {
     if !path.is_file() {
         return Err(MediaError::file_not_found(&path.to_string_lossy()));
     }
 
-    let size_bytes = std::fs::metadata(path).ok().map(|meta| meta.len());
     let mut source = FileSource::open(path)
         .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen open file: {error}"))))?;
     let format = demux::probe(&mut source)
@@ -38,6 +36,42 @@ pub fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
         )
         .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen demux: {error}"))))?;
 
+    Ok((format, demuxer))
+}
+
+/// Extract a Dawnsight stream ordinal on its own cursor. No text is available
+/// for bitmap tracks, non-subtitle streams or builds without embedded support.
+pub fn embedded_text(
+    path: &Path,
+    ordinal: usize,
+) -> Result<Option<alhazen_core::subtitle::SubtitleTrack>, MediaError> {
+    #[cfg(not(alhazen_local_subtitles))]
+    {
+        let _ = (path, ordinal);
+        Ok(None)
+    }
+    #[cfg(alhazen_local_subtitles)]
+    {
+        let (_, mut reader) = open_file(path)?;
+        let Some(id) = subtitle_slots(reader.as_ref())?
+            .get(ordinal)
+            .copied()
+            .flatten()
+            .filter(|info| info.is_text())
+            .map(|info| info.id)
+        else {
+            return Ok(None);
+        };
+        alhazen_core::subtitle::extract_track(reader.as_mut(), id)
+            .map(|result| result.map(|item| item.track))
+            .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen subtitle: {error}"))))
+    }
+}
+
+/// Probe a local media file without touching the playback cursor.
+pub fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
+    let (format, demuxer) = open_file(path)?;
+    let size_bytes = std::fs::metadata(path).ok().map(|meta| meta.len());
     let core_streams = demuxer.streams();
     if core_streams.is_empty() {
         return Err(MediaError::invalid_media(Some(
@@ -63,11 +97,15 @@ pub fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
         _ => None,
     };
 
-    let streams = core_streams
-        .iter()
-        .enumerate()
-        .map(|(ordinal, stream)| map_stream(ordinal as u32, stream, &extra))
-        .collect::<Vec<_>>();
+    #[cfg(alhazen_local_subtitles)]
+    let subtitles = subtitle_slots(demuxer.as_ref())?;
+    let mut streams = Vec::with_capacity(core_streams.len());
+    for (ordinal, stream) in core_streams.iter().enumerate() {
+        let mapped = map_stream(ordinal as u32, stream, &extra);
+        #[cfg(alhazen_local_subtitles)]
+        let mapped = with_subtitle_metadata(mapped, subtitles[ordinal], &extra);
+        streams.push(mapped);
+    }
 
     let mut chapters = extra.chapters;
     fill_chapter_ends(&mut chapters, duration_ms);
@@ -103,20 +141,8 @@ fn map_stream(index: u32, stream: &StreamInfo, extra: &ContainerExtras) -> Media
     let kind = map_kind(stream.kind);
     let (codec_name, codec_long_name) = map_codec(&stream.codec);
 
-    #[cfg(alhazen_local_subtitles)]
-    let (language, subtitle_title, subtitle_forced) =
-        (stream.language.clone(), stream.name.clone(), stream.forced);
-    #[cfg(not(alhazen_local_subtitles))]
-    let (language, subtitle_title, subtitle_forced) = (None, None, false);
-
     let frame_rate = if kind == StreamKind::Video {
         extra.fps_by_track_id.get(&stream.id).copied()
-    } else {
-        None
-    };
-
-    let subtitle_packets = if kind == StreamKind::Subtitle {
-        extra.packets_by_track_id.get(&stream.id).copied()
     } else {
         None
     };
@@ -132,19 +158,82 @@ fn map_stream(index: u32, stream: &StreamInfo, extra: &ContainerExtras) -> Media
         sample_rate: (stream.sample_rate > 0).then_some(stream.sample_rate),
         channels: (stream.channels > 0).then_some(u32::from(stream.channels)),
         bit_rate: None,
-        language,
-        subtitle_title,
-        subtitle_forced,
-        subtitle_packets,
+        language: None,
+        subtitle_title: None,
+        subtitle_forced: false,
+        subtitle_text: false,
+        subtitle_packets: None,
     }
+}
+
+/// Full-list ordinals are persisted in episode selections. Keep the player's
+/// audio/video slots fixed and fill only the subtitle slots in container order.
+/// MP4 stream IDs may sort differently from the file's subtitle order.
+#[cfg(alhazen_local_subtitles)]
+fn subtitle_slots(
+    reader: &dyn demux::Demuxer,
+) -> Result<Vec<Option<&alhazen_core::subtitle::SubtitleTrackInfo>>, MediaError> {
+    let tracks = reader.subtitle_tracks();
+    let mut seen: HashMap<_, _> = tracks.iter().map(|track| (track.id, false)).collect();
+    if seen.len() != tracks.len() {
+        return Err(MediaError::probe_failed(Some(
+            "duplicate subtitle descriptor",
+        )));
+    }
+    let mut ordered = tracks.iter();
+    let mut slots = Vec::with_capacity(reader.streams().len());
+    for stream in reader.streams() {
+        if let Some(found) = seen.get_mut(&stream.id) {
+            if *found || stream.kind != CoreKind::Other {
+                return Err(MediaError::probe_failed(Some(
+                    "conflicting subtitle stream ID",
+                )));
+            }
+            *found = true;
+            slots.push(ordered.next());
+        } else {
+            slots.push(None);
+        }
+    }
+    if ordered.next().is_some() {
+        return Err(MediaError::probe_failed(Some("missing subtitle stream")));
+    }
+    Ok(slots)
+}
+
+#[cfg(alhazen_local_subtitles)]
+fn with_subtitle_metadata(
+    mut stream: MediaStream,
+    info: Option<&alhazen_core::subtitle::SubtitleTrackInfo>,
+    extra: &ContainerExtras,
+) -> MediaStream {
+    use alhazen_core::subtitle::SubtitleCodec;
+    let Some(info) = info else { return stream };
+    let tag = match &info.codec {
+        SubtitleCodec::SubRip => "S_TEXT/UTF8",
+        SubtitleCodec::WebVtt | SubtitleCodec::Mp4WebVtt => "wvtt",
+        SubtitleCodec::Ass => "S_TEXT/ASS",
+        SubtitleCodec::Tx3g => "tx3g",
+        SubtitleCodec::Pgs => "S_HDMV/PGS",
+        SubtitleCodec::Other(raw) => raw.as_str(),
+        _ => "unknown",
+    };
+    let (name, description) = map_other_codec(tag);
+    stream.kind = StreamKind::Subtitle;
+    stream.codec_name = Some(name);
+    stream.codec_long_name = Some(description);
+    stream.language.clone_from(&info.language);
+    stream.subtitle_title.clone_from(&info.name);
+    stream.subtitle_forced = info.forced;
+    stream.subtitle_text = info.is_text();
+    stream.subtitle_packets = extra.packets_by_track_id.get(&info.id).copied();
+    stream
 }
 
 fn map_kind(kind: CoreKind) -> StreamKind {
     match kind {
         CoreKind::Video => StreamKind::Video,
         CoreKind::Audio => StreamKind::Audio,
-        #[cfg(alhazen_local_subtitles)]
-        CoreKind::Subtitle => StreamKind::Subtitle,
         CoreKind::Other => StreamKind::Unknown,
     }
 }
@@ -169,14 +258,6 @@ fn map_codec(codec: &Codec) -> (String, String) {
             let name = pcm_codec_name(*pcm);
             (name.clone(), format!("PCM ({name})"))
         }
-        #[cfg(alhazen_local_subtitles)]
-        Codec::SubRip => ("subrip".into(), "SubRip subtitle".into()),
-        #[cfg(alhazen_local_subtitles)]
-        Codec::WebVtt => ("webvtt".into(), "WebVTT subtitle".into()),
-        #[cfg(alhazen_local_subtitles)]
-        Codec::Ass => ("ass".into(), "ASS (Advanced SSA) subtitle".into()),
-        #[cfg(alhazen_local_subtitles)]
-        Codec::Tx3g => ("mov_text".into(), "3GPP Timed Text subtitle".into()),
         Codec::Other(raw) => map_other_codec(raw),
     }
 }
