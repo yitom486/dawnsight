@@ -6,6 +6,7 @@
 //! eliminating external `ffmpeg` subprocesses across visual pipelines.
 
 pub(crate) mod clip;
+mod fallback;
 pub mod jpeg;
 #[cfg(target_os = "linux")]
 mod nvdec;
@@ -176,11 +177,12 @@ impl VideoSession {
             .cloned()
             .ok_or_else(|| MediaError::internal(Some("no video stream found")))?;
 
-        let decoder = registry
-            .open_video_decoder(&stream, 2, prefs, decoder_order(&stream))
+        let (backend, decoder) = registry
+            .open_video_decoder_except(&stream, 2, prefs, decoder_order(&stream), None)
             .map_err(|error| {
                 MediaError::internal(Some(&format!("alhazen video decoder: {error}")))
             })?;
+        let decoder = fallback::for_startup(backend, decoder, &stream, prefs);
 
         Ok(Self {
             demuxer,

@@ -23,7 +23,7 @@ dirs-sys = { path = "vendor/dirs-sys" }
 dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
-alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "d7ec2bea92af9fee0b65805f7ff04b7b80c2761b", default-features = false }
+alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "73b0c9fe2034edacd7c2ed19124005cfde88dfb5", default-features = false, features = ["native-h26x"] }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }
@@ -43,6 +43,15 @@ opt-level = 3
 
 [profile.dev.package.vp9-mt]
 opt-level = 3
+
+[profile.dev.package.rust_h264]
+opt-level = 2
+
+[profile.dev.package.rusty_h265]
+opt-level = 2
+
+[profile.dev.package.rusty_h265-accel]
+opt-level = 2
 
 # NVDEC also prepares planar YUV frames on the CPU during accurate seeks.
 [profile.dev.package.alhazen-core]

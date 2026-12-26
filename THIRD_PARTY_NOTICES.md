@@ -9,10 +9,17 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b) for subtitles, audio tracks, DMA-BUF and NVDEC presentation.
+0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/73b0c9fe2034edacd7c2ed19124005cfde88dfb5) for subtitles, audio tracks, DMA-BUF, NVDEC presentation and AVC/HEVC software decoding.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.
+
+The native AVC and HEVC software decoders use the following Rust libraries.
+
+- [rust_h264 0.6.1](https://crates.io/crates/rust_h264/0.6.1), copyright 2025 roticv,
+  is used under the Apache-2.0 option of its dual license.
+- [rusty_h265 1.0.0 and rusty_h265-accel 1.0.0](https://github.com/Remade-With-Rust/rusty_h265/tree/ca8c64df8a3d849bd10d75394ae3eb3778b2c23e)
+  by Mata Network are distributed under Apache-2.0. The latter supplies CPU SIMD kernels.
 
 The Linux Vulkan presenter uses [wgpu and wgpu-hal 31.0.1](https://github.com/gfx-rs/wgpu)
 and [ash 0.38.0+1.3.281](https://crates.io/crates/ash/0.38.0+1.3.281)

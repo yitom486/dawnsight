@@ -123,7 +123,7 @@ dependencies = [
 [[package]]
 name = "alhazen-core"
 version = "0.9.2"
-source = "git+https://github.com/yitom486/alhazen-core?rev=d7ec2bea92af9fee0b65805f7ff04b7b80c2761b#d7ec2bea92af9fee0b65805f7ff04b7b80c2761b"
+source = "git+https://github.com/yitom486/alhazen-core?rev=73b0c9fe2034edacd7c2ed19124005cfde88dfb5#73b0c9fe2034edacd7c2ed19124005cfde88dfb5"
 dependencies = [
  "aes",
  "cbc",
@@ -151,7 +151,9 @@ dependencies = [
  "re_mp4",
  "rtrb",
  "rubato",
+ "rust_h264",
  "rusty_aac",
+ "rusty_h265",
  "rusty_mp3",
  "thiserror 2.0.20",
  "ureq",
@@ -4563,6 +4565,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust_h264"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49a852e1544c48fba7d072620420c602f195092e3774655584ef5e4e6fd056a9"
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4695,6 +4703,21 @@ name = "rusty_aac"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e04c29725b2f5c77bdd84f4f2ef65e902714d1b15ffe8afc8e02c3cecb2b680"
+
+[[package]]
+name = "rusty_h265"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f93a33b6d968f1e54c2ff333ce6566a6805f3220253e2e1b7218cf244340d38e"
+dependencies = [
+ "rusty_h265-accel",
+]
+
+[[package]]
+name = "rusty_h265-accel"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "679f76f8d37b64e49d9820245aea31d83d76ddf5e58487b026174066c105ff3b"
 
 [[package]]
 name = "rusty_mp3"

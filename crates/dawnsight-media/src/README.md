@@ -28,6 +28,12 @@ for track in info.streams.iter().filter(|s| s.kind == StreamKind::Subtitle) {
 | [siblings](./siblings.rs) | 同目录视频发现和自然排序 |
 | [tools](./tools.rs) | 原生探测状态、资源目录和旧测试夹具定位 |
 
+## H.264 与 H.265 离线解码
+
+离线取帧与播放器共用 Alhazen 的解码器注册表。平台解码器打开失败时，注册表可以直接选用内置的 Rust 解码器。若打开成功后在输出首帧前报错，或读到文件末尾仍无画面，[启动回退](./alhazen_video/fallback.rs)会把已缓存的压缩包交给软件解码器重试一次。
+
+缓存上限为 32 个包、总计 8 MiB。任一上限被超过或首帧已经交付，当前会话即停止缓存和重试，避免重复输出。跳转时会丢弃旧位置的缓存。
+
 ## 音视频片段
 
 [视频](./alhazen_video/clip.rs)与[音频](./alhazen_audio.rs)只采集半开区间 `[start_ms, end_ms)` 内的数据。视频按解码帧的实际时间戳采样并编码为无声 H.264 MP4。第一帧晚于起点时保留开头的空档，无法确认尾部覆盖时拒绝输出。部分可变帧率视频可能因此无法截取。

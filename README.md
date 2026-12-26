@@ -101,7 +101,9 @@ bun run tauri dev
 
 ### Alhazen 播放内核
 
-工作区统一锁定 [Alhazen d7ec2be](https://github.com/yitom486/alhazen-core/commit/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b)。首次构建时 Cargo 会获取该提交。内嵌文本字幕、音轨切换和以下测试均无需本地源码覆盖。
+工作区统一锁定 [Alhazen 73b0c9f](https://github.com/yitom486/alhazen-core/commit/73b0c9fe2034edacd7c2ed19124005cfde88dfb5)。首次构建时 Cargo 会获取该提交。内嵌文本字幕、音轨切换和以下测试均无需本地源码覆盖。
+
+播放和离线截帧优先使用平台解码器。平台缺少可用的 H.264 或 H.265 解码器时，内置的纯 Rust 解码器可以接手。已用样片验证 H.264 High 10、HEVC Main、Main 10 和 4:4:4。软件解码速度取决于 CPU、分辨率和码流复杂度，不能保证所有设备都能实时播放 4K。公开分发前需单独核对目标地区的编解码专利授权。
 
 ```sh
 cargo test --locked -p dawnsight-media -p dawnsight-subtitle -p dawnsight-player --tests
@@ -128,7 +130,7 @@ bun run check:rust
 
 安装依赖后，`bun run check:licenses` 核对两份锁文件、本机 Cargo 依赖树和 Bun 已安装包的许可声明。可追加 Rust 目标三元组，例如 `bun run check:licenses x86_64-pc-windows-msvc`。前端仍检查本机安装的包。Vite 声明了可选的 Lightning CSS 对等依赖，检查以实际解析的包为准。升级 Tauri 时请复核 [HTML 处理范围](crates/tauri-dom/README.md)和[目录解析补丁](vendor/dirs-sys/README.md)。发布前还须核对实际安装包及随附声明。
 
-Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它验证 Alhazen 后端初始化、测试 WebM 的本地播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。手动触发 CI 可另测公开视频的 `yt-dlp` 解析与播放。真实窗口绘制仍须用安装包测试。
+Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它验证 Alhazen 后端初始化，分别从本地文件和本机 HTTP 服务播放 VP9 WebM、H.264 High 10 MKV 和 HEVC Main 10 MP4，检查画面与播放进度。手动触发 CI 可另测公开视频的 `yt-dlp` 解析与播放。真实窗口绘制仍须用安装包测试。
 
 更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
 
