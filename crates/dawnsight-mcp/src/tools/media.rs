@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -94,7 +94,11 @@ fn workspace_from_snapshot_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位 Agent 工作目录".to_string())
 }
 
-pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Option<Value> {
+pub(crate) fn video_clip(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    cancel: &AtomicBool,
+) -> Option<Value> {
     let anchor = snapshot.anchor.as_ref()?;
     let duration = snapshot_duration_ms(snapshot)?;
     let center = parse_time_center_ms(args, anchor.position_ms, Some(duration));
@@ -108,7 +112,14 @@ pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Optio
     if !media.is_file() {
         return None;
     }
-    let bytes = clip_bytes(media, start, end)?;
+    let bytes = clip_bytes_with_options(
+        media,
+        start,
+        end,
+        VideoClipQuality::Low,
+        DEFAULT_AUDIO_TRACK_INDEX,
+        cancel,
+    )?;
     Some(json!({"isError": false, "content": [
         {"type":"text","text":format!("anchorMs: {}, startMs: {start}, endMs: {end}", anchor.position_ms)},
         {"type":"resource","resource":{
@@ -116,17 +127,6 @@ pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Optio
             "mimeType":"video/mp4","blob":STANDARD.encode(bytes)
         }}
     ]}))
-}
-
-fn clip_bytes(media: &std::path::Path, start: u64, end: u64) -> Option<Vec<u8>> {
-    clip_bytes_with_options(
-        media,
-        start,
-        end,
-        VideoClipQuality::Low,
-        DEFAULT_AUDIO_TRACK_INDEX,
-        &AtomicBool::new(false),
-    )
 }
 
 fn clip_bytes_with_options(
@@ -167,6 +167,7 @@ fn audio_clip_bytes(
     end: u64,
     format: AudioClipFormat,
     audio_track_index: u32,
+    cancel: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
@@ -184,7 +185,7 @@ fn audio_clip_bytes(
         AudioClipFormat::Mp3 => AudioClipEncoding::Mp3,
         AudioClipFormat::Wav => AudioClipEncoding::Wav,
     };
-    dawnsight_media::frame_capture::capture_audio_clip(
+    dawnsight_media::frame_capture::capture_audio_clip_cancellable(
         media,
         start,
         end,
@@ -192,6 +193,7 @@ fn audio_clip_bytes(
             encoding,
             audio_track_index,
         },
+        || cancel.load(Ordering::Acquire),
     )
     .map_err(|_| "无法截取当前媒体音频片段，请确认对应音轨存在".to_string())
 }
@@ -282,13 +284,6 @@ impl AudioDeliveryMode {
     }
 }
 
-pub(crate) fn capture_video_clip_tool(
-    snapshot: &DawnsightMcpSnapshot,
-    args: &Value,
-) -> Result<Value, String> {
-    capture_video_clip_cancellable(snapshot, args, &AtomicBool::new(false))
-}
-
 pub(crate) fn capture_video_clip_cancellable(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
@@ -362,6 +357,7 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
     delivery: AudioDeliveryMode,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     if snapshot.online.is_some() {
         return Err("在线视频暂不支持截取本地音频片段，请改用字幕".to_string());
@@ -395,7 +391,8 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
     )
     .map_err(|error| map_clip_interval_error(error, AUDIO_CLIP_MAX_DURATION_SEC))?;
 
-    let bytes = audio_clip_bytes(media, start_ms, end_ms, format, audio_track_index)?;
+    let bytes = audio_clip_bytes(media, start_ms, end_ms, format, audio_track_index, cancel)?;
+    super::check_cancelled(cancel)?;
     let byte_len = bytes.len();
     let encoded = STANDARD.encode(bytes);
     let media_block = match delivery {
@@ -436,11 +433,12 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
 /// Non-semantic audio signals around a time point (P7-M2): silence intervals
 /// and loudness-spike candidates. Never laughter/applause/music labels —
 /// the detectors cannot distinguish them (review decision).
-pub(super) fn audio_marks(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Result<Value, String> {
-    use dawnsight_media::audio_marks::{
-        detect_loudness_peaks, detect_silence, DEFAULT_SILENCE_MIN_SEC, DEFAULT_SILENCE_NOISE_DB,
-    };
-
+pub(super) fn audio_marks(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
+    use dawnsight_media::audio_marks::AudioMarks;
     let anchor = require_anchor(snapshot)?;
     let media_path = PathBuf::from(&anchor.media_path);
     if !media_path.is_file() {
@@ -451,25 +449,17 @@ pub(super) fn audio_marks(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Resu
     // Same window language as the transcript tools; audio-only decode is cheap
     // but still bounded (300 s per side, default 60/60).
     let (before_sec, after_sec) = parse_window_args(args, 60, 60);
-    let from_sec = center_ms.saturating_sub(before_sec.saturating_mul(1000) as u64) as f64 / 1000.0;
-    let to_sec = match duration_ms {
-        Some(duration) => {
-            ((center_ms + after_sec.saturating_mul(1000) as u64).min(duration)) as f64 / 1000.0
-        }
-        None => center_ms as f64 / 1000.0 + after_sec as f64,
-    };
-    if to_sec <= from_sec {
+    let from_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
+    let to_ms = center_ms
+        .saturating_add(u64::from(after_sec) * 1000)
+        .min(duration_ms.unwrap_or(u64::MAX));
+    if to_ms <= from_ms {
         return Err("音频分析时间窗无效".to_string());
     }
-    let silences = detect_silence(
-        &media_path,
-        from_sec,
-        to_sec,
-        DEFAULT_SILENCE_NOISE_DB,
-        DEFAULT_SILENCE_MIN_SEC,
-    )
-    .map_err(|_| "无法分析当前媒体音频".to_string())?;
-    let peaks = detect_loudness_peaks(&media_path, from_sec, to_sec)
+    let AudioMarks { silences, peaks } =
+        dawnsight_media::alhazen_audio::analyze_audio_window(&media_path, from_ms, to_ms, || {
+            cancel.load(Ordering::Acquire)
+        })
         .map_err(|_| "无法分析当前媒体音频".to_string())?;
     Ok(json!({
         "content": [{
@@ -536,6 +526,7 @@ pub(crate) fn seek_control_paths() -> Result<(PathBuf, PathBuf), String> {
 pub(super) fn seek_playback(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     // 播放器在主 GUI 进程：本工具把跳转请求写入会话控制文件，由宿主
     // watcher 消费并写回执；这里只做参数校验、下发与限时确认。
@@ -575,6 +566,7 @@ pub(super) fn seek_playback(
         "nonce": nonce,
         "requestedAtMs": now_ms,
     });
+    super::check_cancelled(cancel)?;
     fs::write(
         &control_path,
         serde_json::to_string(&request).map_err(|error| error.to_string())?,
@@ -584,6 +576,7 @@ pub(super) fn seek_playback(
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(SEEK_CONFIRM_TIMEOUT_MS);
     loop {
+        super::check_cancelled(cancel)?;
         std::thread::sleep(std::time::Duration::from_millis(SEEK_POLL_INTERVAL_MS));
         if let Ok(text) = fs::read_to_string(&result_path) {
             if let Ok(value) = serde_json::from_str::<Value>(&text) {

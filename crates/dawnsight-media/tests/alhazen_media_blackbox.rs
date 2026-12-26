@@ -190,6 +190,55 @@ fn native_audio_marks_detect_silence_and_loudness_peaks_without_ffmpeg() {
 }
 
 #[test]
+fn shared_audio_window_matches_separate_detectors_and_stops_on_cancel() {
+    use dawnsight_media::alhazen_audio::analyze_audio_window;
+    use std::cell::Cell;
+    let dir = tempfile::tempdir().unwrap();
+    for rate in [16_000_u32, 44_100, 48_000] {
+        let wav = dir.path().join(format!("{rate}.wav"));
+        let pcm: Vec<_> = (0..rate * 4)
+            .map(|n| {
+                let t = n as f32 / rate as f32;
+                let a = if (1.0..2.0).contains(&t) {
+                    0.0
+                } else if (2.4..3.2).contains(&t) {
+                    0.82
+                } else {
+                    // The background RMS must stay above the -30 dB silence threshold.
+                    0.08
+                };
+                a * (TAU * 440.0 * t).sin()
+            })
+            .collect();
+        std::fs::write(&wav, encode_wav_pcm16_mono(&pcm, rate).unwrap()).unwrap();
+        let combined = analyze_audio_window(&wav, 137, 3919, || false).unwrap();
+        assert_eq!(
+            combined.silences,
+            detect_silence(&wav, 0.137, 3.919, -30, 0.5).unwrap()
+        );
+        assert_eq!(
+            combined.peaks,
+            detect_loudness_peaks(&wav, 0.137, 3.919).unwrap()
+        );
+        assert_eq!(combined.silences.len(), 1);
+        assert!(combined.silences[0].start_ms.abs_diff(1000) < 40);
+        assert!(combined.silences[0].end_ms.abs_diff(2000) < 40);
+        assert!(combined
+            .peaks
+            .iter()
+            .any(|p| (2300..=3500).contains(&p.at_ms)));
+        let polls = Cell::new(0);
+        let cancelled = analyze_audio_window(&wav, 137, 3919, || {
+            polls.set(polls.get() + 1);
+            polls.get() >= 4
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(polls.get(), 4);
+        assert!(analyze_audio_window(&wav, 3919, 137, || false).is_err());
+    }
+}
+
+#[test]
 fn desktop_resources_and_ci_exclude_external_media_tools() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for rel in [

@@ -4,6 +4,7 @@
 //! Uses only permissively licensed pure-Rust / OS decoders (`ffmpeg-cli` is disabled),
 //! eliminating external `ffmpeg` subprocesses for ASR, audio marks, and WAV clips.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,7 +13,9 @@ use alhazen_core::demux::{self, Demuxer, StreamKind};
 use alhazen_core::source::FileSource;
 use alhazen_core::{FfmpegConfig, Source};
 
-use crate::audio_marks::{EnergyPeak, SilenceMark};
+use crate::audio_marks::{
+    AudioMarks, EnergyPeak, SilenceMark, DEFAULT_SILENCE_MIN_SEC, DEFAULT_SILENCE_NOISE_DB,
+};
 use crate::error::MediaError;
 
 const MAX_AUDIO_SAMPLES: usize = 48_000 * 60 * 60 * 4; // safety cap (~4h @ 48kHz mono)
@@ -26,9 +29,27 @@ pub fn decode_mono_f32(
     target_rate: Option<u32>,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Vec<f32>, u32), MediaError> {
+    let (samples, rate) = decode_source_mono(media_path, audio_track_index, range_ms, &cancelled)?;
+    let target = target_rate.unwrap_or(rate);
+    let samples = at_rate(Cow::Owned(samples), rate, target, range_ms, &cancelled)?;
+    Ok((samples.into_owned(), target))
+}
+
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), MediaError> {
     if cancelled() {
-        return Err(MediaError::internal(Some("audio extraction cancelled")));
+        Err(MediaError::internal(Some("audio processing cancelled")))
+    } else {
+        Ok(())
     }
+}
+
+fn decode_source_mono(
+    media_path: &Path,
+    audio_track_index: u32,
+    range_ms: Option<(u64, u64)>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Vec<f32>, u32), MediaError> {
+    check_cancelled(cancelled)?;
     if !media_path.is_file() {
         return Err(MediaError::file_not_found(&media_path.to_string_lossy()));
     }
@@ -99,6 +120,7 @@ pub fn decode_mono_f32(
                     mono: &mut Vec<f32>,
                     next_pts_ns: &mut Option<u128>|
      -> Result<bool, MediaError> {
+        check_cancelled(cancelled)?;
         let rate = buf.rate.max(1);
         if *src_rate == 0 {
             *src_rate = rate;
@@ -152,10 +174,7 @@ pub fn decode_mono_f32(
 
     let mut reached_end = false;
     while !reached_end {
-        if cancelled() {
-            return Err(MediaError::internal(Some("audio extraction cancelled")));
-        }
-        let Some(packet) = next_stream_packet(demuxer.as_mut(), stream.id)? else {
+        let Some(packet) = next_stream_packet(demuxer.as_mut(), stream.id, cancelled)? else {
             break;
         };
         if let Some(limit_ns) = stop_after_ns {
@@ -194,32 +213,72 @@ pub fn decode_mono_f32(
         )));
     }
 
-    let out_rate = target_rate.unwrap_or(src_rate);
-    let samples = if out_rate != src_rate {
-        resample_mono(&mono, src_rate, out_rate)
+    Ok((mono, src_rate))
+}
+
+// Resample directly from the source for each analysis rate. In particular,
+// never route 44.1 kHz audio through a second resampling step. Borrow data
+// already at the requested rate, including large 48 kHz windows.
+fn at_rate<'a>(
+    mono: Cow<'a, [f32]>,
+    src_rate: u32,
+    out_rate: u32,
+    range_ms: Option<(u64, u64)>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Cow<'a, [f32]>, MediaError> {
+    check_cancelled(cancelled)?;
+    let mut samples = if out_rate != src_rate {
+        Cow::Owned(resample_cancellable(&mono, src_rate, out_rate, cancelled)?)
     } else {
         mono
     };
-
-    // Enforce exact sample count cap for bounded windows so WAV length matches requested span.
-    let samples = if let Some((start_ms, end_ms)) = range_ms {
+    if let Some((start_ms, end_ms)) = range_ms {
         let max_len = ((end_ms - start_ms) as u128 * u128::from(out_rate) / 1000) as usize;
-        if samples.len() > max_len && max_len > 0 {
-            samples[..max_len].to_vec()
-        } else {
-            samples
+        if max_len > 0 && samples.len() > max_len {
+            match &mut samples {
+                Cow::Owned(values) => values.truncate(max_len),
+                Cow::Borrowed(values) => *values = &values[..max_len],
+            }
         }
-    } else {
-        samples
-    };
+    }
+    Ok(samples)
+}
 
-    Ok((samples, out_rate))
+/// Decode the selected interval once for both detectors. Samples never outlive
+/// the request and no playback session, seek state or cross-turn cache is used.
+pub fn analyze_audio_window(
+    media_path: &Path,
+    from_ms: u64,
+    to_ms: u64,
+    cancelled: impl Fn() -> bool,
+) -> Result<AudioMarks, MediaError> {
+    let range = Some((from_ms, to_ms));
+    let (source, rate) = decode_source_mono(media_path, 0, range, &cancelled)?;
+    let from_sec = from_ms as f64 / 1000.0;
+    let silences = {
+        let samples = at_rate(Cow::Borrowed(&source), rate, 16_000, range, &cancelled)?;
+        detect_silence_in_pcm(
+            &samples,
+            16_000,
+            from_sec,
+            to_ms as f64 / 1000.0,
+            DEFAULT_SILENCE_NOISE_DB,
+            DEFAULT_SILENCE_MIN_SEC,
+        )
+    };
+    let samples = at_rate(Cow::Owned(source), rate, 48_000, range, &cancelled)?;
+    let momentary = momentary_loudness(&samples, 48_000, &cancelled)?;
+    check_cancelled(&cancelled)?;
+    let peaks = crate::audio_marks::pick_peaks(&momentary, from_sec);
+    Ok(AudioMarks { silences, peaks })
 }
 
 fn next_stream_packet(
     demuxer: &mut dyn Demuxer,
     stream_id: u32,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<demux::Packet>, MediaError> {
+    check_cancelled(cancelled)?;
     #[cfg(alhazen_local_subtitles)]
     {
         demuxer
@@ -233,6 +292,7 @@ fn next_stream_packet(
             .next_packet()
             .map_err(|error| MediaError::internal(Some(&format!("alhazen read packet: {error}"))))?
         {
+            check_cancelled(cancelled)?;
             if packet.stream == stream_id {
                 return Ok(Some(packet));
             }
@@ -264,8 +324,17 @@ fn mix_to_mono(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) -> Resu
 /// Resample mono `f32` audio with anti-aliased decimation (box average when downsampling)
 /// and linear interpolation. Clean, deterministic, and dependency-free.
 pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
+    resample_cancellable(input, src_rate, dst_rate, &|| false).unwrap_or_default()
+}
+
+fn resample_cancellable(
+    input: &[f32],
+    src_rate: u32,
+    dst_rate: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, MediaError> {
     if input.is_empty() || src_rate == 0 || dst_rate == 0 || src_rate == dst_rate {
-        return input.to_vec();
+        return Ok(input.to_vec());
     }
     let ratio = f64::from(src_rate) / f64::from(dst_rate);
     let out_len = ((input.len() as f64) / ratio).round().max(1.0) as usize;
@@ -274,6 +343,9 @@ pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     if ratio > 1.0 {
         // Downsampling: integrate over each output bin [start, end) to prevent aliasing.
         for i in 0..out_len {
+            if i % 4096 == 0 {
+                check_cancelled(cancelled)?;
+            }
             let start = i as f64 * ratio;
             let end = ((i + 1) as f64 * ratio).min(input.len() as f64);
             let idx0 = start.floor() as usize;
@@ -302,6 +374,9 @@ pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
         // Upsampling: linear interpolation.
         let last = input.len() - 1;
         for i in 0..out_len {
+            if i % 4096 == 0 {
+                check_cancelled(cancelled)?;
+            }
             let pos = i as f64 * ratio;
             let idx = (pos.floor() as usize).min(last);
             let next = (idx + 1).min(last);
@@ -309,7 +384,7 @@ pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
             out.push(input[idx] * (1.0 - frac) + input[next] * frac);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Encode mono `f32` samples as a metadata-free 16-bit PCM RIFF/WAVE payload.
@@ -352,8 +427,9 @@ pub fn extract_wav_16k_mono_bytes(
         audio_track_index,
         range_ms,
         Some(16_000),
-        cancelled,
+        &cancelled,
     )?;
+    check_cancelled(&cancelled)?;
     encode_wav_pcm16_mono(&samples, rate)
 }
 
@@ -507,8 +583,17 @@ pub fn detect_loudness_peaks_native(
 
 /// ITU-R BS.1770-4 K-weighted 400ms momentary loudness (100ms hop) at 48kHz.
 pub fn bs1770_momentary_lufs_48k(samples: &[f32], rate: u32) -> Vec<(f64, f64)> {
+    momentary_loudness(samples, rate, &|| false).unwrap_or_default()
+}
+
+fn momentary_loudness(
+    samples: &[f32],
+    rate: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<(f64, f64)>, MediaError> {
+    check_cancelled(cancelled)?;
     if samples.is_empty() || rate == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // Exact ITU-R BS.1770-4 Table 1 & 2 biquad coefficients at 48 kHz.
     let mut stage1 = Biquad::new(
@@ -520,20 +605,20 @@ pub fn bs1770_momentary_lufs_48k(samples: &[f32], rate: u32) -> Vec<(f64, f64)> 
     );
     let mut stage2 = Biquad::new(1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621);
 
-    let mut weighted_sq = Vec::with_capacity(samples.len());
-    for &s in samples {
-        let y = stage2.process(stage1.process(f64::from(s)));
-        weighted_sq.push(y * y);
+    let win = ((u64::from(rate) * 400) / 1000).max(1) as usize;
+    let hop = ((u64::from(rate) * 100) / 1000).max(1) as usize;
+    if samples.len() < win {
+        return Ok(Vec::new());
     }
-
-    let win = ((u64::from(rate) * 400) / 1000).max(1) as usize; // 400ms
-    let hop = ((u64::from(rate) * 100) / 1000).max(1) as usize; // 100ms
-    if weighted_sq.len() < win {
-        return Vec::new();
-    }
-
+    // Only retain the current 400 ms. Preserve the running sum order:
+    // first remove the complete outgoing hop, then add the incoming hop.
+    let mut square = |s: &f32| {
+        let y = stage2.process(stage1.process(f64::from(*s)));
+        y * y
+    };
+    let mut ring: Vec<f64> = samples[..win].iter().map(&mut square).collect();
     let mut out = Vec::new();
-    let mut sum: f64 = weighted_sq[..win].iter().sum();
+    let mut sum: f64 = ring.iter().sum();
     let mut pos = 0usize;
     loop {
         let mean_sq = sum / win as f64;
@@ -546,19 +631,22 @@ pub fn bs1770_momentary_lufs_48k(samples: &[f32], rate: u32) -> Vec<(f64, f64)> 
         out.push((end_time_sec, lufs));
 
         let next = pos + hop;
-        if next + win > weighted_sq.len() {
+        if next + win > samples.len() {
             break;
         }
-        for &v in &weighted_sq[pos..next] {
-            sum -= v;
+        check_cancelled(cancelled)?;
+        for i in pos..next {
+            sum -= ring[i % win];
         }
-        for &v in &weighted_sq[pos + win..next + win] {
+        for i in pos..next {
+            let v = square(&samples[i + win]);
+            ring[i % win] = v;
             sum += v;
         }
         sum = sum.max(0.0);
         pos = next;
     }
-    out
+    Ok(out)
 }
 
 struct Biquad {

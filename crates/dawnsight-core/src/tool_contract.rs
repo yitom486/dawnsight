@@ -74,6 +74,21 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_WATCHED_FRAME,
 ];
 
+/// Explicitly scoped chapter work. New chat tools must not become chapter
+/// capabilities by default. Screenshots go through the scoped evidence writer.
+pub const CHAPTER_TASK_TOOLS: &[&str] = &[
+    TOOL_PLAYBACK_CONTEXT,
+    TOOL_TRANSCRIPT_WINDOW,
+    TOOL_SEARCH_TRANSCRIPT,
+    TOOL_COLLECT_CHAPTER_EVIDENCE,
+    TOOL_QUERY_STORY,
+    TOOL_RECORD_STORY_MEMORY,
+    TOOL_CREATE_CHAPTER_OUTLINE,
+    TOOL_CAPTURE_CHAPTER_EVIDENCE,
+    TOOL_UPDATE_CHAPTER_DRAFT,
+    TOOL_FINALIZE_CHAPTER_TASK,
+];
+
 /// Number of known tools (locked: adding a tool is a contract change).
 pub const TOOL_COUNT: usize = 25;
 

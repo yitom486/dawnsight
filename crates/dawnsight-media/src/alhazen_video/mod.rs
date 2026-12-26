@@ -688,6 +688,9 @@ pub fn extract_frames_at_timestamps(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<RgbFrame>, MediaError> {
+    if cancelled() {
+        return Err(MediaError::internal(Some("frame capture cancelled")));
+    }
     if times_ms.is_empty() {
         return Ok(Vec::new());
     }
@@ -802,6 +805,7 @@ pub fn capture_frames_native(
     output_dir: &Path,
     max_width: u32,
     timeout: Duration,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Vec<PathBuf>, MediaError> {
     if sample_times_sec.is_empty() {
         return Ok(Vec::new());
@@ -810,7 +814,7 @@ pub fn capture_frames_native(
         .iter()
         .map(|&s| (s.max(0.0) * 1000.0).round() as u64)
         .collect();
-    let decoded = extract_frames_at_timestamps(media_path, &times_ms, timeout, || false)?;
+    let decoded = extract_frames_at_timestamps(media_path, &times_ms, timeout, &cancelled)?;
     std::fs::create_dir_all(output_dir)
         .map_err(|error| MediaError::internal(Some(&format!("create capture dir: {error}"))))?;
 
@@ -818,6 +822,9 @@ pub fn capture_frames_native(
     let quality = jpeg::ffmpeg_q_to_jpeg_quality(5);
     let mut outputs = Vec::with_capacity(decoded.len());
     for (index, frame) in decoded.iter().enumerate() {
+        if cancelled() {
+            return Err(MediaError::internal(Some("frame capture cancelled")));
+        }
         let scaled = downscale_rgb_fit(
             &mut resizer,
             frame,
@@ -828,6 +835,9 @@ pub fn capture_frames_native(
         )
         .ok_or_else(|| MediaError::internal(Some("resize frame failed")))?;
         let bytes = jpeg::encode_rgb24(&scaled.data, scaled.width, scaled.height, quality)?;
+        if cancelled() {
+            return Err(MediaError::internal(Some("frame capture cancelled")));
+        }
         let output = output_dir.join(format!("frame-{index:02}.jpg"));
         std::fs::write(&output, bytes)
             .map_err(|error| MediaError::internal(Some(&format!("write frame jpeg: {error}"))))?;
@@ -843,6 +853,7 @@ pub fn capture_stills_native(
     options: &crate::frame_capture::stills::StillOptions,
     mut remaining: usize,
     timeout: Duration,
+    cancelled: impl Fn() -> bool,
 ) -> Option<Result<Vec<Vec<u8>>, crate::frame_capture::stills::StillError>> {
     use crate::frame_capture::stills::{Encoding, StillError};
     if options.encoding == Encoding::Webp {
@@ -851,12 +862,15 @@ pub fn capture_stills_native(
     if times.is_empty() {
         return Some(Ok(Vec::new()));
     }
-    let decoded = extract_frames_at_timestamps(media, times, timeout, || false).ok()?;
+    let decoded = extract_frames_at_timestamps(media, times, timeout, &cancelled).ok()?;
     let mut resizer = Resizer::new();
     let mut out = Vec::with_capacity(decoded.len());
     let jpeg_quality = jpeg::ffmpeg_q_to_jpeg_quality(options.jpeg_q);
 
     for frame in decoded {
+        if cancelled() {
+            return Some(Err(StillError::Capture));
+        }
         let cropped = match options.crop {
             Some(crop) => match crop_rgb_normalized(&frame, crop) {
                 Some(c) => c,
@@ -1043,7 +1057,16 @@ pub fn window_cuts_native(
     start: u64,
     end: u64,
     threshold: f32,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u64>, MediaError> {
+    let check_cancelled = || {
+        if cancelled() {
+            Err(MediaError::internal(Some("scene detection cancelled")))
+        } else {
+            Ok(())
+        }
+    };
+    check_cancelled()?;
     let span = end
         .checked_sub(start)
         .filter(|&s| s > 0 && s <= 14_000)
@@ -1084,6 +1107,7 @@ pub fn window_cuts_native(
     };
 
     while !reached_end {
+        check_cancelled()?;
         if started.elapsed() >= timeout {
             return Err(MediaError::internal(Some("window cuts timed out")));
         }
@@ -1099,6 +1123,7 @@ pub fn window_cuts_native(
         while let Some(frame) = session.decoder.receive_frame().map_err(|error| {
             MediaError::internal(Some(&format!("alhazen window scene receive: {error}")))
         })? {
+            check_cancelled()?;
             if let Some(rgb) = session.frame_to_rgb(&frame) {
                 if process(rgb) {
                     reached_end = true;
@@ -1112,6 +1137,7 @@ pub fn window_cuts_native(
         while let Some(frame) = session.decoder.receive_frame().map_err(|error| {
             MediaError::internal(Some(&format!("alhazen window scene flush: {error}")))
         })? {
+            check_cancelled()?;
             if let Some(rgb) = session.frame_to_rgb(&frame) {
                 if process(rgb) {
                     break;

@@ -43,7 +43,18 @@ pub enum StillError {
 
 /// At most one bounded window is decoded for scene detection, even for multi-hour inputs.
 pub fn window_cuts(media: &Path, start: u64, end: u64, threshold: f32) -> Vec<u64> {
-    crate::alhazen_video::window_cuts_native(media, start, end, threshold).unwrap_or_default()
+    window_cuts_cancellable(media, start, end, threshold, || false)
+}
+
+pub fn window_cuts_cancellable(
+    media: &Path,
+    start: u64,
+    end: u64,
+    threshold: f32,
+    cancelled: impl Fn() -> bool,
+) -> Vec<u64> {
+    crate::alhazen_video::window_cuts_native(media, start, end, threshold, cancelled)
+        .unwrap_or_default()
 }
 
 pub fn capture(
@@ -52,8 +63,25 @@ pub fn capture(
     options: &StillOptions,
     remaining: usize,
 ) -> Result<Vec<Vec<u8>>, StillError> {
-    crate::alhazen_video::capture_stills_native(media, times, options, remaining, CAPTURE_TIMEOUT)
-        .ok_or(StillError::Capture)?
+    capture_cancellable(media, times, options, remaining, || false)
+}
+
+pub fn capture_cancellable(
+    media: &Path,
+    times: &[u64],
+    options: &StillOptions,
+    remaining: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<Vec<u8>>, StillError> {
+    crate::alhazen_video::capture_stills_native(
+        media,
+        times,
+        options,
+        remaining,
+        CAPTURE_TIMEOUT,
+        cancelled,
+    )
+    .ok_or(StillError::Capture)?
 }
 
 /// First presented frame at or after a requested point, strictly before

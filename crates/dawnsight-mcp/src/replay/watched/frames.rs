@@ -63,12 +63,15 @@ impl Drop for Exchange {
 
 // Use the existing private evidence directory and atomic publication. The
 // per-call nonce is generated here, never constructed from model arguments.
-pub(super) fn request(frame: FrameRequest) -> Result<Value, String> {
+pub(super) fn request(frame: FrameRequest, cancelled: impl Fn() -> bool) -> Result<Value, String> {
     let catalog = PathBuf::from(std::env::var_os(crate::CONTEXT_FILE_ENV).ok_or(EXPIRED)?);
     let dir = catalog.parent().ok_or(EXPIRED)?;
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| UNAVAILABLE)?;
     let paths = Exchange::new(dir, &format!("{:032x}", u128::from_le_bytes(bytes)));
+    if cancelled() {
+        return Err(EXPIRED.into());
+    }
     fs::write(
         &paths.staging,
         serde_json::to_vec(&frame).map_err(|_| UNAVAILABLE)?,
@@ -77,7 +80,7 @@ pub(super) fn request(frame: FrameRequest) -> Result<Value, String> {
     .map_err(|_| EXPIRED)?;
     let started = Instant::now();
     loop {
-        if !catalog.is_file() || started.elapsed() >= Duration::from_secs(30) {
+        if cancelled() || !catalog.is_file() || started.elapsed() >= Duration::from_secs(30) {
             return Err(EXPIRED.into());
         }
         if paths.result.is_file() {
@@ -115,6 +118,14 @@ impl FrameInbox {
         catalog: &Path,
         mut capture: impl FnMut(&FrameRequest) -> Option<Vec<u8>>,
     ) -> io::Result<()> {
+        self.poll_cancellable(catalog, |frame, _| capture(frame))
+    }
+
+    pub fn poll_cancellable(
+        &mut self,
+        catalog: &Path,
+        mut capture: impl FnMut(&FrameRequest, &dyn Fn() -> bool) -> Option<Vec<u8>>,
+    ) -> io::Result<()> {
         if !catalog.is_file() {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -125,29 +136,52 @@ impl FrameInbox {
             let Some(id) = name.to_str().and_then(|s| s.strip_prefix("ask-")) else {
                 continue;
             };
-            if id.len() != 32
-                || !id.bytes().all(|b| b.is_ascii_hexdigit())
-                || !entry.file_type()?.is_file()
-            {
+            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 continue;
             }
-            if entry.metadata()?.len() > 1024 {
+            // A child retracts its own ask file on cancellation. Keep it
+            // during capture so the host decoder can stop mid-request too.
+            let pending = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) if meta.is_file() => meta,
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            if meta.len() > 1024 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let data = fs::read(entry.path())?;
-            fs::remove_file(entry.path())?;
+            let data = match fs::read(&pending) {
+                Ok(data) => data,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let cancelled = || !pending.is_file() || !catalog.is_file();
             let answer = if self.count >= 6 {
                 LIMIT.to_vec()
             } else {
                 let frame: FrameRequest = serde_json::from_slice(&data)?;
                 self.count += 1;
-                capture(&frame)
+                capture(&frame, &cancelled)
                     .filter(|v| v.len() as u64 <= MAX_BYTES)
                     .unwrap_or_default()
             };
-            let staging = dir.join(format!("writing-{id}"));
+            if cancelled() {
+                break;
+            }
+            // Use a host-owned staging name so a concurrent client cleanup
+            // cannot remove the file between write and atomic publication.
+            let staging = dir.join(format!("replying-{id}"));
+            let result = dir.join(format!("answer-{id}"));
             fs::write(&staging, answer)?;
-            fs::rename(&staging, dir.join(format!("answer-{id}")))?;
+            fs::rename(&staging, &result)?;
+            if let Err(error) = fs::remove_file(&pending) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                // The client finished or cancelled during publication.
+                let _ = fs::remove_file(result);
+            }
             break;
         }
         Ok(())

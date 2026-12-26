@@ -6,6 +6,7 @@ use dawnsight_core::tool_contract::{self as contract, stills::*};
 use dawnsight_media::frame_capture::stills::{self, Encoding, StillError, StillOptions};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const INVALID: &str = "截图参数无效，请检查画质、时间或裁剪范围";
 const FAILED: &str = "无法获取当前画面";
@@ -111,6 +112,7 @@ fn plan(
     anchor: u64,
     duration: Option<u64>,
     media: &Path,
+    cancel: &AtomicBool,
 ) -> Result<(u64, Vec<u64>), &'static str> {
     let limit = match args.get("maxFrames") {
         None => DEFAULT_FRAMES,
@@ -173,14 +175,21 @@ fn plan(
     let end = center.saturating_add(u64::from(after) * 1000).min(last);
     let coverage = grid(center, start, end, fps);
     let cuts = if scene && limit > 1 {
-        stills::window_cuts(media, start, end, parse_scene_threshold(args))
+        stills::window_cuts_cancellable(media, start, end, parse_scene_threshold(args), || {
+            cancel.load(Ordering::Acquire)
+        })
     } else {
         Vec::new()
     };
     Ok((center, select(center, &coverage, &cuts, limit)))
 }
 
-fn images(media: &Path, times: &[u64], opts: &StillOptions) -> Result<Vec<Vec<u8>>, StillError> {
+fn images(
+    media: &Path,
+    times: &[u64],
+    opts: &StillOptions,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<u8>>, StillError> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
         let dir = Path::new(&dir);
@@ -204,12 +213,15 @@ fn images(media: &Path, times: &[u64], opts: &StillOptions) -> Result<Vec<Vec<u8
             })
             .collect();
     }
-    stills::capture(media, times, opts, MAX_BYTES)
+    stills::capture_cancellable(media, times, opts, MAX_BYTES, || {
+        cancel.load(Ordering::Acquire)
+    })
 }
 
 pub(super) fn capture_frame_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     if !vision_capable(snapshot) {
         return Err("当前模型不支持识图截图".into());
@@ -233,8 +245,10 @@ pub(super) fn capture_frame_tool(
         anchor.position_ms,
         snapshot_duration_ms(snapshot),
         media,
+        cancel,
     )?;
-    let frames = images(media, &times, &opts).map_err(|err| match err {
+    super::check_cancelled(cancel)?;
+    let frames = images(media, &times, &opts, cancel).map_err(|err| match err {
         StillError::Capture => FAILED,
         StillError::Budget => TOO_LARGE,
     })?;
@@ -242,6 +256,7 @@ pub(super) fn capture_frame_tool(
         json!({"type":"text","text":format!("anchorMs: {}, centerMs: {center}",anchor.position_ms)}),
     ];
     for (index, (time, bytes)) in times.iter().zip(frames).enumerate() {
+        super::check_cancelled(cancel)?;
         let seconds = if time % 100 == 0 {
             format!("{:.1}", *time as f64 / 1000.0)
         } else {

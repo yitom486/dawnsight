@@ -201,6 +201,16 @@ pub fn capture_audio_clip(
     end_ms: u64,
     options: AudioClipOptions,
 ) -> Result<Vec<u8>, MediaError> {
+    capture_audio_clip_cancellable(media, start_ms, end_ms, options, || false)
+}
+
+pub fn capture_audio_clip_cancellable(
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    options: AudioClipOptions,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, MediaError> {
     end_ms
         .checked_sub(start_ms)
         .filter(|len| *len > 0 && *len <= MAX_AUDIO_CLIP_DURATION_MS)
@@ -217,7 +227,7 @@ pub fn capture_audio_clip(
         media,
         options.audio_track_index,
         Some((start_ms, end_ms)),
-        || false,
+        cancelled,
     )?;
     if !(1..=MAX_AUDIO_CLIP_BYTES).contains(&(wav.len() as u64)) {
         return Err(MediaError::internal(Some("audio clip exceeds size limit")));
@@ -230,6 +240,15 @@ pub fn capture_frames(
     sample_times_sec: &[f64],
     output_dir: &Path,
 ) -> Result<Vec<PathBuf>, MediaError> {
+    capture_frames_cancellable(media_path, sample_times_sec, output_dir, || false)
+}
+
+pub fn capture_frames_cancellable(
+    media_path: &Path,
+    sample_times_sec: &[f64],
+    output_dir: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<PathBuf>, MediaError> {
     if sample_times_sec.is_empty() {
         return Ok(Vec::new());
     }
@@ -239,6 +258,7 @@ pub fn capture_frames(
         output_dir,
         MAX_FRAME_WIDTH,
         CAPTURE_TIMEOUT,
+        cancelled,
     )
 }
 

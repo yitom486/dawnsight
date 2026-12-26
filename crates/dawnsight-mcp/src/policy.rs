@@ -17,12 +17,11 @@ use super::tools::{subtitle_workshop_enabled, video_annotations_enabled, vision_
 // module keeps the MCP-side re-export so existing `policy::TOOL_*` paths and
 // `tools/list` order stay byte-identical.
 pub use dawnsight_core::tool_contract::{
-    TOOL_AUDIO_MARKS, TOOL_CAPTURE_AUDIO_CLIP, TOOL_CAPTURE_CHAPTER_EVIDENCE, TOOL_CAPTURE_FRAMES,
-    TOOL_CAPTURE_VIDEO_CLIP, TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_CREATE_CHAPTER_OUTLINE,
-    TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX, TOOL_EPISODE_TRANSCRIPT, TOOL_FINALIZE_CHAPTER_TASK,
-    TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION, TOOL_QUERY_STORY,
-    TOOL_RECORD_STORY_MEMORY, TOOL_SEARCH_TRANSCRIPT, TOOL_SEARCH_WATCHED, TOOL_SEEK_PLAYBACK,
-    TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_UPDATE_CHAPTER_DRAFT, TOOL_WATCHED_CONTEXT,
+    TOOL_AUDIO_MARKS, TOOL_CAPTURE_AUDIO_CLIP, TOOL_CAPTURE_FRAMES, TOOL_CAPTURE_VIDEO_CLIP,
+    TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX,
+    TOOL_EPISODE_TRANSCRIPT, TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION,
+    TOOL_QUERY_STORY, TOOL_RECORD_STORY_MEMORY, TOOL_SEARCH_TRANSCRIPT, TOOL_SEARCH_WATCHED,
+    TOOL_SEEK_PLAYBACK, TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_WATCHED_CONTEXT,
     TOOL_WATCHED_FRAME, TOOL_WRITE_SUBTITLE_TRACK,
 };
 
@@ -35,6 +34,8 @@ pub enum McpToolProfile {
     /// Long-lived chat session: existing capabilities (default).
     #[default]
     Chat,
+    /// Requires a trusted chapter snapshot, even if the file is replaced mid-session.
+    Chapter,
     /// Private, filtered dialogue for a single question.
     Watched,
     /// Single private question with explicit frame consent.
@@ -51,6 +52,7 @@ impl McpToolProfile {
     pub fn env_value(&self) -> &'static str {
         match self {
             Self::Chat => "chat",
+            Self::Chapter => "chapter",
             Self::WatchedVisual => "watched-visual",
             Self::Watched => "watched",
             Self::SubtitleWorkshop => "subtitle-workshop",
@@ -61,6 +63,7 @@ impl McpToolProfile {
 
     pub fn from_env_value(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
+            "chapter" => Self::Chapter,
             "watched-visual" => Self::WatchedVisual,
             "watched" => Self::Watched,
             "subtitle-workshop" | "subtitle_workshop" | "workshop" => Self::SubtitleWorkshop,
@@ -150,6 +153,11 @@ pub fn allowed_tool_names_for_scope(
         McpToolProfile::SubtitleWorkshop => {
             vec![TOOL_SUBTITLE_CUES, TOOL_WRITE_SUBTITLE_TRACK]
         }
+        // Legacy hosts sent "chat" for chapter jobs. Restrict them as well.
+        McpToolProfile::Chat | McpToolProfile::Chapter if chapter_task_enabled => {
+            dawnsight_core::tool_contract::CHAPTER_TASK_TOOLS.to_vec()
+        }
+        McpToolProfile::Chapter => Vec::new(),
         McpToolProfile::Chat => {
             let mut tools = vec![
                 TOOL_PLAYBACK_CONTEXT,
@@ -172,7 +180,7 @@ pub fn allowed_tool_names_for_scope(
             if vision_capable(snapshot) {
                 tools.push(TOOL_CAPTURE_FRAMES);
             }
-            if media_clips_enabled && !chapter_task_enabled && snapshot.online.is_none() {
+            if media_clips_enabled && snapshot.online.is_none() {
                 if vision_capable(snapshot) {
                     tools.push(TOOL_CAPTURE_VIDEO_CLIP);
                 }
@@ -180,12 +188,6 @@ pub fn allowed_tool_names_for_scope(
             }
             if video_annotations_enabled(snapshot) {
                 tools.push(TOOL_PROPOSE_ANNOTATION);
-            }
-            if chapter_task_enabled {
-                tools.push(TOOL_CREATE_CHAPTER_OUTLINE);
-                tools.push(TOOL_CAPTURE_CHAPTER_EVIDENCE);
-                tools.push(TOOL_UPDATE_CHAPTER_DRAFT);
-                tools.push(TOOL_FINALIZE_CHAPTER_TASK);
             }
             tools
         }
@@ -210,6 +212,17 @@ impl ToolPolicy {
             profile,
             chapter_task_enabled: false,
             host_clip_consent: None,
+        }
+    }
+
+    pub(crate) fn for_snapshot(profile: McpToolProfile, chapter_task: bool) -> Self {
+        if chapter_task && profile == McpToolProfile::Chat {
+            // Older desktop builds sent the chat profile for chapter tasks.
+            Self::for_chapter_task(McpToolProfile::Chapter)
+        } else if chapter_task {
+            Self::for_chapter_task(profile)
+        } else {
+            Self::new(profile)
         }
     }
 
@@ -262,6 +275,10 @@ impl ToolPolicy {
 mod tests {
     use super::*;
     use crate::snapshot::{AgentCapabilities, DawnsightMcpSnapshot, SNAPSHOT_SCHEMA_VERSION};
+    use dawnsight_core::tool_contract::{
+        TOOL_CAPTURE_CHAPTER_EVIDENCE, TOOL_CREATE_CHAPTER_OUTLINE, TOOL_FINALIZE_CHAPTER_TASK,
+        TOOL_UPDATE_CHAPTER_DRAFT,
+    };
 
     fn snapshot_with(vision: bool, workshop: bool, annotations: bool) -> DawnsightMcpSnapshot {
         DawnsightMcpSnapshot {
@@ -337,6 +354,18 @@ mod tests {
         let ordinary = allowed_tool_names(McpToolProfile::Chat, &snapshot);
         assert!(!ordinary.contains(&TOOL_CREATE_CHAPTER_OUTLINE));
         let scoped = allowed_tool_names_for_chapter_task(McpToolProfile::Chat, &snapshot, true);
+        assert_eq!(scoped, dawnsight_core::tool_contract::CHAPTER_TASK_TOOLS);
+        assert_eq!(
+            McpToolProfile::from_env_value("chapter"),
+            McpToolProfile::Chapter
+        );
+        assert_eq!(
+            ToolPolicy::for_chapter_task(McpToolProfile::Chapter).tools(&snapshot),
+            scoped
+        );
+        assert!(ToolPolicy::new(McpToolProfile::Chapter)
+            .tools(&snapshot)
+            .is_empty());
         assert!(scoped.contains(&TOOL_CREATE_CHAPTER_OUTLINE));
         assert!(scoped.contains(&TOOL_CAPTURE_CHAPTER_EVIDENCE));
         assert!(scoped.contains(&TOOL_UPDATE_CHAPTER_DRAFT));
