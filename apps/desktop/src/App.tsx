@@ -49,6 +49,7 @@ import {
   TrackMenus,
   usePlayerEvents,
   usePlayerHotkeys,
+  usePlayerStore,
   useProgressPersistence,
   useSessionPersistence,
   useSessionRestore,
@@ -159,6 +160,7 @@ export default function App() {
   useChapterProgressEvents();
 
   const fullscreen = useUiStore((s) => s.fullscreen);
+  const underlay = Boolean(usePlayerStore((s) => s.underlay));
   const sidebarTab = useUiStore((s) => s.sidebarTab);
   const setSidebarTab = useUiStore((s) => s.setSidebarTab);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
@@ -215,7 +217,7 @@ export default function App() {
                 <div
                   className={cn(
                     "relative flex min-h-0 min-w-0 flex-1 flex-col",
-                    fullscreen && "pt-12",
+                    fullscreen && !underlay && "pt-12",
                   )}
                 >
                   {fullscreen ? <FullscreenTopChrome /> : null}

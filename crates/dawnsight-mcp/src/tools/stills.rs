@@ -6,6 +6,10 @@ use dawnsight_core::tool_contract::{self as contract, stills::*};
 use dawnsight_media::frame_capture::stills::{self, Encoding, StillError, StillOptions};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod history;
+pub(crate) use history::{FrameHistory, Scope as CaptureScope};
 
 const INVALID: &str = "截图参数无效，请检查画质、时间或裁剪范围";
 const FAILED: &str = "无法获取当前画面";
@@ -38,7 +42,7 @@ fn build_schema() -> Value {
                 "description":"Exact requested positions in ms, returned in chronological order. Replaces window, mode and fps. Increase maxFrames for more than 15."},
             "quality":{"type":"string","enum":["low","standard","high","ultra","original"],"default":"standard",
                 "description":"Width limits 480, 768, 1280, 1920 or native PNG. original excludes width and lossy formats."},
-            "format":{"type":"string","enum":["jpeg","png","webp"],"description":"JPEG unless original quality is requested."},
+            "format":{"type":"string","enum":["jpeg","png"],"description":"JPEG unless original quality is requested."},
             "width":{"type":"integer","minimum":MIN_WIDTH,"maximum":MAX_WIDTH,"description":"Override preset width after cropping. Never enlarges."},
             "crop":{"type":"object","additionalProperties":false,"required":["x","y","width","height"],
                 "description":"Normalized top-left and size in the source frame. Must fit inside [0,1].",
@@ -64,7 +68,6 @@ fn options(args: &Value) -> Result<StillOptions, &'static str> {
         None if width.is_none() => Encoding::Png,
         None | Some(Some("jpeg")) => Encoding::Jpeg,
         Some(Some("png")) => Encoding::Png,
-        Some(Some("webp")) => Encoding::Webp,
         _ => return Err(INVALID),
     };
     if width.is_none() && (encoding != Encoding::Png || args.get("width").is_some()) {
@@ -107,11 +110,23 @@ fn options(args: &Value) -> Result<StillOptions, &'static str> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Scene {
+    center: u64,
+    start: u64,
+    end: u64,
+    fps: f64,
+    threshold: f32,
+    limit: usize,
+}
+
 fn plan(
     args: &Value,
     anchor: u64,
     duration: Option<u64>,
     media: &Path,
+    cancel: &AtomicBool,
+    window: Option<&mut history::Window<'_>>,
 ) -> Result<(u64, Vec<u64>), &'static str> {
     let limit = match args.get("maxFrames") {
         None => DEFAULT_FRAMES,
@@ -173,19 +188,43 @@ fn plan(
     let start = center.saturating_sub(u64::from(before) * 1000);
     let end = center.saturating_add(u64::from(after) * 1000).min(last);
     let coverage = grid(center, start, end, fps);
-    let cuts = if scene && limit > 1 {
-        stills::window_cuts(media, start, end, parse_scene_threshold(args))
-    } else {
-        Vec::new()
-    };
-    Ok((center, select(center, &coverage, &cuts, limit)))
+    if scene && limit > 1 {
+        let threshold = parse_scene_threshold(args);
+        let request = Scene {
+            center,
+            start,
+            end,
+            fps,
+            threshold,
+            limit,
+        };
+        if let Some(times) = window.as_ref().and_then(|w| w.selection(request)) {
+            return Ok((center, times));
+        }
+        if let Ok(cuts) = stills::try_window_cuts(media, start, end, threshold, || {
+            cancel.load(Ordering::Acquire)
+        }) {
+            let times = select(center, &coverage, &cuts, limit);
+            if let Some(window) = window {
+                window.pending_scene = Some((request, times.clone()));
+            }
+            return Ok((center, times));
+        }
+    }
+    Ok((center, select(center, &coverage, &[], limit)))
 }
 
-fn images(media: &Path, times: &[u64], opts: &StillOptions) -> Result<Vec<Vec<u8>>, StillError> {
+fn images(
+    media: &Path,
+    times: &[u64],
+    opts: &StillOptions,
+    budget: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<u8>>, StillError> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
         let dir = Path::new(&dir);
-        let mut remaining = MAX_BYTES;
+        let mut remaining = budget;
         return times
             .iter()
             .enumerate()
@@ -205,12 +244,25 @@ fn images(media: &Path, times: &[u64], opts: &StillOptions) -> Result<Vec<Vec<u8
             })
             .collect();
     }
-    stills::capture(media, times, opts, MAX_BYTES)
+    stills::capture_cancellable(media, times, opts, budget, || {
+        cancel.load(Ordering::Acquire)
+    })
 }
 
+#[cfg(test)]
 pub(super) fn capture_frame_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
+    capture(snapshot, args, cancel, None)
+}
+
+pub(super) fn capture(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    cancel: &AtomicBool,
+    history: Option<&FrameHistory>,
 ) -> Result<Value, String> {
     if !vision_capable(snapshot) {
         return Err("当前模型不支持识图截图".into());
@@ -229,20 +281,32 @@ pub(super) fn capture_frame_tool(
         return Err(INVALID.into());
     }
     let opts = options(args)?;
+    let history = history.filter(|_| snapshot.online.is_none());
+    let mut window = history
+        .map(|h| h.start(snapshot))
+        .transpose()
+        .map_err(|_| FAILED)?;
     let (center, times) = plan(
         args,
         anchor.position_ms,
         snapshot_duration_ms(snapshot),
         media,
+        cancel,
+        window.as_mut(),
     )?;
-    let frames = images(media, &times, &opts).map_err(|err| match err {
+    super::check_cancelled(cancel)?;
+    let frames = history::load(window.as_ref(), &times, opts, |missing, budget| {
+        images(media, missing, &opts, budget, cancel)
+    })
+    .map_err(|err| match err {
         StillError::Capture => FAILED,
         StillError::Budget => TOO_LARGE,
     })?;
     let mut content = vec![
         json!({"type":"text","text":format!("anchorMs: {}, centerMs: {center}",anchor.position_ms)}),
     ];
-    for (index, (time, bytes)) in times.iter().zip(frames).enumerate() {
+    for (index, (time, bytes)) in times.iter().zip(&frames).enumerate() {
+        super::check_cancelled(cancel)?;
         let seconds = if time % 100 == 0 {
             format!("{:.1}", *time as f64 / 1000.0)
         } else {
@@ -252,6 +316,12 @@ pub(super) fn capture_frame_tool(
             json!({"type":"image","data":STANDARD.encode(bytes),"mimeType":opts.encoding.mime()}),
         );
         content.push(json!({"type":"text","text":format!("frame {index} @ {seconds}s")}));
+    }
+    super::check_cancelled(cancel)?;
+    if let Some(window) = window {
+        window
+            .finish(snapshot, &times, opts, frames, cancel)
+            .map_err(|_| FAILED)?;
     }
     Ok(json!({"content":content,"isError":false}))
 }

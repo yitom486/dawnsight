@@ -70,10 +70,12 @@ impl PlayerService {
     pub(super) fn change_media(&mut self) {
         self.watch.bind(None);
         self.media_epoch += 1;
+        self.snapshot.subtitle_delay_ms = 0;
         self.take_over();
     }
 
     pub(super) fn take_over(&mut self) -> bool {
+        self.format_request = None;
         self.set_seek_preview(self.snapshot.revision, false);
         self.snapshot.revision += 1;
         self.snapshot.replay = None;
@@ -100,7 +102,7 @@ impl PlayerService {
         let (current, source) = self.local_media().ok_or_else(unavailable)?;
         let backend = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)?;
         if current != epoch || self.queue.is_some() || backend.waiting()? {
             return Err(unavailable());
@@ -163,6 +165,10 @@ impl PlayerService {
             })
         {
             return Err(unavailable());
+        }
+        if journey.is_some() {
+            // Even a completed trip replaces the original media instance and its cache.
+            self.subtitle_request = self.subtitle_request.wrapping_add(1);
         }
         let target = ranges[0].0;
         self.snapshot.revision += 1;
@@ -228,7 +234,7 @@ impl PlayerService {
         self.watch.interrupt();
         let backend = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)?;
         backend.pause()?;
         let queue = self.queue.as_mut().ok_or_else(unavailable)?;
@@ -328,7 +334,7 @@ impl PlayerService {
     fn advance_replay(&mut self) -> Result<Option<PlayerEvent>, PlayerError> {
         let backend = self
             .backend
-            .as_ref()
+            .as_deref()
             .ok_or_else(PlayerError::backend_missing)?;
         let queue = self.queue.as_mut().ok_or_else(unavailable)?;
         let status = self.snapshot.replay.as_mut().ok_or_else(unavailable)?;
@@ -489,18 +495,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a local video >=4s via DAWNSIGHT_REPLAY_FIXTURE, optional native DAWNSIGHT_TEST_WID"]
+    #[ignore = "requires a local video >=4s via DAWNSIGHT_REPLAY_FIXTURE"]
     fn native_replay() {
         let path = std::env::var("DAWNSIGHT_REPLAY_FIXTURE").unwrap();
         let mut p = PlayerService::new();
-        if let Ok(wid) = std::env::var("DAWNSIGHT_TEST_WID") {
-            p.attach_backend_with_wid(wid.parse().unwrap(), None)
-                .unwrap();
-        } else {
-            p.backend = Some(LibMpvPlayer::initialize().unwrap());
-        }
+        let frames = p.attach_headless_alhazen_backend().unwrap();
         p.open(path.clone()).unwrap();
         until(&mut p, |p| {
+            let _ = frames.current_frame();
             p.get_position() > 250 && p.get_duration() >= 4000
         });
         p.pause().unwrap();

@@ -815,9 +815,12 @@ impl Lease {
             if !done {
                 if let Some((path, handler)) = &mut frames {
                     inbox
-                        .poll(path, |req| {
+                        .poll_cancellable(path, |req, cancelled| {
                             handler(req, &|| {
-                                self.check().is_err() || Instant::now() >= deadline || finished()
+                                cancelled()
+                                    || self.check().is_err()
+                                    || Instant::now() >= deadline
+                                    || finished()
                             })
                         })
                         .map_err(|_| AcpError::visual_unavailable("本轮画面查询已中断"))?;

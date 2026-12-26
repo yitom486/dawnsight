@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { FullscreenToggleButton } from "@/layouts/AppShell";
 import { cn } from "@dawnsight/ui/utils";
 
 import { usePlaybackChromeReveal } from "../hooks/usePlaybackChromeReveal";
+import { usePlayerStore } from "../store";
 import { ensureSurfaceBounds } from "../surfaceBridge";
 import { useUiStore } from "../uiStore";
 import { ReplayControls } from "./ReplayControls";
@@ -18,19 +19,36 @@ export const OSC_DEMO_BAR_HEIGHT_PX = 56;
 
 /**
  * HTML chrome under the video placeholder.
- * Fullscreen: auto-hide, cinema gradient, inline track pickers (never over HWND).
+ * Fullscreen uses popups over the GPU underlay and inline pickers for child windows.
  */
 export function PlayerBar() {
   const fullscreen = useUiStore((s) => s.fullscreen);
+  const underlay = Boolean(usePlayerStore((s) => s.underlay));
   const { visible, pin, unpin, scheduleHide } = usePlaybackChromeReveal(fullscreen);
   const [menuPinned, setMenuPinned] = useState(false);
   const [volumeHover, setVolumeHover] = useState(false);
 
-  // Demo (osc-leave-bar): fullscreen only — bar show narrows the video face,
-  // bar hide expands it to full bleed, via the existing set_bounds chain
-  // (VideoSurface rect measurement). Windowed: no-op, never touch bounds.
+  const barRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    const area = bar?.parentElement;
+    if (!fullscreen || !underlay || !visible || !bar || !area) return;
+    const measure = () => {
+      area.style.setProperty("--player-bar-clearance", `${bar.offsetHeight + 12}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      area.style.removeProperty("--player-bar-clearance");
+    };
+  }, [fullscreen, underlay, visible]);
+
+  // Demo (osc-leave-bar): fullscreen only (child HWND mode) — bar show narrows
+  // the video face. In Underlay mode, the bar floats cleanly over full-bleed video!
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!fullscreen || underlay) return;
     let cancelled = false;
     const refresh = () => {
       if (!cancelled) void ensureSurfaceBounds();
@@ -42,22 +60,33 @@ export function PlayerBar() {
       cancelAnimationFrame(raf);
       for (const id of timers) window.clearTimeout(id);
     };
-  }, [fullscreen, visible]);
+  }, [fullscreen, underlay, visible]);
 
   const handleMenuOpenChange = (open: boolean) => {
     setMenuPinned(open);
-    if (open) pin();
+    if (open || volumeHover) pin();
     else unpin();
   };
 
   if (fullscreen) {
     return (
       <div
+        ref={barRef}
         className={cn(
-          "@container relative z-20 shrink-0 transition-all duration-300 ease-out",
-          visible
-            ? "max-h-48 overflow-visible opacity-100"
-            : "max-h-0 overflow-hidden opacity-0 pointer-events-none",
+          "@container z-30 transition-all duration-300 ease-out",
+          underlay
+            ? cn(
+                "absolute inset-x-0 bottom-0",
+                visible
+                  ? "translate-y-0 opacity-100"
+                  : "pointer-events-none translate-y-2 opacity-0",
+              )
+            : cn(
+                "relative shrink-0",
+                visible
+                  ? "max-h-48 overflow-visible opacity-100"
+                  : "max-h-0 overflow-hidden opacity-0 pointer-events-none",
+              ),
         )}
         onMouseEnter={pin}
         onMouseLeave={() => {
@@ -67,8 +96,10 @@ export function PlayerBar() {
       >
         <div
           className={cn(
-            "border-t border-player-control/50 bg-gradient-to-t from-player-surface/95 via-player-surface/75 to-player-surface/20 px-3 pb-3 pt-6 text-player-control-foreground",
-            (menuPinned || volumeHover) && "pt-8",
+            underlay
+              ? "border-t border-white/10 bg-gradient-to-t from-black/85 via-black/60 to-black/20 px-4 pb-3 pt-5 text-white backdrop-blur-xl"
+              : "border-t border-player-control/50 bg-gradient-to-t from-player-surface/95 via-player-surface/75 to-player-surface/20 px-3 pb-3 pt-6 text-player-control-foreground",
+            !underlay && (menuPinned || volumeHover) && "pt-8",
           )}
         >
           <ReplayControls />
@@ -79,7 +110,7 @@ export function PlayerBar() {
             </div>
             <TrackControlButtons
               variant="bar"
-              cinema
+              cinema={!underlay}
               onMenuOpenChange={handleMenuOpenChange}
             />
             <VolumeControl

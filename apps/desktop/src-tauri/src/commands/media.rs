@@ -18,7 +18,7 @@ pub async fn media_inspect(app: AppHandle, path: String) -> Result<MediaInfo, Me
     .map_err(|error| MediaError::internal(Some(&format!("media inspect join: {error}"))))?
 }
 
-/// ffprobe presence for startup/settings UI. Never errors: a missing tool is data.
+/// Native media inspection readiness for the startup and settings UI.
 #[tauri::command]
 pub async fn media_tool_status(app: AppHandle) -> MediaToolStatus {
     let resource_dir: Option<PathBuf> = app.path().resource_dir().ok();

@@ -1,8 +1,12 @@
 //! Select four observations from one already-authorized, transcoded MP4.
 //! No source paths or elapsed wall-clock estimates are used for frame times.
 
-use super::{command, resolve_ffmpeg, VideoClipPreset, CAPTURE_TIMEOUT};
-use std::{fs, path::Path, process::Stdio, time::Instant};
+use super::{VideoClipPreset, CAPTURE_TIMEOUT};
+#[cfg(test)]
+use crate::{process::command, tools::resolve_ffmpeg};
+#[cfg(test)]
+use std::fs;
+use std::path::Path;
 
 mod links;
 mod search;
@@ -98,6 +102,82 @@ pub struct VisualSample {
     previews: [Box<[u8; RGB_BYTES]>; 4],
 }
 
+fn build_visual_sample(
+    candidates: crate::alhazen_video::VisualCandidates,
+    length_ms: u64,
+    cancelled: impl Fn() -> bool,
+) -> Option<VisualSample> {
+    if cancelled() {
+        return None;
+    }
+    let selection = select(&candidates.previews_rgb)?;
+    let previews = candidates.previews_rgb.as_chunks::<RGB_BYTES>().0;
+    let comparisons = links::find(
+        selection.map(|(i, _)| &previews[i]),
+        selection.map(|(_, changed)| changed),
+    );
+    let quality = crate::alhazen_video::jpeg::ffmpeg_q_to_jpeg_quality(3);
+    let mut photos = Vec::with_capacity(4);
+    for ((index, changed), comparison) in selection.into_iter().zip(comparisons) {
+        if cancelled() {
+            return None;
+        }
+        let frame = candidates.frames.get(index)?;
+        if frame.pts_ms >= length_ms {
+            return None;
+        }
+        let jpeg = crate::alhazen_video::jpeg::encode_rgb24(
+            &frame.data,
+            frame.width,
+            frame.height,
+            quality,
+        )
+        .ok()?;
+        if jpeg.len() > 1024 * 1024
+            || !jpeg.starts_with(&[0xff, 0xd8])
+            || !jpeg.ends_with(&[0xff, 0xd9])
+        {
+            return None;
+        }
+        photos.push(ClipFrame {
+            offset_ms: frame.pts_ms,
+            jpeg,
+            abrupt_change: changed,
+            comparison,
+        });
+    }
+    let photos: [ClipFrame; 4] = photos.try_into().ok()?;
+    Some(VisualSample {
+        frames: photos,
+        previews: selection.map(|(i, _)| Box::new(previews[i])),
+    })
+}
+
+/// Select four observations directly from a host-authorized source interval `[start_ms, end_ms)`
+/// using native `alhazen-core` decoding (zero MP4 re-encoding, zero `ffmpeg`).
+pub fn sample_for_search_range(
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<VisualSample> {
+    let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+    let length_ms = end_ms.checked_sub(start_ms)?;
+    if cancelled() || !(1000..=4000).contains(&length_ms) || !media.is_file() {
+        return None;
+    }
+    let candidates = crate::alhazen_video::decode_visual_candidates_from_range(
+        media,
+        start_ms,
+        end_ms,
+        MAX_FRAMES,
+        CAPTURE_TIMEOUT,
+        cancelled,
+    )
+    .ok()??;
+    build_visual_sample(candidates, length_ms, cancelled)
+}
+
 pub fn sample_for_search(
     clip: &[u8],
     length_ms: u64,
@@ -111,118 +191,15 @@ pub fn sample_for_search(
     {
         return None;
     }
-    let started = Instant::now();
-    let ffmpeg = resolve_ffmpeg().ok()?;
-    let dir = tempfile::tempdir().ok()?;
-    let input = dir.path().join("clip.mp4");
-    fs::write(&input, clip).ok()?;
-    // Same decode order and half-open interval in both passes. Preserve the
-    // input frame cadence even if the host encoded at the lower preset.
-    let run = |filter: &str, options: &[&str], output: &Path| -> Option<()> {
-        if cancelled() {
-            return None;
-        }
-        let mut child = command(&ffmpeg)
-            .args([
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-i",
-            ])
-            .arg(&input)
-            .args([
-                "-map",
-                "0:V:0",
-                "-an",
-                "-sn",
-                "-dn",
-                "-vf",
-                &format!("settb=1/1000,trim=end_pts={length_ms},{filter}"),
-                "-fps_mode",
-                "passthrough",
-                "-threads:v",
-                "1",
-            ])
-            .args(options)
-            .arg(output)
-            .stderr(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .ok()?;
-        super::wait_for_capture(
-            &mut child,
-            CAPTURE_TIMEOUT.saturating_sub(started.elapsed()),
-            cancelled,
-        )
-        .then_some(())
-    };
-    let preview = dir.path().join("preview.rgb");
-    run(
-        "scale=64:36:flags=area,format=rgb24",
-        &["-frames:v", &(MAX_FRAMES + 1).to_string(), "-f", "rawvideo"],
-        &preview,
-    )?;
-    if fs::metadata(&preview).ok()?.len() > (MAX_FRAMES * RGB_BYTES) as u64 {
-        return None;
-    }
-    let rgb = fs::read(preview).ok()?;
-    let selection = select(&rgb)?;
-    let previews = rgb.as_chunks::<RGB_BYTES>().0;
-    let comparisons = links::find(
-        selection.map(|(i, _)| &previews[i]),
-        selection.map(|(_, changed)| changed),
-    );
-    let indices = selection.map(|(i, _)| format!("eq(n,{i})")).join("+");
-    run(
-        &format!("select='{indices}'"),
-        &[
-            "-frames:v",
-            "4",
-            "-enc_time_base",
-            "1:1000",
-            "-frame_pts",
-            "1",
-            "-q:v",
-            "3",
-            "-pix_fmt",
-            "yuvj420p",
-        ],
-        &dir.path().join("%d.jpg"),
-    )?;
-
-    let mut photos = Vec::with_capacity(4);
-    for entry in fs::read_dir(dir.path()).ok()? {
-        let path = entry.ok()?.path();
-        if path.extension().is_none_or(|ext| ext != "jpg") {
-            continue;
-        }
-        let offset_ms = path.file_stem()?.to_str()?.parse::<u64>().ok()?;
-        if offset_ms >= length_ms || fs::metadata(&path).ok()?.len() > 1024 * 1024 {
-            return None;
-        }
-        let jpeg = fs::read(path).ok()?;
-        if !jpeg.starts_with(&[0xff, 0xd8]) || !jpeg.ends_with(&[0xff, 0xd9]) {
-            return None;
-        }
-        photos.push(ClipFrame {
-            offset_ms,
-            jpeg,
-            abrupt_change: false,
-            comparison: None,
-        });
-    }
-    photos.sort_unstable_by_key(|photo| photo.offset_ms);
-    let mut photos: [ClipFrame; 4] = photos.try_into().ok()?;
-    for ((photo, (_, changed)), comparison) in photos.iter_mut().zip(selection).zip(comparisons) {
-        photo.comparison = comparison;
-        photo.abrupt_change = changed;
-    }
-    Some(VisualSample {
-        frames: photos,
-        previews: selection.map(|(i, _)| Box::new(previews[i])),
-    })
+    let native = crate::alhazen_video::decode_visual_candidates_from_bytes(
+        clip,
+        length_ms,
+        MAX_FRAMES,
+        CAPTURE_TIMEOUT,
+        cancelled,
+    )
+    .ok()??;
+    build_visual_sample(native, length_ms, cancelled)
 }
 
 #[cfg(test)]

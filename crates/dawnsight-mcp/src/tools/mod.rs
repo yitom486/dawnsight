@@ -10,6 +10,7 @@ mod tests;
 pub(crate) mod transcript;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -19,6 +20,14 @@ use tracing::{info, warn};
 use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_subtitle::model::Transcript;
 use dawnsight_subtitle::SubtitleService;
+
+fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        Err("请求已取消".into())
+    } else {
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 pub fn handle_tool_call_with_context(
@@ -33,6 +42,8 @@ pub fn handle_tool_call_with_context(
         name,
         args,
         media::AudioDeliveryMode::InlineAudio,
+        &AtomicBool::new(false),
+        None,
     )
 }
 
@@ -42,8 +53,11 @@ pub(crate) fn handle_tool_call_with_delivery(
     name: &str,
     args: &Value,
     audio_delivery: media::AudioDeliveryMode,
+    cancel: &AtomicBool,
+    history: Option<&stills::FrameHistory>,
 ) -> Result<Value, String> {
     use dawnsight_core::tool_contract as contract;
+    check_cancelled(cancel)?;
     let result = if name == contract::TOOL_PLAYBACK_CONTEXT {
         context::playback_context(snapshot)
     } else if name == contract::TOOL_LIBRARY_CONTEXT {
@@ -67,13 +81,13 @@ pub(crate) fn handle_tool_call_with_delivery(
             transcript::write_subtitle_track(snapshot, args)
         }
     } else if name == contract::TOOL_CAPTURE_FRAMES {
-        stills::capture_frame_tool(snapshot, args)
+        stills::capture(snapshot, args, cancel, history)
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
-        media::capture_video_clip_tool(snapshot, args)
+        media::capture_video_clip_cancellable(snapshot, args, cancel)
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
-        media::capture_audio_clip_tool_with_delivery(snapshot, args, audio_delivery)
+        media::capture_audio_clip_tool_with_delivery(snapshot, args, audio_delivery, cancel)
     } else if name == contract::TOOL_AUDIO_MARKS {
-        media::audio_marks(snapshot, args)
+        media::audio_marks(snapshot, args, cancel)
     } else if name == contract::TOOL_ENTITY_TIMELINE {
         context::entity_timeline(snapshot, chapter_task, args)
     } else if name == contract::TOOL_QUERY_STORY {
@@ -81,7 +95,7 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else if name == contract::TOOL_RECORD_STORY_MEMORY {
         story::record_story_memory(snapshot, chapter_task, args)
     } else if name == contract::TOOL_SEEK_PLAYBACK {
-        media::seek_playback(snapshot, args)
+        media::seek_playback(snapshot, args, cancel)
     } else if name == contract::TOOL_PROPOSE_ANNOTATION {
         if !video_annotations_enabled(snapshot) {
             Err("该工具未对当前会话开放".to_string())
@@ -95,7 +109,7 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else if name == contract::TOOL_CAPTURE_CHAPTER_EVIDENCE {
         chapter_task
             .ok_or_else(|| "章节任务上下文不可用".to_string())
-            .and_then(|context| chapter::capture_chapter_evidence(context, args))
+            .and_then(|context| chapter::capture_chapter_evidence(context, args, cancel))
     } else if name == contract::TOOL_UPDATE_CHAPTER_DRAFT {
         chapter_task
             .ok_or_else(|| "章节任务上下文不可用".to_string())

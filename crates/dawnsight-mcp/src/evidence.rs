@@ -272,7 +272,7 @@ pub(crate) fn collect_chapter_evidence_with_hits(
         && snapshot.online.is_none()
         && media_path.is_file()
     {
-        dawnsight_media::ffprobe::probe_file(media_path).ok()
+        dawnsight_media::MediaInspector::probe_fresh_with(media_path, None).ok()
     } else {
         None
     };

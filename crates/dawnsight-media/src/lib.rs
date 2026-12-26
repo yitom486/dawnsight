@@ -1,8 +1,12 @@
-//! Media inspection domain (library crate). Implementation lives in `ffprobe`.
+//! Native in-process media inspection and bounded capture.
 
+pub mod alhazen_audio;
+pub mod alhazen_probe;
+pub mod alhazen_video;
 pub mod audio_marks;
 pub mod error;
-pub mod ffprobe;
+#[cfg(test)]
+mod ffprobe;
 pub mod frame_capture;
 pub mod model;
 pub mod process;

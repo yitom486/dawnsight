@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "@/features/player/store";
+import { usePlayerHotkeys } from "../hooks/usePlayerHotkeys";
 import { useTrackStore } from "@/features/player/trackStore";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -27,14 +28,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { RateSelect } from "./RateSelect";
 import { TrackControlButtons } from "./TrackControlButtons";
 
-function renderMenus() {
+function PlayerHotkeys() {
+  usePlayerHotkeys();
+  return null;
+}
+
+function renderMenus(fullscreen = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <TrackControlButtons variant="sidebar" />
+        <PlayerHotkeys />
+        <TrackControlButtons variant={fullscreen ? "bar" : "sidebar"} />
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -68,10 +75,13 @@ beforeEach(() => {
     subtitleVisible: true,
     audioStreamIndex: null,
     directoryPrefs: {},
+    captionStyle: { size: "normal", position: "normal", background: false },
   });
   usePlayerStore.setState({
     currentFile: "C:\\v\\a.mp4",
     status: "Paused",
+    underlay: false,
+    subtitleDelayMs: 0,
     currentTimeMs: 0,
     rate: 0.5,
   });
@@ -85,6 +95,68 @@ afterEach(() => {
 });
 
 describe("TrackControlButtons subtitle menu", () => {
+  it("filters a 34-track popup and keeps the selected Chinese variant", async () => {
+    const user = userEvent.setup();
+    const choices = Array.from({ length: 34 }, (_, i) => ({
+      id: `embedded:${i + 2}`,
+      streamIndex: i + 2,
+      source: "Embedded",
+      label: `内嵌 · ${["简体中文", "繁体中文"][i] ?? "Track " + i} · subrip`,
+      language: i < 2 ? "chi" : "en",
+      codecName: "subrip",
+      supported: true,
+    }));
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "subtitle_list_choices") return choices;
+      if (cmd === "media_inspect") return { streams: [], chapters: [] };
+      return null;
+    });
+    usePlayerStore.setState({ underlay: true, currentFile: "/shows/movie.mkv" });
+    renderMenus(true);
+    expect(await screen.findByText("简体中文")).toBeInTheDocument();
+    expect(screen.queryByText(/繁体/)).not.toBeInTheDocument();
+    const trigger = screen.getByRole("combobox", { name: "选择字幕" });
+    await user.click(trigger);
+    const input = await screen.findByPlaceholderText("搜索字幕");
+    expect(screen.getAllByRole("option")).toHaveLength(34);
+    const seek = vi.spyOn(usePlayerStore.getState(), "seek");
+    await user.type(input, "繁体{ArrowLeft}{ArrowRight}");
+    expect(seek).not.toHaveBeenCalled();
+    seek.mockRestore();
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    await user.click(screen.getByRole("option", { name: /繁体/ }));
+    await waitFor(() => expect(trigger).toHaveTextContent("繁体中文"));
+    expect(useTrackStore.getState().subtitleChoiceId).toBe("embedded:3");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("updates subtitle appearance without closing the settings menu", async () => {
+    const user = userEvent.setup();
+    const mockInvoke = vi.mocked(invoke);
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd, payload) => {
+      if (cmd === "player_set_subtitle_delay" && payload && "delayMs" in payload) {
+        return payload.delayMs;
+      }
+      return base(cmd, payload);
+    });
+    usePlayerStore.setState({ underlay: true });
+    renderMenus(true);
+    await user.click(await screen.findByRole("button", { name: "字幕设置" }));
+    await user.click(await screen.findByText("大"));
+    await user.click(screen.getByText("靠上"));
+    await user.click(screen.getByText("半透明底色"));
+    expect(useTrackStore.getState().captionStyle).toEqual({
+      size: "large",
+      position: "high",
+      background: true,
+    });
+    await user.click(screen.getByText("提前 0.1 秒"));
+    await waitFor(() => expect(usePlayerStore.getState().subtitleDelayMs).toBe(-100));
+    await user.click(screen.getByText("重置字幕时间"));
+    await waitFor(() => expect(usePlayerStore.getState().subtitleDelayMs).toBe(0));
+  });
+
   it("opens the menu and toggles surface visibility", async () => {
     const user = userEvent.setup();
     renderMenus();

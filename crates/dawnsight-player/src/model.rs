@@ -61,6 +61,12 @@ pub struct PlayerSnapshot {
     /// yt-dlp duration for UI only — not proof that mpv demux succeeded.
     #[serde(default)]
     pub duration_hint_ms: Option<u64>,
+    /// True when native GPU video renders beneath the transparent WebView (React owns overlays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlay: Option<bool>,
+    /// Positive values delay cues without changing the playback clock.
+    #[serde(default)]
+    pub subtitle_delay_ms: i32,
     pub error: Option<PlayerError>,
 }
 
@@ -77,53 +83,11 @@ impl PlayerSnapshot {
             source_kind: None,
             playback_format_id: None,
             duration_hint_ms: None,
+            underlay: None,
+            subtitle_delay_ms: 0,
             error: None,
             replay: None,
             revision: 0,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remote_snapshot_keeps_page_url_without_sensitive_fields() {
-        let snapshot = PlayerSnapshot {
-            status: PlayerState::Paused,
-            current_time_ms: 10_000,
-            duration_ms: 0,
-            volume: 100.0,
-            rate: 1.0,
-            current_file: Some("https://www.youtube.com/watch?v=abc".into()),
-            media_id: Some("youtube:abc".into()),
-            source_kind: Some(MediaSourceKind::Remote),
-            playback_format_id: Some("22".into()),
-            duration_hint_ms: Some(60_000),
-            error: None,
-            replay: None,
-            revision: 0,
-        };
-        let text = serde_json::to_value(&snapshot)
-            .expect("serialize")
-            .to_string()
-            .to_lowercase();
-        // Functional identity survives.
-        assert!(text.contains("watch?v=abc"), "page url: {text}");
-        assert!(text.contains("youtube:abc"), "media id: {text}");
-        // Backend-only network material never crosses into the UI snapshot.
-        for banned in [
-            "cookie",
-            "sig=",
-            "signed",
-            "ytdl_cli",
-            "cookies-file",
-            "yt-dlp.exe",
-            "stderr",
-            "--cookies",
-        ] {
-            assert!(!text.contains(banned), "banned {banned}: {text}");
         }
     }
 }
@@ -158,8 +122,58 @@ pub enum PlayerEvent {
     Error {
         error: PlayerError,
     },
+    /// Active subtitle lines sampled from the playback clock (Underlay mode).
+    SubtitlesChanged {
+        lines: Vec<String>,
+    },
     /// A single click on the default native video zone, after Win32 arbitration.
     SurfaceClick,
     /// A double-click on the default native video zone, after Win32 arbitration.
     SurfaceDoubleClick,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_snapshot_keeps_page_url_without_sensitive_fields() {
+        let snapshot = PlayerSnapshot {
+            status: PlayerState::Paused,
+            current_time_ms: 10_000,
+            duration_ms: 0,
+            volume: 100.0,
+            rate: 1.0,
+            current_file: Some("https://www.youtube.com/watch?v=abc".into()),
+            media_id: Some("youtube:abc".into()),
+            source_kind: Some(MediaSourceKind::Remote),
+            playback_format_id: Some("22".into()),
+            duration_hint_ms: Some(60_000),
+            underlay: None,
+            subtitle_delay_ms: 0,
+            error: None,
+            replay: None,
+            revision: 0,
+        };
+        let text = serde_json::to_value(&snapshot)
+            .expect("serialize")
+            .to_string()
+            .to_lowercase();
+        // Functional identity survives.
+        assert!(text.contains("watch?v=abc"), "page url: {text}");
+        assert!(text.contains("youtube:abc"), "media id: {text}");
+        // Backend-only network material never crosses into the UI snapshot.
+        for banned in [
+            "cookie",
+            "sig=",
+            "signed",
+            "ytdl_cli",
+            "cookies-file",
+            "yt-dlp.exe",
+            "stderr",
+            "--cookies",
+        ] {
+            assert!(!text.contains(banned), "banned {banned}: {text}");
+        }
+    }
 }

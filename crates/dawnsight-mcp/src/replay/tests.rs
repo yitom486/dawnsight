@@ -883,3 +883,40 @@ fn visual_recall_only_offers_confirmed_watched_clips() {
     fs::write(path, b"replaced").unwrap();
     assert_eq!(plan.recheck(&f.active, None), Err(Reason::MediaChanged));
 }
+
+#[test]
+fn visual_chat_native_alhazen_without_ffmpeg() {
+    let mut f = Fixture::new("visual-alhazen");
+    let fixture_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dawnsight-player/tests/fixtures/dual-audio.mkv");
+    let path = f.dir.join("episode.mkv");
+    fs::copy(&fixture_src, &path).expect("copy dual-audio.mkv fixture");
+    let anchor = f.snapshot.anchor.as_mut().unwrap();
+    anchor.position_ms = 6_500;
+    anchor.duration_ms = Some(12_000);
+    anchor.subtitle_choice_id = None;
+    f.snapshot.capabilities = Some(crate::AgentCapabilities {
+        vision_capable: true,
+        subtitle_workshop_enabled: false,
+        video_annotations_enabled: false,
+    });
+
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([("a", false, 500, 8_000)]).unwrap();
+    let watched = db.watched("a").unwrap();
+    let revision = f.turn().revision;
+    let (offer, frames) =
+        ReplayOffer::prepare_visual(&f.snapshot, &f.active, &revision, &watched, true)
+            .expect("prepare_visual natively via alhazen-core without ffmpeg");
+    assert_eq!(frames.len(), 4);
+    assert!(frames.iter().all(|frame| frame.starts_with("/9j/")));
+    assert!(!offer.hint.contains("episode.mkv"));
+    assert!(offer.visual_covered(&watched));
+    let (preview, plan) = offer.bind(&f.active, "回看 7000–9000 ms").unwrap();
+    assert_eq!(
+        serde_json::to_value(preview).unwrap()["segments"][0]["visual"],
+        true
+    );
+    let plan = plan.unwrap();
+    assert_eq!(plan.recheck(&f.active, None).unwrap(), vec![(2500, 6500)]);
+}

@@ -467,6 +467,16 @@ impl McpDriver {
         profile: &str,
         video: bool,
     ) -> Self {
+        Self::spawn_with_capture(fixture, log, profile, video, true)
+    }
+
+    fn spawn_with_capture(
+        fixture: &Fixture,
+        log: &mut JsonlLog,
+        profile: &str,
+        video: bool,
+        use_recorded_frames: bool,
+    ) -> Self {
         let diagnostic_path = fixture.root.join("dawnsight-mcp-diagnostic.log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_dawnsight-mcp-stdio-test-server"));
         command
@@ -478,11 +488,15 @@ impl McpDriver {
                 dawnsight_mcp::VIDEO_CLIPS_ENV,
                 if video { "1" } else { "0" },
             )
-            .env(CAPTURE_FIXTURE_ENV, &fixture.capture_dir)
             .env(SERVER_DIAGNOSTIC_ENV, &diagnostic_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if use_recorded_frames {
+            command.env(CAPTURE_FIXTURE_ENV, &fixture.capture_dir);
+        } else {
+            command.env_remove(CAPTURE_FIXTURE_ENV);
+        }
         let mut child = command
             .spawn()
             .unwrap_or_else(|error| panic!("spawn MCP server: {error}"));
@@ -654,6 +668,15 @@ impl McpDriver {
     }
 }
 
+// The default fixture is a scoped chapter job. Exercise general chat only
+// after explicitly replacing that sidecar with a regular host snapshot.
+fn use_chat_snapshot(fixture: &Fixture) {
+    let mut snapshot =
+        dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("read chat fixture");
+    snapshot.anchor.as_mut().expect("anchor").max_spoiler_scope = Some("up_to_episode".into());
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("write chat fixture");
+}
+
 fn enable_test_capabilities(fixture: &Fixture) {
     let raw = fs::read_to_string(&fixture.snapshot_path)
         .unwrap_or_else(|error| panic!("read snapshot for capabilities: {error}"));
@@ -768,7 +791,7 @@ fn chapter_mcp_stdio_happy_path_projects_outline_evidence_draft_and_finalize() {
         fixture.context.task_id,
         fixture.context.attempt_id,
     );
-    let mut driver = McpDriver::spawn(&fixture, &mut log);
+    let mut driver = McpDriver::spawn_with_profile(&fixture, &mut log, "chapter");
     driver.initialize_and_list(&mut log);
 
     let transcript = driver.call(
@@ -1018,8 +1041,349 @@ fn chapter_mcp_stdio_rejects_foreign_scope_and_unauthorized_tool() {
 }
 
 #[test]
+fn chapter_catalog_denies_chat_side_effects_even_with_all_flags_enabled() {
+    let fixture = fixture("chapter-permissions");
+    enable_test_capabilities(&fixture);
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "chapter_permissions",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut driver = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    let discovered = driver.request("server/discover", json!({}), "discover", None, &mut log);
+    let listed = driver.initialize_and_list(&mut log);
+    let instructions = discovered["result"]["instructions"]
+        .as_str()
+        .expect("chapter instructions");
+    assert!(discovered["result"]["capabilities"]["extensions"].is_null());
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("tool name"))
+        .collect();
+    assert_eq!(names.len(), 10);
+    for name in &names {
+        assert!(instructions.contains(name));
+    }
+    for (name, args) in [
+        ("dawnsight_seek_playback", json!({"positionMs": 500})),
+        (
+            "dawnsight_propose_video_annotation",
+            json!({"body":"test","positionMs":500}),
+        ),
+        (
+            "dawnsight_write_subtitle_track",
+            json!({"lang":"fr","cues":[{"startMs":0,"endMs":500,"text":"test"}]}),
+        ),
+        ("dawnsight_get_subtitle_cues", json!({})),
+        ("dawnsight_capture_frames", json!({})),
+        ("dawnsight_capture_video_clip", json!({"beforeSec":1})),
+        ("dawnsight_capture_audio_clip", json!({"beforeSec":1})),
+    ] {
+        assert!(!names.contains(&name));
+        assert!(!instructions.contains(name));
+        let denied = driver.call(name, args, "denied", &mut log);
+        assert!(is_tool_error(&denied));
+        assert_eq!(denied["content"][0]["text"], "该工具未对当前任务开放");
+    }
+    assert!(!fixture.root.join(".dawnsight/mcp-control.json").exists());
+    assert!(
+        dawnsight_notes::proposal::load_latest_proposal(&fixture.root)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!fixture.root.join("Fixture.Show.S01E01.fr.srt").exists());
+    let mut chapter = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chapter", true);
+    let explicit = chapter.initialize_and_list(&mut log);
+    assert_eq!(explicit["result"]["tools"], listed["result"]["tools"]);
+    use_chat_snapshot(&fixture);
+    let empty = chapter.initialize(&mut log);
+    assert_eq!(empty["result"]["tools"], json!([]));
+    for name in [
+        "dawnsight_seek_playback",
+        "dawnsight_create_chapter_outline",
+    ] {
+        let denied = chapter.call(name, json!({"positionMs":500}), "missing_scope", &mut log);
+        assert_eq!(denied["content"][0]["text"], "该工具未对当前任务开放");
+    }
+    assert!(!fixture.root.join(".dawnsight/mcp-control.json").exists());
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn native_stdio_encodes_silent_video_and_analyzes_real_audio() {
+    let fixture = fixture("native-stdio");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "native_stdio",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).unwrap();
+    snapshot.online = None;
+    snapshot.capabilities.as_mut().unwrap().vision_capable = true;
+    let anchor = snapshot.anchor.as_mut().unwrap();
+    let media = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dawnsight-player/tests/fixtures/dual-audio.mkv");
+    anchor.media_path = media.to_string_lossy().into_owned();
+    anchor.position_ms = 3500;
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+
+    let mut driver = McpDriver::spawn_with_capture(&fixture, &mut log, "chat", true, false);
+    let info = driver.request("server/discover", json!({}), "discover", None, &mut log);
+    let tools = driver.request("tools/list", json!({}), "list", None, &mut log);
+    let tool = "dawnsight_capture_video_clip";
+    assert_eq!(
+        info["result"]["capabilities"]["extensions"]["io.github.yitom486/video-clip"]["mimeType"],
+        "video/mp4"
+    );
+    for result in [&info, &tools] {
+        assert!(result.to_string().contains(tool));
+        assert!(result.to_string().contains("dawnsight_capture_audio_clip"));
+        assert!(result.to_string().contains("dawnsight_capture_frames"));
+    }
+    let video_tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == tool)
+        .unwrap();
+    assert!(video_tool["description"]
+        .as_str()
+        .unwrap()
+        .contains("silent"));
+    assert!(video_tool["inputSchema"]["properties"]
+        .get("audioTrackIndex")
+        .is_none());
+    for args in [
+        json!({"startMs":3000,"endMs":3501}),
+        json!({"startMs":1000,"endMs":1500,"beforeSec":1}),
+        json!({"beforeSec":-1}),
+        json!({"afterSec":"invalid"}),
+        json!({"beforeSec":21}),
+        json!({"beforeSec":1,"afterSec":1}),
+        json!({"beforeSec":1,"audioTrackIndex":0}),
+        json!({"beforeSec":1,"audioTrackIndex":1}),
+    ] {
+        let rejected = driver.call(tool, args, "boundary", &mut log);
+        assert!(is_tool_error(&rejected));
+        assert!(rejected["content"][1].is_null());
+    }
+    for args in [
+        json!({"startMs":1000,"endMs":1500,"atSec":1}),
+        json!({"centerMs":1500,"atSec":1}),
+        json!({"centerMs":1500,"radiusSec":1,"beforeSec":1}),
+        json!({"centerMs":null}),
+        json!({"beforeSec":"1"}),
+        json!({"beforeSec":-1}),
+        json!({"afterSec":2.5}),
+        json!({"typoBeforeSec":1}),
+    ] {
+        for name in [tool, "dawnsight_capture_audio_clip"] {
+            let rejected = driver.call(name, args.clone(), "window", &mut log);
+            assert!(is_tool_error(&rejected));
+            assert!(rejected["content"][1].is_null());
+        }
+    }
+    for args in [
+        json!({"beforeSec":61}),
+        json!({"radiusSec":31}),
+        json!({"audioTrackIndex":null}),
+    ] {
+        let rejected = driver.call("dawnsight_capture_audio_clip", args, "window", &mut log);
+        assert!(is_tool_error(&rejected));
+        assert!(rejected["content"][1].is_null());
+    }
+    // Use the actual VP9 fixture rather than a pre-recorded clip response.
+    let mut video_snapshot = snapshot.clone();
+    let anchor = video_snapshot.anchor.as_mut().unwrap();
+    anchor.media_path = media
+        .with_file_name("seek.webm")
+        .to_string_lossy()
+        .into_owned();
+    anchor.position_ms = 1500;
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &video_snapshot).unwrap();
+    let clip = driver.call(tool, json!({"beforeSec":1}), "video", &mut log);
+    assert!(!is_tool_error(&clip), "{}", clip["content"][0]["text"]);
+    let resource = &clip["content"][1]["resource"];
+    assert_eq!(resource["mimeType"], "video/mp4");
+    assert!(resource["uri"].as_str().unwrap().ends_with("/500-1500.mp4"));
+    assert!(clip["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("audio: none"));
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = STANDARD.decode(resource["blob"].as_str().unwrap()).unwrap();
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(bytes.windows(4).any(|tag| tag == b"avc1"));
+    assert!(bytes.windows(4).any(|tag| tag == b"mdat"));
+    assert!(bytes.len() < 6 * 1024 * 1024);
+    assert!(!clip.to_string().contains("seek.webm"));
+    video_snapshot.capabilities.as_mut().unwrap().vision_capable = false;
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &video_snapshot).unwrap();
+    let denied = driver.call(tool, json!({"beforeSec":1}), "denied", &mut log);
+    assert_eq!(denied["content"][0]["text"], "该工具未对当前任务开放");
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+    let audio = driver.call(
+        "dawnsight_capture_audio_clip",
+        json!({"startMs":500,"endMs":1500}),
+        "audio",
+        &mut log,
+    );
+    assert_eq!(audio["content"][1]["mimeType"], "audio/wav", "{audio}");
+    let marks = driver.call(
+        "dawnsight_get_audio_marks",
+        json!({"centerMs":1500,"radiusSec":1}),
+        "analysis",
+        &mut log,
+    );
+    assert!(!is_tool_error(&marks), "{marks}");
+    let payload = text_payload(&marks);
+    assert_eq!(payload["centerMs"], 1500);
+    assert!(payload["silences"].is_array() && payload["peaks"].is_array());
+    snapshot.anchor.as_mut().unwrap().media_path = fixture.context.media_path.clone();
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+    let error = driver.call(
+        "dawnsight_get_audio_marks",
+        json!({}),
+        "bad_input",
+        &mut log,
+    );
+    assert_eq!(error["content"][0]["text"], "无法分析当前媒体音频");
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn in_flight_video_drops_results_after_revocation_or_media_replacement() {
+    let fixture = fixture("revoke-video");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "revoke_video",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).unwrap();
+    snapshot.online = None;
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+    let mut driver = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    let listed = driver.initialize(&mut log);
+    assert!(listed.to_string().contains("dawnsight_capture_video_clip"));
+    let pause = fixture.capture_dir.join("pause-clip");
+    let started = fixture.capture_dir.join("clip-started");
+    fs::write(fixture.capture_dir.join("clip.mp4"), b"private video").unwrap();
+    for id in ["replace", "revoke"] {
+        fs::write(&pause, []).unwrap();
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+            "name":"dawnsight_capture_video_clip","arguments":{"beforeSec":1}
+        }});
+        writeln!(driver.stdin, "{request}").unwrap();
+        driver.stdin.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started.is_file() {
+            assert!(Instant::now() < deadline, "video capture never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if id == "replace" {
+            fs::write(&fixture.context.media_path, b"changed").unwrap();
+        } else {
+            snapshot.capabilities.as_mut().unwrap().vision_capable = false;
+            dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+        }
+        fs::remove_file(&started).unwrap();
+        fs::remove_file(&pause).unwrap();
+        let mut line = String::new();
+        driver.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(is_tool_error(&reply["result"]));
+        assert!(reply["result"]["content"][1].is_null());
+        assert!(!line.contains("Fixture.Show"));
+    }
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn discovery_instructions_match_the_actual_catalog_and_refresh_with_scope() {
+    let fixture = fixture("discovery");
+    use_chat_snapshot(&fixture);
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "discovery",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut driver = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    let mut snapshot = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).expect("snapshot");
+    for (local, vision) in [(false, true), (true, true), (true, false)] {
+        if local {
+            snapshot.online = None;
+        }
+        snapshot.capabilities.as_mut().unwrap().vision_capable = vision;
+        dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+        let info = driver.request("server/discover", json!({}), "discover", None, &mut log);
+        let catalog = driver.request("tools/list", json!({}), "list", None, &mut log);
+        let names: Vec<_> = catalog["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["name"].as_str().unwrap())
+            .collect();
+        let text = info["result"]["instructions"].as_str().unwrap();
+        assert_eq!(
+            info["result"]["capabilities"]["extensions"]["io.github.yitom486/video-clip"]
+                ["mimeType"]
+                == "video/mp4",
+            local && vision
+        );
+        for name in dawnsight_core::tool_contract::ALL_TOOLS {
+            assert_eq!(text.contains(name), names.contains(name), "{name}");
+        }
+        assert_eq!(
+            names.contains(&"dawnsight_capture_video_clip"),
+            local && vision
+        );
+        assert_eq!(names.contains(&"dawnsight_capture_audio_clip"), local);
+        assert_eq!(names.contains(&"dawnsight_capture_frames"), vision);
+        assert!(text.chars().count() < 4000);
+    }
+    let mut legacy = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
+    legacy.modern = false;
+    let old = legacy.request("initialize",json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}),"initialize",None,&mut log);
+    legacy.notify(
+        "notifications/initialized",
+        json!({}),
+        "initialized",
+        &mut log,
+    );
+    let text = old["result"]["instructions"].as_str().unwrap();
+    assert!(text.contains("dawnsight_capture_audio_clip"));
+    assert!(!text.contains("dawnsight_capture_frames"));
+    assert!(!text.contains("dawnsight_capture_video_clip"));
+    let old_list = legacy.request("tools/list", json!({}), "list", None, &mut log);
+    assert!(!old_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "dawnsight_capture_video_clip"));
+    assert!(is_tool_error(&legacy.call(
+        "dawnsight_capture_video_clip",
+        json!({"beforeSec":1}),
+        "denied",
+        &mut log
+    )));
+    log.final_status(legacy.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
 fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
     let fixture = fixture("core-tools");
+    use_chat_snapshot(&fixture);
     enable_test_capabilities(&fixture);
 
     let mut chat_log = JsonlLog::new(
@@ -1029,7 +1393,7 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         fixture.context.attempt_id,
     );
     let mut chat = McpDriver::spawn(&fixture, &mut chat_log);
-    let listed = chat.initialize_and_list(&mut chat_log);
+    let listed = chat.initialize(&mut chat_log);
     let listed_names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .unwrap_or_else(|| panic!("chat tools/list payload: {listed}"))
@@ -1310,7 +1674,7 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         !is_tool_error(&entity_timeline_clamped),
         "entity timeline clamped failed: {entity_timeline_clamped}"
     );
-    // This fixture carries chapterTask with spoiler_boundary="episode", so requesting
+    // The chat host explicitly caps this fixture at the episode, so requesting
     // full_series is clamped to up_to_episode and S01E02 is still excluded.
     let entity_clamped_payload = text_payload(&entity_timeline_clamped);
     assert_eq!(
@@ -1492,6 +1856,7 @@ fn modern_requests_validate_metadata_without_discovery_and_preserve_legacy_acces
 #[test]
 fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
     let fixture = fixture("video-window");
+    use_chat_snapshot(&fixture);
     let mut log = JsonlLog::new(
         &fixture.root,
         "video_window",
@@ -1587,8 +1952,103 @@ fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
 }
 
 #[test]
+fn cancelled_chapter_capture_leaves_no_files_or_database_assets() {
+    let fixture = fixture("cancel-chapter-capture");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "cancel_chapter_capture",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut driver = McpDriver::spawn_with_profile(&fixture, &mut log, "chapter");
+    driver.initialize_and_list(&mut log);
+    let chapter_id = outline(&mut driver, &mut log)[0];
+    let name = "dawnsight_capture_chapter_evidence";
+    let args = json!({"chapterId":chapter_id, "timestampsMs":[1000, 2000]});
+    // Give the second frame distinct content (JPEG comment before the JFIF
+    // segment). Otherwise the fixture falls back to a single identical JPEG.
+    let mut second = FRAME_JPEG.to_vec();
+    second.splice(2..2, [0xff, 0xfe, 0, 3, b'2']);
+    fs::write(fixture.capture_dir.join("frame-01.jpg"), second).unwrap();
+    let pause = fixture.capture_dir.join("pause-capture");
+    fs::write(&pause, []).unwrap();
+    let capture = json!({"jsonrpc":"2.0","id":"capture","method":"tools/call","params":{
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+        "name":name,"arguments":args
+    }});
+    writeln!(driver.stdin, "{capture}").unwrap();
+    driver.stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fixture.capture_dir.join("capture-started").is_file() {
+        assert!(Instant::now() < deadline, "capture did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dir = fixture
+        .database_path
+        .parent()
+        .unwrap()
+        .join("chapter-assets")
+        .join(format!("task-{}", fixture.context.task_id))
+        .join(format!("chapter-{chapter_id}"));
+    assert!(dir
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("frame-00.jpg")
+        .is_file());
+    driver.notify(
+        "notifications/cancelled",
+        json!({"requestId":"capture"}),
+        "cancel",
+        &mut log,
+    );
+    // This read cannot complete until the exclusive capture has returned.
+    let context = driver.call(
+        "dawnsight_get_playback_context",
+        json!({}),
+        "context",
+        &mut log,
+    );
+    assert!(!is_tool_error(&context));
+    assert!(dir.read_dir().unwrap().next().is_none());
+    let count = || {
+        Database::open(&fixture.database_path)
+            .unwrap()
+            .repository()
+            .list_chapter_assets_by_chapter(chapter_id)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(), 0);
+    fs::remove_file(pause).unwrap();
+    let retry = driver.call(name, args.clone(), "retry", &mut log);
+    assert!(!is_tool_error(&retry), "{retry}");
+    assert_eq!(count(), 2);
+    let repeated = driver.call(name, args, "repeat", &mut log);
+    assert!(!is_tool_error(&repeated), "{repeated}");
+    assert_eq!(
+        text_payload(&retry)["assets"],
+        text_payload(&repeated)["assets"]
+    );
+    assert_eq!(count(), 2);
+    let retained = dir
+        .read_dir()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].path().read_dir().unwrap().count(), 2);
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
 fn cancelled_call_cannot_emit_a_late_response() {
     let fixture = fixture("cancel");
+    use_chat_snapshot(&fixture);
     let mut log = JsonlLog::new(
         &fixture.root,
         "cancel",
@@ -1657,7 +2117,6 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).expect("local chat snapshot");
 
     fs::write(fixture.capture_dir.join("clip.mp4"), b"fixture-mp4-data").expect("mp4 fixture");
-    fs::write(fixture.capture_dir.join("clip.mp3"), b"fixture-mp3-data").expect("mp3 fixture");
     fs::write(fixture.capture_dir.join("clip.wav"), b"RIFFfixture-wav").expect("wav fixture");
 
     let list_names = |driver: &mut McpDriver, log: &mut JsonlLog| -> Vec<String> {
@@ -1676,14 +2135,13 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     assert!(names.contains(&"dawnsight_capture_video_clip".to_string()));
     assert!(names.contains(&"dawnsight_capture_audio_clip".to_string()));
 
-    // 2. Happy paths: video (with quality + audioTrackIndex) & audio (mp3 + wav + default track 0).
+    // 2. Happy paths: silent video with quality & audio (default WAV and explicit track selection).
     let video = chat.call(
         "dawnsight_capture_video_clip",
         json!({
             "startMs": 1_000,
             "endMs": 3_000,
-            "quality": "high",
-            "audioTrackIndex": 0
+            "quality": "high"
         }),
         "video_clip",
         &mut log,
@@ -1700,22 +2158,33 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     );
     assert!(video["content"][0]["text"]
         .as_str()
-        .is_some_and(|t| t.contains("quality: high") && t.contains("audioTrackIndex: 0")));
+        .is_some_and(|t| t.contains("quality: high") && t.contains("audio: none")));
     assert!(!video.to_string().contains("Fixture.Show"));
 
-    let mp3 = chat.call(
+    let default_wav = chat.call(
         "dawnsight_capture_audio_clip",
         json!({ "startMs": 1_000, "endMs": 4_000 }),
-        "audio_clip_mp3",
+        "audio_clip_default_wav",
         &mut log,
     );
-    assert!(!is_tool_error(&mp3), "mp3 clip failed: {mp3}");
-    assert_eq!(mp3["content"][1]["type"], "audio");
-    assert_eq!(mp3["content"][1]["mimeType"], "audio/mpeg");
-    assert_eq!(mp3["content"][1]["data"], "Zml4dHVyZS1tcDMtZGF0YQ==");
-    assert!(mp3["content"][0]["text"]
+    assert!(
+        !is_tool_error(&default_wav),
+        "default_wav clip failed: {default_wav}"
+    );
+    assert_eq!(default_wav["content"][1]["type"], "audio");
+    assert_eq!(default_wav["content"][1]["mimeType"], "audio/wav");
+    assert_eq!(default_wav["content"][1]["data"], "UklGRmZpeHR1cmUtd2F2");
+    assert!(default_wav["content"][0]["text"]
         .as_str()
-        .is_some_and(|t| t.contains("format: mp3") && t.contains("audioTrackIndex: 0")));
+        .is_some_and(|t| t.contains("format: wav") && t.contains("audioTrackIndex: 0")));
+
+    let unsupported = chat.call(
+        "dawnsight_capture_audio_clip",
+        json!({ "startMs": 1_000, "endMs": 4_000, "format": "mp3" }),
+        "audio_clip_unsupported",
+        &mut log,
+    );
+    assert!(is_tool_error(&unsupported));
 
     let wav = chat.call(
         "dawnsight_capture_audio_clip",
@@ -1837,7 +2306,7 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         "codex audio failed: {codex_audio}"
     );
     assert_eq!(codex_audio["content"][1]["type"], "audio");
-    assert_eq!(codex_audio["content"][1]["mimeType"], "audio/mpeg");
+    assert_eq!(codex_audio["content"][1]["mimeType"], "audio/wav");
 
     let mut agy_client = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
     agy_client.modern = false;
@@ -1870,16 +2339,13 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     );
     assert!(!is_tool_error(&agy_audio), "agy audio failed: {agy_audio}");
     assert_eq!(agy_audio["content"][1]["type"], "resource");
-    assert_eq!(
-        agy_audio["content"][1]["resource"]["mimeType"],
-        "audio/mpeg"
-    );
+    assert_eq!(agy_audio["content"][1]["resource"]["mimeType"], "audio/wav");
     assert!(agy_audio["content"][1]["resource"]["uri"]
         .as_str()
-        .is_some_and(|uri| uri.ends_with(".mp3")));
+        .is_some_and(|uri| uri.ends_with(".wav")));
     assert_eq!(
         agy_audio["content"][1]["resource"]["blob"],
-        "Zml4dHVyZS1tcDMtZGF0YQ=="
+        "UklGRmZpeHR1cmUtd2F2"
     );
 
     // 6. Modern MCP 2026-07-28 server/discover returns ttlMs + cacheScope
@@ -1915,9 +2381,159 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
     assert_eq!(modern_agy_audio["content"][1]["type"], "resource");
     assert_eq!(
         modern_agy_audio["content"][1]["resource"]["mimeType"],
-        "audio/mpeg"
+        "audio/wav"
     );
 
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn chat_stills_reuse_only_matching_turn_file_and_render_options() {
+    let f = fixture("still-reuse");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "still_reuse",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    let write =
+        |s: &DawnsightMcpSnapshot| dawnsight_mcp::write_snapshot(&f.snapshot_path, s).unwrap();
+    write(&snapshot);
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let name = "dawnsight_capture_frames";
+    let list = chat.initialize(&mut log);
+    assert!(list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == name));
+    let file = f.capture_dir.join("frame.jpg");
+    let first = chat.call(name, json!({"timestampsMs":[300,100]}), "first", &mut log);
+    assert!(!is_tool_error(&first));
+    // Only the test decoder loses access. The media file and authorization
+    // remain identical, so successful reads prove no second decode occurred.
+    fs::remove_file(&file).unwrap();
+    let one = json!({"timestampsMs":[100]});
+    let hit = chat.call(name, one.clone(), "subset", &mut log);
+    assert_eq!(hit["content"][1], first["content"][1]);
+    assert_eq!(hit["content"][2]["text"], "frame 0 @ 0.1s");
+    for args in [
+        json!({"timestampsMs":[100],"width":320}),
+        json!({"timestampsMs":[100],"width":768,"quality":"high"}),
+        json!({"timestampsMs":[100],"crop":{"x":0,"y":0,"width":0.5,"height":1}}),
+        json!({"timestampsMs":[100],"format":"png"}),
+        json!({"timestampsMs":[200]}),
+        json!({"timestampsMs":[100,100]}),
+    ] {
+        assert!(is_tool_error(&chat.call(
+            name,
+            args,
+            "miss_or_invalid",
+            &mut log
+        )));
+    }
+    fs::write(&file, b"new frame").unwrap();
+    let mixed = chat.call(
+        name,
+        json!({"timestampsMs":[300,100,200]}),
+        "mixed",
+        &mut log,
+    );
+    assert_eq!(mixed["content"][1], first["content"][1]);
+    assert_ne!(mixed["content"][3], first["content"][1]);
+    assert_eq!(mixed["content"][5], first["content"][3]);
+    fs::remove_file(&file).unwrap();
+    let mut other = McpDriver::spawn(&f, &mut log);
+    assert!(is_tool_error(&other.call(
+        name,
+        one.clone(),
+        "other_session",
+        &mut log
+    )));
+    snapshot.capabilities.as_mut().unwrap().vision_capable = false;
+    write(&snapshot);
+    let denied = chat.call(name, one.clone(), "revoked", &mut log);
+    assert_eq!(denied["content"][0]["text"], "该工具未对当前任务开放");
+    snapshot.capabilities.as_mut().unwrap().vision_capable = true;
+    write(&snapshot);
+    assert!(is_tool_error(&chat.call(
+        name,
+        one.clone(),
+        "regranted",
+        &mut log
+    )));
+    for step in ["turn", "file"] {
+        fs::write(&file, FRAME_JPEG).unwrap();
+        assert!(!is_tool_error(&chat.call(
+            name,
+            one.clone(),
+            "fresh",
+            &mut log
+        )));
+        fs::remove_file(&file).unwrap();
+        if step == "turn" {
+            snapshot.anchor.as_mut().unwrap().sent_at_ms += 1;
+            write(&snapshot);
+        } else {
+            fs::write(&f.context.media_path, b"replacement").unwrap();
+        }
+        let miss = chat.call(name, one.clone(), step, &mut log);
+        assert!(is_tool_error(&miss));
+        assert!(!miss.to_string().contains("Fixture.Show"));
+    }
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn chat_stills_charge_cached_bytes_to_the_request_budget() {
+    let f = fixture("still-reuse-budget");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "still_budget",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let name = "dawnsight_capture_frames";
+    chat.initialize(&mut log);
+    let file = f.capture_dir.join("frame.jpg");
+    let cap = dawnsight_core::tool_contract::stills::MAX_BYTES;
+    fs::write(&file, vec![1; cap / 2 + 1]).unwrap();
+    let first = chat.call(name, json!({"timestampsMs":[100]}), "first", &mut log);
+    assert!(!is_tool_error(&first));
+    fs::write(&file, vec![2; cap / 2]).unwrap();
+    let over = chat.call(name, json!({"timestampsMs":[100,200]}), "over", &mut log);
+    assert!(is_tool_error(&over));
+    assert!(over["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("超出限制"));
+    assert!(!is_tool_error(&chat.call(
+        name,
+        json!({"timestampsMs":[200]}),
+        "evict",
+        &mut log
+    )));
+    fs::remove_file(file).unwrap();
+    assert!(is_tool_error(&chat.call(
+        name,
+        json!({"timestampsMs":[100]}),
+        "evicted",
+        &mut log
+    )));
+    assert!(!is_tool_error(&chat.call(
+        name,
+        json!({"timestampsMs":[200]}),
+        "retained",
+        &mut log
+    )));
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
@@ -2966,8 +3582,46 @@ fn watched_frame_requires_visual_scope_live_reference_and_host_response() {
         assert!(is_tool_error(&result));
         assert!(!result.to_string().contains("/private"));
     }
+    // Cancel after the host has received the ask but before it returns bytes.
+    // The decoder must observe the cancellation and publish no stale JPEG.
     let mut inbox = FrameInbox::default();
-    for i in 0..7 {
+    let ask = json!({"jsonrpc":"2.0","id":"watched-frame","method":"tools/call","params":{
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+        "name":FRAME,"arguments":{"ref":"a"}
+    }});
+    writeln!(driver.stdin, "{ask}").unwrap();
+    driver.stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut observed = false;
+    while !observed {
+        assert!(Instant::now() < deadline, "watched frame did not start");
+        inbox
+            .poll_cancellable(&f.snapshot_path, |_, cancelled| {
+                assert!(!cancelled());
+                driver.notify(
+                    "notifications/cancelled",
+                    json!({"requestId":"watched-frame"}),
+                    "cancel",
+                    &mut log,
+                );
+                while !cancelled() {
+                    assert!(Instant::now() < deadline, "host missed cancellation");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                observed = true;
+                Some(vec![255, 216, 255, 217])
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for entry in f.snapshot_path.parent().unwrap().read_dir().unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(["ask-", "answer-", "writing-", "replying-"]
+            .iter()
+            .all(|prefix| !name.to_string_lossy().starts_with(prefix)));
+    }
+    // A request that reached the host still counts against the turn budget.
+    for i in 1..7 {
         let output = std::thread::scope(|s| {
             let call = s.spawn(|| {
                 driver.call(
@@ -2981,7 +3635,7 @@ fn watched_frame_requires_visual_scope_live_reference_and_host_response() {
                 inbox
                     .poll(&f.snapshot_path, |q| {
                         assert_eq!(q.reference(), "a");
-                        if i == 0 {
+                        if i == 1 {
                             None
                         } else {
                             Some(vec![255, 216, 255, 217])
@@ -2992,7 +3646,7 @@ fn watched_frame_requires_visual_scope_live_reference_and_host_response() {
             }
             call.join().unwrap()
         });
-        if i == 0 || i == 6 {
+        if i == 1 || i == 6 {
             assert!(is_tool_error(&output));
             continue;
         }

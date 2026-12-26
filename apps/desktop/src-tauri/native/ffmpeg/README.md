@@ -1,34 +1,7 @@
-# FFmpeg / ffprobe（项目本地，不入库）
+# 可选的本地测试工具
 
-各平台安装包都携带本地 FFmpeg/ffprobe，给媒体探测与字幕抽出使用；不要要求用户
-另行安装到系统 PATH。
+Dawnsight 使用 Alhazen 播放、探测、提取字幕和截帧。安装包和更新包均不携带 FFmpeg、ffprobe 或它们的运行库。
 
-## 当前版本
+少数旧测试和开发脚本可以使用开发者自行安装的 FFmpeg 和 ffprobe 生成或验证测试媒体。章节夹具脚本支持 `--ffmpeg` 和 `--ffprobe`。此目录仅作兼容旧测试的本地查找位置，请勿提交二进制文件。
 
-- Windows x64 采用 [GyanD 9.1 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)。
-- macOS 采用 [Martin Riedl](https://ffmpeg.martin-riedl.de/) 的 9.0.2 构建，按架构校验两份工具。
-- Linux 通过 `.github/actions/setup-native-tools/build-ffmpeg.sh` 从 FFmpeg 9.0.3 源码构建。源码与 Windows、macOS 压缩包的 SHA-256 固定在 VERSION。
-- 在仓库根目录执行 `node .github/actions/setup-native-tools/check-ffmpeg.mjs` 检查版本、授权输出和编码器。缓存命中也必须执行。不得分发带有 `--enable-nonfree` 的二进制文件。
-
-构建前由 `.github/actions/setup-native-tools/action.yml` 准备并放入本目录；原件不入库。
-Tauri bundle 再将它们复制到安装包的 `resources/ffmpeg/`。
-
-## 用途
-
-| 工具 | 使用场景 | 用途 |
-|------|-------|------|
-| ffprobe | 媒体探测 | 容器/流元数据 JSON |
-| ffmpeg | 字幕处理 | 抽出文本字幕轨 → SRT/ASS |
-
-## 重装
-
-见历史脚本或：
-
-```powershell
-# 假设 zip 已在 %TEMP%\dawnsight-ffmpeg\ffmpeg-essentials.zip
-$extract = "$env:TEMP\dawnsight-ffmpeg\extract"
-$dest = "$PSScriptRoot"
-tar.exe -xf "$env:TEMP\dawnsight-ffmpeg\ffmpeg-essentials.zip" -C $extract
-Copy-Item -Force (Get-ChildItem $extract -Recurse -Filter ffprobe.exe | Select -First 1).FullName "$dest\ffprobe.exe"
-Copy-Item -Force (Get-ChildItem $extract -Recurse -Filter ffmpeg.exe | Select -First 1).FullName "$dest\ffmpeg.exe"
-```
+复现 v0.5.5 的发行包时，请查阅当时的[版本和校验值](https://github.com/yitom486/dawnsight/blob/v0.5.5/apps/desktop/src-tauri/native/ffmpeg/VERSION)、[构建脚本](https://github.com/yitom486/dawnsight/tree/v0.5.5/.github/actions/setup-native-tools)及[第三方声明](../../../../../THIRD_PARTY_NOTICES.md)。

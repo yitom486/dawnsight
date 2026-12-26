@@ -1,8 +1,7 @@
 //! Bounded local previews for whole-file reports. Keep the original PTS
 //! (including irregular gaps), never infer a timestamp from the file index.
-use super::{command, resolve_ffmpeg, wait_for_capture};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::path::Path;
 
 const PIXELS: usize = 32 * 18;
 const LIMIT: usize = 1800;
@@ -71,76 +70,14 @@ pub fn scan(path: &Path, duration: u64, cancelled: impl Fn() -> bool) -> Option<
     if duration == 0 || duration > i32::MAX as u64 || cancelled() {
         return None;
     }
-    let dir = tempfile::tempdir().ok()?;
-    let step = duration.div_ceil(LIMIT as u64).max(500);
-    let filter=format!("settb=1/1000,select='isnan(prev_selected_pts)+gte(pts-prev_selected_pts,{step})',scale=32:18:flags=area");
-    let mut cmd = command(&resolve_ffmpeg().ok()?);
-    cmd.args([
-        "-nostdin",
-        "-loglevel",
-        "error",
-        "-xerror",
-        "-protocol_whitelist",
-        "file",
-        "-threads",
-        "2",
-    ]);
-    // Avoid decoding hours of inter frames just to retain a sparse index.
-    if duration > 600_000 {
-        cmd.args(["-skip_frame", "nokey"]);
-    }
-    let mut child = cmd
-        .args(["-t", &format!("{duration}ms"), "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:V:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            &filter,
-            "-threads:v",
-            "1",
-            "-fps_mode",
-            "passthrough",
-            "-frames:v",
-            &(LIMIT + 1).to_string(),
-            "-c:v",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-enc_time_base",
-            "1:1000",
-            "-f",
-            "image2",
-            "-frame_pts",
-            "1",
-        ])
-        .arg(dir.path().join("%010d.rgb"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if !wait_for_capture(&mut child, Duration::from_secs(180), &cancelled) || cancelled() {
-        return None;
-    }
-    let mut frames = vec![];
-    for entry in fs::read_dir(dir.path()).ok()? {
-        let path = entry.ok()?.path();
-        let at = path.file_stem()?.to_str()?.parse::<u64>().ok()?;
-        if at < duration {
-            frames.push((at, path))
-        }
-    }
-    frames.sort_unstable();
-    let mut previous = vec![];
-    let mut features = vec![];
-    for (at, path) in frames {
+    let previews =
+        crate::alhazen_video::scan_timeline_native(path, duration, LIMIT, &cancelled).ok()??;
+    let mut previous = Vec::new();
+    let mut features = Vec::with_capacity(previews.len());
+    for (at, bytes) in previews {
         if cancelled() {
             return None;
         }
-        let bytes = fs::read(path).ok()?;
         if bytes.len() != PIXELS * 3 {
             return None;
         }
@@ -153,6 +90,7 @@ pub fn scan(path: &Path, duration: u64, cancelled: impl Fn() -> bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{process::command, tools::resolve_ffmpeg};
     #[test]
     #[ignore = "requires local FFmpeg with lavfi"]
     fn real_previews_keep_pts_changes_and_allow_cancellation() {

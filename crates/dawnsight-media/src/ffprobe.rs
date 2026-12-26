@@ -231,6 +231,7 @@ fn map_stream(stream: ProbeStream) -> MediaStream {
         channels: stream.channels,
         bit_rate: parse_u64(stream.bit_rate.as_deref()),
         subtitle_title: stream.tags.as_ref().and_then(|t| t.title.clone()),
+        subtitle_text: false,
         subtitle_forced: stream.disposition.is_some_and(|d| d.forced == Some(1)),
         subtitle_packets: stream
             .nb_frames
@@ -280,7 +281,6 @@ fn parse_frame_rate(value: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::resolve_ffprobe;
 
     #[test]
     fn frame_rate_fraction() {
@@ -299,16 +299,11 @@ mod tests {
     }
 
     #[test]
-    fn resolve_finds_project_ffprobe() {
-        match resolve_ffprobe() {
-            Ok(_) => {}
-            Err(error) if cfg!(windows) => {
-                panic!("expected native/ffmpeg/ffprobe.exe: {error:?}");
-            }
-            Err(_) => {
-                // Unix CI may not vendor ffprobe; resolution still succeeds when present.
-            }
-        }
+    fn inspection_does_not_require_a_bundled_probe() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dawnsight-player/tests/fixtures/dual-audio.mkv");
+        let info = crate::MediaInspector::inspect(fixture).expect("native probe");
+        assert!(info.streams.iter().any(|s| s.kind == StreamKind::Audio));
     }
 
     /// Check `-encoders` output: `-h encoder=<name>` still exits 0 for

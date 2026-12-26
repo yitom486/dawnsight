@@ -225,25 +225,9 @@ fn shortest_clip_and_odd_end_respect_the_actual_frame_rate() {
 }
 mod links;
 
-#[cfg(unix)]
 #[test]
-fn visual_cancel_and_timeout_reap_running_child() {
-    use std::time::Duration;
-    for cancel in [true, false] {
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let timeout = if cancel {
-            Duration::from_secs(5)
-        } else {
-            Duration::ZERO
-        };
-        let started = std::time::Instant::now();
-        assert!(!super::super::wait_for_capture(&mut child, timeout, || {
-            cancel
-        }));
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(child.try_wait().unwrap().is_some());
-    }
+fn visual_cancel_stops_before_decoding() {
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let bytes = include_bytes!("../../../../dawnsight-player/tests/fixtures/seek.webm");
+    assert!(sample_for_search(bytes, 1000, &cancel).is_none());
 }

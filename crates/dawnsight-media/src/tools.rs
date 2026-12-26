@@ -1,4 +1,4 @@
-//! Shared resolution of project-local FFmpeg tools.
+//! Native inspection readiness, resource paths and legacy test fixture lookup.
 
 use std::path::PathBuf;
 
@@ -9,27 +9,14 @@ use crate::model::MediaToolStatus;
 /// receive an AppHandle (subtitle, ASR, and MCP child-process paths).
 pub const RESOURCE_DIR_ENV: &str = "DAWNSIGHT_RESOURCE_DIR";
 
-/// Lightweight ffprobe presence check (no media file needed) for startup/settings UI.
-/// Missing tool is data (`available: false`), never an error.
-pub fn tool_status(resource_dir: Option<&PathBuf>) -> MediaToolStatus {
-    match resolve_ffprobe_with(resource_dir) {
-        Ok(_) => MediaToolStatus {
-            available: true,
-            message: "媒体分析已就绪".into(),
-            hint: None,
-        },
-        Err(error) => {
-            tracing::warn!(
-                code = ?error.code,
-                details = ?error.details,
-                "media tool unavailable"
-            );
-            MediaToolStatus {
-                available: false,
-                message: error.message,
-                hint: Some("安装包通常自带该组件；仍缺失时请重装应用。".into()),
-            }
-        }
+/// Lightweight media inspection readiness check for startup/settings UI.
+/// Native Alhazen probing is always compiled in-process, so local inspection
+/// works even without an external `ffprobe` binary.
+pub fn tool_status(_resource_dir: Option<&PathBuf>) -> MediaToolStatus {
+    MediaToolStatus {
+        available: true,
+        message: "媒体分析已就绪".into(),
+        hint: None,
     }
 }
 
@@ -132,11 +119,6 @@ fn tool_candidates(
                 paths.push(resources.join("ffmpeg").join(unix_name));
             }
         }
-    }
-
-    // 5. macOS/Linux：系统 PATH（开发机或旧安装的 fallback）
-    if let Ok(p) = which::which(unix_name) {
-        paths.push(p);
     }
 
     paths

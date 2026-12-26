@@ -45,6 +45,8 @@ pub struct MediaStream {
     #[serde(skip)]
     pub subtitle_forced: bool,
     #[serde(skip)]
+    pub subtitle_text: bool,
+    #[serde(skip)]
     pub subtitle_packets: Option<u32>,
 }
 

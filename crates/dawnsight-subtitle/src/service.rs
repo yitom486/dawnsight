@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::SubtitleError;
-use crate::extract::{self, is_bitmap_codec};
+use crate::extract;
 use crate::model::{Cue, SubtitleChoice, SubtitleSource, Transcript};
 use crate::parse::parse_subtitle_text;
 use dawnsight_media::StreamKind;
@@ -13,8 +13,7 @@ const SIDECAR_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt"];
 pub struct SubtitleService;
 
 impl SubtitleService {
-    /// Discover supported sidecar subtitle files beside `media_path` without
-    /// spawning `ffprobe`/`ffmpeg`.
+    /// Discover supported sidecar subtitle files beside the media.
     pub fn discover_sidecars(path: impl AsRef<Path>) -> Vec<PathBuf> {
         discover_sidecars(path.as_ref())
     }
@@ -24,8 +23,7 @@ impl SubtitleService {
         Self::list_choices_with(path, None)
     }
 
-    /// Same, with an explicit Tauri resource dir so packaged builds resolve
-    /// the same ffprobe binary as `media_inspect` (one tool, one answer).
+    /// Keep the Tauri resource argument for compatibility with existing callers.
     pub fn list_choices_with(
         path: impl AsRef<Path>,
         resource_dir: Option<&PathBuf>,
@@ -53,14 +51,14 @@ impl SubtitleService {
                     .iter()
                     .filter(|s| s.kind == StreamKind::Subtitle)
                 {
-                    let supported = !is_bitmap_codec(stream.codec_name.as_deref());
-                    let lang = stream.language.as_deref().unwrap_or("und");
-                    let codec = stream.codec_name.as_deref().unwrap_or("sub");
-                    let label = if supported {
-                        format!("内嵌 · {lang} · {codec}")
-                    } else {
-                        format!("内嵌 · {lang} · {codec}（仅画面）")
-                    };
+                    let supported = stream.subtitle_text;
+                    let label = embedded_label(
+                        stream.subtitle_title.as_deref(),
+                        stream.language.as_deref(),
+                        stream.codec_name.as_deref(),
+                        stream.subtitle_forced,
+                        supported,
+                    );
                     choices.push(SubtitleChoice {
                         id: format!("embedded:{}", stream.index),
                         source: SubtitleSource::Embedded,
@@ -75,6 +73,19 @@ impl SubtitleService {
             }
             Err(error) => {
                 tracing::warn!(%error, "media inspect failed while listing subtitle choices");
+            }
+        }
+
+        // Track IDs remain the source of identity when titles and languages coincide.
+        let mut counts = std::collections::HashMap::new();
+        for choice in &choices {
+            *counts.entry(choice.label.clone()).or_insert(0) += 1;
+        }
+        for choice in &mut choices {
+            if counts[&choice.label] > 1 {
+                if let Some(index) = choice.stream_index {
+                    choice.label.push_str(&format!(" · #{index}"));
+                }
             }
         }
 
@@ -184,6 +195,37 @@ impl SubtitleService {
     }
 }
 
+fn embedded_label(
+    title: Option<&str>,
+    language: Option<&str>,
+    codec: Option<&str>,
+    forced: bool,
+    supported: bool,
+) -> String {
+    let name = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match language.unwrap_or("und") {
+            "zh-Hans" | "zh-CN" => "简体中文",
+            "zh-Hant" | "zh-TW" => "繁体中文",
+            "zh" | "chi" | "zho" => "中文",
+            "ko" | "kor" => "韩语",
+            "ja" | "jpn" => "日语",
+            "en" | "eng" => "英语",
+            "und" | "" => "未标注语言",
+            other => other,
+        });
+    let kind = if forced { " · 强制" } else { "" };
+    let suffix = if supported {
+        ""
+    } else if extract::is_bitmap_codec(codec) {
+        "（仅画面）"
+    } else {
+        "（暂不支持）"
+    };
+    format!("内嵌 · {name}{kind} · {}{suffix}", codec.unwrap_or("sub"))
+}
+
 fn discover_sidecars(media_path: &Path) -> Vec<PathBuf> {
     let Some(parent) = media_path.parent() else {
         return Vec::new();
@@ -240,6 +282,23 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn distinguishes_tracks_with_the_same_language_and_codec() {
+        let label = |title| embedded_label(Some(title), Some("chi"), Some("subrip"), false, true);
+        assert_eq!(label(" 简体中文 "), "内嵌 · 简体中文 · subrip");
+        assert_eq!(label("繁体中文"), "内嵌 · 繁体中文 · subrip");
+        assert_eq!(label(" "), "内嵌 · 中文 · subrip");
+        assert_ne!(label("Korean (CC)"), label("Korean (SDH)"));
+        assert_eq!(
+            embedded_label(None, Some("eng"), Some("pgs"), true, false),
+            "内嵌 · 英语 · 强制 · pgs（仅画面）"
+        );
+        assert_eq!(
+            embedded_label(None, Some("eng"), Some("unknown"), false, false),
+            "内嵌 · 英语 · unknown（暂不支持）"
+        );
+    }
 
     #[test]
     fn discovers_same_stem_sidecar() {

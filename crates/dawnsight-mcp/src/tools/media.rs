@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -12,7 +12,6 @@ use dawnsight_core::tool_contract::{
     DEFAULT_AUDIO_TRACK_INDEX, MAX_AUDIO_TRACK_INDEX, VIDEO_CLIP_DEFAULT_AFTER_SEC,
     VIDEO_CLIP_DEFAULT_BEFORE_SEC,
 };
-use dawnsight_library::spoiler_cutoff_ms;
 use dawnsight_media::frame_capture::{
     AudioClipEncoding, AudioClipOptions, VideoClipOptions, VideoClipPreset, DEFAULT_SCENE_THRESHOLD,
 };
@@ -94,7 +93,11 @@ fn workspace_from_snapshot_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位 Agent 工作目录".to_string())
 }
 
-pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Option<Value> {
+pub(crate) fn video_clip(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    cancel: &AtomicBool,
+) -> Option<Value> {
     let anchor = snapshot.anchor.as_ref()?;
     let duration = snapshot_duration_ms(snapshot)?;
     let center = parse_time_center_ms(args, anchor.position_ms, Some(duration));
@@ -108,9 +111,9 @@ pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Optio
     if !media.is_file() {
         return None;
     }
-    let bytes = clip_bytes(media, start, end)?;
+    let bytes = clip_bytes_with_options(media, start, end, VideoClipQuality::Low, cancel)?;
     Some(json!({"isError": false, "content": [
-        {"type":"text","text":format!("anchorMs: {}, startMs: {start}, endMs: {end}", anchor.position_ms)},
+        {"type":"text","text":format!("anchorMs: {}, startMs: {start}, endMs: {end}, audio: none", anchor.position_ms)},
         {"type":"resource","resource":{
             "uri":format!("dawnsight://clip/{}/{start}-{end}", anchor.sent_at_ms),
             "mimeType":"video/mp4","blob":STANDARD.encode(bytes)
@@ -118,29 +121,27 @@ pub(crate) fn video_clip(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Optio
     ]}))
 }
 
-fn clip_bytes(media: &std::path::Path, start: u64, end: u64) -> Option<Vec<u8>> {
-    clip_bytes_with_options(
-        media,
-        start,
-        end,
-        VideoClipQuality::Low,
-        DEFAULT_AUDIO_TRACK_INDEX,
-        &AtomicBool::new(false),
-    )
-}
-
 fn clip_bytes_with_options(
     media: &std::path::Path,
     start: u64,
     end: u64,
     quality: VideoClipQuality,
-    audio_track_index: u32,
     cancel: &AtomicBool,
 ) -> Option<Vec<u8>> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
-        let _ = (quality, audio_track_index);
-        return fs::read(PathBuf::from(dir).join("clip.mp4"))
+        let dir = PathBuf::from(dir);
+        if dir.join("pause-clip").exists() {
+            fs::write(dir.join("clip-started"), []).ok()?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while dir.join("pause-clip").exists() {
+                if cancel.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        return fs::read(dir.join("clip.mp4"))
             .ok()
             .filter(|bytes| !bytes.is_empty());
     }
@@ -155,7 +156,7 @@ fn clip_bytes_with_options(
         end,
         VideoClipOptions {
             preset,
-            audio_track_index,
+            ..VideoClipOptions::default()
         },
         cancel,
     )
@@ -167,6 +168,7 @@ fn audio_clip_bytes(
     end: u64,
     format: AudioClipFormat,
     audio_track_index: u32,
+    cancel: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
@@ -184,7 +186,7 @@ fn audio_clip_bytes(
         AudioClipFormat::Mp3 => AudioClipEncoding::Mp3,
         AudioClipFormat::Wav => AudioClipEncoding::Wav,
     };
-    dawnsight_media::frame_capture::capture_audio_clip(
+    dawnsight_media::frame_capture::capture_audio_clip_cancellable(
         media,
         start,
         end,
@@ -192,8 +194,9 @@ fn audio_clip_bytes(
             encoding,
             audio_track_index,
         },
+        || cancel.load(Ordering::Acquire),
     )
-    .map_err(|_| "无法截取当前媒体音频片段，请确认对应音轨存在".to_string())
+    .map_err(|_| "无法截取完整音频片段，请缩短时间范围或检查音轨".to_string())
 }
 
 fn parse_audio_track_index(args: &Value) -> Result<u32, String> {
@@ -211,14 +214,75 @@ fn parse_audio_track_index(args: &Value) -> Result<u32, String> {
     }
 }
 
-fn parse_explicit_bound(args: &Value, key: &str) -> Result<Option<u64>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("{key} 必须为非负整数毫秒")),
+#[derive(Clone, Copy)]
+enum Clip {
+    Audio,
+    Video(VideoClipQuality),
+}
+
+/// Both clip tools reject ambiguous windows before reading media. Other tools
+/// may use the looser, precedence-based window rules for transcript browsing.
+fn clip_interval(
+    args: &Value,
+    anchor_ms: u64,
+    duration_ms: Option<u64>,
+    clip: Clip,
+) -> Result<(u64, u64), String> {
+    let (max_side, max_duration, before, after) = match clip {
+        Clip::Audio => (
+            AUDIO_CLIP_MAX_DURATION_SEC,
+            AUDIO_CLIP_MAX_DURATION_SEC,
+            AUDIO_CLIP_DEFAULT_BEFORE_SEC,
+            AUDIO_CLIP_DEFAULT_AFTER_SEC,
+        ),
+        Clip::Video(quality) => (
+            VideoClipQuality::Low.max_duration_sec(),
+            quality.max_duration_sec(),
+            VIDEO_CLIP_DEFAULT_BEFORE_SEC,
+            VIDEO_CLIP_DEFAULT_AFTER_SEC,
+        ),
+    };
+    let fields = args.as_object().ok_or("片段参数无效")?;
+    for (key, value) in fields {
+        let valid = match (clip, key.as_str()) {
+            (Clip::Video(_), "quality") | (Clip::Audio, "format") => value.is_string(),
+            (Clip::Video(_), "audioTrackIndex") => {
+                return Err("视频片段不含声音，请单独请求所选音轨的音频片段".into())
+            }
+            (Clip::Audio, "audioTrackIndex") => value.is_u64(),
+            (_, "startMs" | "endMs" | "centerMs" | "atSec") => value.is_u64(),
+            (_, "beforeSec" | "afterSec") => {
+                value.as_u64().is_some_and(|v| v <= u64::from(max_side))
+            }
+            (_, "radiusSec") => value.as_u64().is_some_and(|v| v <= u64::from(max_side / 2)),
+            _ => false,
+        };
+        if !valid {
+            return Err("片段参数无效，请检查时间范围和输出选项".into());
+        }
     }
+    let has = |key: &str| fields.contains_key(key);
+    let explicit = has("startMs") || has("endMs");
+    let sides = has("beforeSec") || has("afterSec");
+    if explicit && (sides || has("radiusSec") || has("centerMs") || has("atSec"))
+        || has("centerMs") && has("atSec")
+        || sides && has("radiusSec")
+    {
+        return Err("请只指定一种片段时间范围，避免混用起止时间、中心时间或窗口长度".into());
+    }
+    let center = parse_time_center_ms(args, anchor_ms, None);
+    let (before, after) = parse_window_args(args, before, after);
+    resolve_clip_interval(
+        args.get("startMs").and_then(Value::as_u64),
+        args.get("endMs").and_then(Value::as_u64),
+        center,
+        before,
+        after,
+        anchor_ms,
+        duration_ms,
+        max_duration,
+    )
+    .map_err(|error| map_clip_interval_error(error, max_duration))
 }
 
 fn parse_video_quality(args: &Value) -> Result<VideoClipQuality, String> {
@@ -233,16 +297,18 @@ fn parse_video_quality(args: &Value) -> Result<VideoClipQuality, String> {
 
 fn parse_audio_format(args: &Value) -> Result<AudioClipFormat, String> {
     match args.get("format") {
-        None | Some(Value::Null) => Ok(AudioClipFormat::Mp3),
+        None | Some(Value::Null) => Ok(AudioClipFormat::default()),
         Some(value) => value
             .as_str()
             .and_then(AudioClipFormat::parse)
-            .ok_or_else(|| "format 仅支持 mp3 或 wav".to_string()),
+            .filter(|format| *format == AudioClipFormat::Wav)
+            .ok_or_else(|| "当前仅支持 WAV 音频片段".to_string()),
     }
 }
 
 fn map_clip_interval_error(error: ClipIntervalError, max_duration_sec: u32) -> String {
     match error {
+        ClipIntervalError::BeyondMedia => "片段超出当前媒体时长，请缩短时间范围".to_string(),
         ClipIntervalError::MissingPair => "startMs 与 endMs 必须同时提供".to_string(),
         ClipIntervalError::InvalidRange => "片段时间区间无效，endMs 必须大于 startMs".to_string(),
         ClipIntervalError::ExceedsSpoilerAnchor => {
@@ -281,13 +347,6 @@ impl AudioDeliveryMode {
     }
 }
 
-pub(crate) fn capture_video_clip_tool(
-    snapshot: &DawnsightMcpSnapshot,
-    args: &Value,
-) -> Result<Value, String> {
-    capture_video_clip_cancellable(snapshot, args, &AtomicBool::new(false))
-}
-
 pub(crate) fn capture_video_clip_cancellable(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
@@ -305,34 +364,16 @@ pub(crate) fn capture_video_clip_cancellable(
         return Err("无法读取当前本地视频文件".to_string());
     }
     let quality = parse_video_quality(args)?;
-    let audio_track_index = parse_audio_track_index(args)?;
-    let explicit_start = parse_explicit_bound(args, "startMs")?;
-    let explicit_end = parse_explicit_bound(args, "endMs")?;
-    let duration_ms = snapshot_duration_ms(snapshot);
-    let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
-    let (before_sec, after_sec) = parse_window_args(
+    let (start_ms, end_ms) = clip_interval(
         args,
-        VIDEO_CLIP_DEFAULT_BEFORE_SEC,
-        VIDEO_CLIP_DEFAULT_AFTER_SEC,
-    );
-    let cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, duration_ms);
-    let (start_ms, end_ms) = resolve_clip_interval(
-        explicit_start,
-        explicit_end,
-        center_ms,
-        before_sec,
-        after_sec,
-        cutoff_ms,
-        duration_ms,
-        quality.max_duration_sec(),
-    )
-    .map_err(|error| map_clip_interval_error(error, quality.max_duration_sec()))?;
+        anchor.position_ms,
+        snapshot_duration_ms(snapshot),
+        Clip::Video(quality),
+    )?;
 
-    let bytes =
-        clip_bytes_with_options(media, start_ms, end_ms, quality, audio_track_index, cancel)
-            .ok_or_else(|| {
-                "无法截取当前原生视频片段，请改用 dawnsight_capture_frames 截图保底".to_string()
-            })?;
+    let bytes = clip_bytes_with_options(media, start_ms, end_ms, quality, cancel)
+        .ok_or_else(|| "无法截取视频片段，请缩短时间范围或改用截图".to_string())?;
+    super::check_cancelled(cancel)?;
     let byte_len = bytes.len();
     Ok(json!({
         "isError": false,
@@ -340,7 +381,7 @@ pub(crate) fn capture_video_clip_cancellable(
             {
                 "type": "text",
                 "text": format!(
-                    "anchorMs: {}, startMs: {start_ms}, endMs: {end_ms}, quality: {}, audioTrackIndex: {audio_track_index}, bytes: {byte_len}",
+                    "anchorMs: {}, startMs: {start_ms}, endMs: {end_ms}, quality: {}, audio: none, bytes: {byte_len}",
                     anchor.position_ms,
                     quality.as_str(),
                 )
@@ -361,6 +402,7 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
     delivery: AudioDeliveryMode,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     if snapshot.online.is_some() {
         return Err("在线视频暂不支持截取本地音频片段，请改用字幕".to_string());
@@ -372,29 +414,15 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
     }
     let format = parse_audio_format(args)?;
     let audio_track_index = parse_audio_track_index(args)?;
-    let explicit_start = parse_explicit_bound(args, "startMs")?;
-    let explicit_end = parse_explicit_bound(args, "endMs")?;
-    let duration_ms = snapshot_duration_ms(snapshot);
-    let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
-    let (before_sec, after_sec) = parse_window_args(
+    let (start_ms, end_ms) = clip_interval(
         args,
-        AUDIO_CLIP_DEFAULT_BEFORE_SEC,
-        AUDIO_CLIP_DEFAULT_AFTER_SEC,
-    );
-    let cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, duration_ms);
-    let (start_ms, end_ms) = resolve_clip_interval(
-        explicit_start,
-        explicit_end,
-        center_ms,
-        before_sec,
-        after_sec,
-        cutoff_ms,
-        duration_ms,
-        AUDIO_CLIP_MAX_DURATION_SEC,
-    )
-    .map_err(|error| map_clip_interval_error(error, AUDIO_CLIP_MAX_DURATION_SEC))?;
+        anchor.position_ms,
+        snapshot_duration_ms(snapshot),
+        Clip::Audio,
+    )?;
 
-    let bytes = audio_clip_bytes(media, start_ms, end_ms, format, audio_track_index)?;
+    let bytes = audio_clip_bytes(media, start_ms, end_ms, format, audio_track_index, cancel)?;
+    super::check_cancelled(cancel)?;
     let byte_len = bytes.len();
     let encoded = STANDARD.encode(bytes);
     let media_block = match delivery {
@@ -435,11 +463,12 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
 /// Non-semantic audio signals around a time point (P7-M2): silence intervals
 /// and loudness-spike candidates. Never laughter/applause/music labels —
 /// the detectors cannot distinguish them (review decision).
-pub(super) fn audio_marks(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Result<Value, String> {
-    use dawnsight_media::audio_marks::{
-        detect_loudness_peaks, detect_silence, DEFAULT_SILENCE_MIN_SEC, DEFAULT_SILENCE_NOISE_DB,
-    };
-
+pub(super) fn audio_marks(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
+    use dawnsight_media::audio_marks::AudioMarks;
     let anchor = require_anchor(snapshot)?;
     let media_path = PathBuf::from(&anchor.media_path);
     if !media_path.is_file() {
@@ -450,25 +479,17 @@ pub(super) fn audio_marks(snapshot: &DawnsightMcpSnapshot, args: &Value) -> Resu
     // Same window language as the transcript tools; audio-only decode is cheap
     // but still bounded (300 s per side, default 60/60).
     let (before_sec, after_sec) = parse_window_args(args, 60, 60);
-    let from_sec = center_ms.saturating_sub(before_sec.saturating_mul(1000) as u64) as f64 / 1000.0;
-    let to_sec = match duration_ms {
-        Some(duration) => {
-            ((center_ms + after_sec.saturating_mul(1000) as u64).min(duration)) as f64 / 1000.0
-        }
-        None => center_ms as f64 / 1000.0 + after_sec as f64,
-    };
-    if to_sec <= from_sec {
+    let from_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
+    let to_ms = center_ms
+        .saturating_add(u64::from(after_sec) * 1000)
+        .min(duration_ms.unwrap_or(u64::MAX));
+    if to_ms <= from_ms {
         return Err("音频分析时间窗无效".to_string());
     }
-    let silences = detect_silence(
-        &media_path,
-        from_sec,
-        to_sec,
-        DEFAULT_SILENCE_NOISE_DB,
-        DEFAULT_SILENCE_MIN_SEC,
-    )
-    .map_err(|_| "无法分析当前媒体音频".to_string())?;
-    let peaks = detect_loudness_peaks(&media_path, from_sec, to_sec)
+    let AudioMarks { silences, peaks } =
+        dawnsight_media::alhazen_audio::analyze_audio_window(&media_path, from_ms, to_ms, || {
+            cancel.load(Ordering::Acquire)
+        })
         .map_err(|_| "无法分析当前媒体音频".to_string())?;
     Ok(json!({
         "content": [{
@@ -535,6 +556,7 @@ pub(crate) fn seek_control_paths() -> Result<(PathBuf, PathBuf), String> {
 pub(super) fn seek_playback(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     // 播放器在主 GUI 进程：本工具把跳转请求写入会话控制文件，由宿主
     // watcher 消费并写回执；这里只做参数校验、下发与限时确认。
@@ -574,6 +596,7 @@ pub(super) fn seek_playback(
         "nonce": nonce,
         "requestedAtMs": now_ms,
     });
+    super::check_cancelled(cancel)?;
     fs::write(
         &control_path,
         serde_json::to_string(&request).map_err(|error| error.to_string())?,
@@ -583,6 +606,7 @@ pub(super) fn seek_playback(
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(SEEK_CONFIRM_TIMEOUT_MS);
     loop {
+        super::check_cancelled(cancel)?;
         std::thread::sleep(std::time::Duration::from_millis(SEEK_POLL_INTERVAL_MS));
         if let Ok(text) = fs::read_to_string(&result_path) {
             if let Ok(value) = serde_json::from_str::<Value>(&text) {

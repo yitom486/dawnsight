@@ -10,8 +10,8 @@
 
 - Windows 10/11，使用本分支的工作树；不要切换分支或提交本次改动。
 - `bun` 可用；开发启动命令是仓库根目录的 `bun run tauri`。旧文档中的 `bun tauri dev` 不是本仓库入口。
-- `apps/desktop/src-tauri/native/ffmpeg/ffmpeg.exe` 与 `ffprobe.exe` 已准备好（或明确传入等价路径）；安装包验收还要确认 Tauri resources 中的 `ffmpeg/` 资源存在。
-- libmpv runtime 和 Windows 原生播放依赖已准备好；播放器必须实际显示 native surface。
+- 仅在生成和校验本节测试媒体时使用开发者提供的 FFmpeg 和 ffprobe。已备好夹具时可直接进入实际播放流程。
+- 验证 Alhazen 在原生窗口内正常播放。检查安装包中没有 FFmpeg、ffprobe、libmpv 或其运行库。
 - Agent Settings 已配置一个可运行 profile（默认 `codex`），并完成所需登录/授权。Agent 是按需启动的；打开应用或媒体不应提前 spawn。
 - 关闭会持有同一 Codex rollout/session 的其他桌面客户端，避免 writer lock 把“恢复失败”伪装成 Dawnsight 数据丢失。
 - 记录本轮测试的应用数据目录、媒体路径、profile、模型和 reasoning 档位；不要把 token、完整 stderr 或用户目录中的敏感内容贴入缺陷。
@@ -133,7 +133,7 @@ attempt=3 mode=incremental validation=success   # 可修复样例
 - libmpv HWND 与 WebView sibling 布局的 bounds、重排、最小化/恢复和窗口关闭行为。
 - 播放器画面是否被章节/文稿/AI DOM 覆盖，面板打开后 native surface 是否仍可播放。
 - Tauri 窗口重启后 HWND 重建、Agent 子进程树退出以及再次打开媒体的顺序。
-- 真实 ffmpeg 截帧文件是否可打开、时间点是否对应播放轴；脚本只能验证存在性/格式和 ffprobe 元数据。
+- Alhazen 实际截帧文件是否可打开、时间点是否对应播放轴；脚本只能验证存在性/格式和 ffprobe 元数据。
 - Agent 权限审批、外部登录、writer lock、Windows Job Object 进程树和系统休眠/杀进程行为。
 
 ## 9. 清理
@@ -152,7 +152,7 @@ if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force
 
 | 分类 | 典型症状 | 需要附带的证据 |
 |---|---|---|
-| fixture/environment | ffmpeg/ffprobe、mpv runtime 缺失；fixture 有 chapters 或无字幕 | fixture 脚本 JSON、工具路径、OS/build |
+| fixture/environment | 生成夹具所需的 FFmpeg 或 ffprobe 缺失；fixture 有 chapters 或无字幕 | fixture 脚本 JSON、工具路径、OS/build |
 | media/subtitle | 打开失败、字幕选择为空、窗口数为 0 | 媒体 manifest、UI 状态、脱敏日志 |
 | native/HWND | 播放器黑屏、面板遮挡、重排失效 | 人工录屏/截图、窗口尺寸、复现步骤 |
 | agent/config | 未配置、spawn 失败、权限/登录失败 | profile id、业务错误 code/message、details 仅开发日志 |

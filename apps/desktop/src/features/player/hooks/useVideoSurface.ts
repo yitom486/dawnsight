@@ -15,15 +15,17 @@ import { useUiStore } from "../uiStore";
 
 export type NativeSurfaceMode = "preserve" | "show" | "hide";
 
-/** CSS cannot order against HWND. Do not mutate it until Rust state is known. */
+/** CSS cannot order against child HWND; Underlay mode lets dialogs float over video. */
 export function nativeSurfaceMode(
   runtimeSynced: boolean,
   status: string,
   currentFile: string | null,
   settingsWorkspace = false,
   aboutOpen = false,
+  underlay = false,
 ): NativeSurfaceMode {
-  if (aboutOpen || settingsWorkspace) return "hide";
+  if (settingsWorkspace) return "hide";
+  if (aboutOpen && !underlay) return "hide";
   if (!runtimeSynced) return "preserve";
   if (!currentFile) return "hide";
   return (
@@ -71,6 +73,7 @@ export function useVideoSurface() {
   const runtimeSynced = usePlayerStore((s) => s.runtimeSynced);
   const status = usePlayerStore((s) => s.status);
   const currentFile = usePlayerStore((s) => s.currentFile);
+  const underlay = Boolean(usePlayerStore((s) => s.underlay));
   const fullscreen = useUiStore((s) => s.fullscreen);
   const sidebarTab = useUiStore((s) => s.sidebarTab);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
@@ -82,6 +85,7 @@ export function useVideoSurface() {
     currentFile,
     settingsWorkspace,
     aboutOpen,
+    underlay,
   );
 
   if (!queueBoundsRef.current) {
@@ -103,6 +107,7 @@ export function useVideoSurface() {
       state.currentFile,
       !uiState.fullscreen && uiState.sidebarTab === "settings",
       uiState.aboutOpen,
+      Boolean(state.underlay),
     );
 
     // During mount/HMR, the native player can still be showing valid pixels.
@@ -180,10 +185,25 @@ export function useVideoSurface() {
     };
   }, [reportBounds]);
 
+  const underlayActive = underlay && mode === "show";
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (underlayActive) {
+      document.documentElement.setAttribute("data-underlay", "true");
+    } else {
+      document.documentElement.removeAttribute("data-underlay");
+    }
+    return () => {
+      document.documentElement.removeAttribute("data-underlay");
+    };
+  }, [underlayActive]);
+
   return {
     surfaceRef,
     reportBounds,
     showNative: mode === "show",
     showEmpty: mode === "hide",
+    underlayActive,
   };
 }

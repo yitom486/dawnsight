@@ -11,37 +11,15 @@ fn main() {
     dawnsight_lib::run()
 }
 
-// Run before GTK calls setlocale(LC_ALL, "") and before spawning threads.
-// libmpv requires the literal C numeric locale, even on UTF-8 desktops.
+// Native Wayland supports hardware GPU underlay (`wl_subsurface::place_below`)
+// beneath transparent WebKitGTK. Fall back to X11 only when no Wayland
+// compositor is available.
 #[cfg(target_os = "linux")]
 fn prepare_linux_window() {
     use std::env;
 
-    if let Some(all) = env::var_os("LC_ALL").filter(|value| !value.is_empty()) {
-        // LC_ALL takes precedence over LC_NUMERIC. Preserve all other
-        // categories, including messages and character encoding.
-        for category in [
-            "LC_ADDRESS",
-            "LC_COLLATE",
-            "LC_CTYPE",
-            "LC_IDENTIFICATION",
-            "LC_MEASUREMENT",
-            "LC_MESSAGES",
-            "LC_MONETARY",
-            "LC_NAME",
-            "LC_PAPER",
-            "LC_TELEPHONE",
-            "LC_TIME",
-        ] {
-            env::set_var(category, &all);
-        }
-        env::remove_var("LC_ALL");
-    }
-    env::set_var("LC_NUMERIC", "C");
-
-    // The native child uses an XID. Prefer XWayland on mixed desktops,
-    // respecting an explicit toolkit backend selection.
-    if env::var_os("DISPLAY").is_some() && env::var_os("GDK_BACKEND").is_none() {
+    let has_wayland = env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if !has_wayland && env::var_os("DISPLAY").is_some() && env::var_os("GDK_BACKEND").is_none() {
         env::set_var("GDK_BACKEND", "x11");
     }
 }

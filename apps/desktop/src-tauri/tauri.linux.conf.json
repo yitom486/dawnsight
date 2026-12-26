@@ -1,9 +1,5 @@
 {
   "bundle": {
-    "resources": {
-      "native/mpv/runtime/": "mpv/",
-      "native/ffmpeg/runtime/": "ffmpeg/"
-    },
     "linux": {
       "rpm": {
         "compression": { "type": "zstd", "level": 3 }

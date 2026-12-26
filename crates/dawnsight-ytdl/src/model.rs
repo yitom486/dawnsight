@@ -15,7 +15,7 @@ pub struct YtdlStatus {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtdlFormat {
     pub format_id: String,
@@ -27,12 +27,20 @@ pub struct YtdlFormat {
     pub acodec: Option<String>,
     pub tbr: Option<f64>,
     pub format_note: Option<String>,
+    #[serde(skip)]
+    pub(crate) headers: crate::PlaybackHeaders,
     /// Direct media URL from resolver — for player only; never put in Agent snapshot.
     #[serde(default, skip_serializing)]
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+impl std::fmt::Debug for YtdlFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YtdlFormat { .. }")
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct YtdlSubtitleTrack {
     pub language: String,
@@ -43,7 +51,13 @@ pub struct YtdlSubtitleTrack {
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for YtdlSubtitleTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YtdlSubtitleTrack { .. }")
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtdlResolveResult {
     pub media_id: String,
@@ -55,8 +69,15 @@ pub struct YtdlResolveResult {
     pub formats: Vec<YtdlFormat>,
     pub subtitles: Vec<YtdlSubtitleTrack>,
     /// Best effort playable URL (may be dash video-only — Step 3 picks format).
+    #[serde(skip)]
     pub recommended_url: Option<String>,
     pub recommended_format_id: Option<String>,
+}
+
+impl std::fmt::Debug for YtdlResolveResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YtdlResolveResult { .. }")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

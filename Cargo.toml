@@ -12,10 +12,18 @@ members = [
     "crates/dawnsight-subtitle",
     "crates/dawnsight-asr",
     "crates/dawnsight-updater",
+    "crates/tauri-dom",
 ]
+exclude = ["vendor/dirs-sys"]
 resolver = "2"
 
+# Local, non-publishable substitutions for the locked Tauri build. See THIRD_PARTY_NOTICES.md.
+[patch.crates-io]
+dirs-sys = { path = "vendor/dirs-sys" }
+dom_query = { path = "crates/tauri-dom" }
+
 [workspace.dependencies]
+alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "d7ec2bea92af9fee0b65805f7ff04b7b80c2761b", default-features = false }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }
@@ -28,3 +36,14 @@ dawnsight-subtitle = { path = "crates/dawnsight-subtitle" }
 dawnsight-asr = { path = "crates/dawnsight-asr" }
 dawnsight-updater = { path = "crates/dawnsight-updater" }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Pure-Rust video decoders need optimization even in debug builds for realtime playback.
+[profile.dev.package.rav1d]
+opt-level = 3
+
+[profile.dev.package.vp9-mt]
+opt-level = 3
+
+# NVDEC also prepares planar YUV frames on the CPU during accurate seeks.
+[profile.dev.package.alhazen-core]
+opt-level = 3
