@@ -90,12 +90,12 @@ pub fn within_budget(
 /// Quality preset for [`capture_video_clip_with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VideoClipPreset {
-    /// 360p @ 6fps, ~500kbps video + 48k mono audio, max 20s, max 4 MiB.
+    /// Silent 240×134 @ up to 3fps, max 20s, max 4 MiB.
     Low,
-    /// 480p @ 12fps, ~1000kbps video + 64k mono audio, max 15s, max 6 MiB.
+    /// Silent 320×180 @ up to 4fps, max 15s, max 6 MiB.
     #[default]
     Standard,
-    /// 720p @ 15fps, ~2000kbps video + 96k mono audio, max 10s, max 8 MiB.
+    /// Silent 384×216 @ up to 5fps, max 10s, max 8 MiB.
     High,
 }
 
@@ -160,7 +160,7 @@ impl Default for AudioClipOptions {
 const MAX_AUDIO_CLIP_DURATION_MS: u64 = 60_000;
 const MAX_AUDIO_CLIP_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Reserved for callers that support video clips. No encoder is bundled.
+/// Capture a low-resolution, silent, locally encoded MP4 motion preview.
 pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Vec<u8>> {
     capture_video_clip_with_options(
         media,
@@ -173,7 +173,7 @@ pub fn capture_video_clip(media: &Path, start_ms: u64, end_ms: u64) -> Option<Ve
     )
 }
 
-/// Returns None while video encoding is unavailable.
+/// Only video is encoded. Use the separate WAV tool to request audio.
 pub fn capture_video_clip_with_options(
     media: &Path,
     start_ms: u64,
@@ -185,13 +185,13 @@ pub fn capture_video_clip_with_options(
 
 /// Never expose the original file as a substitute for an encoded clip.
 pub fn capture_video_clip_cancellable(
-    _media: &Path,
-    _start_ms: u64,
-    _end_ms: u64,
-    _options: VideoClipOptions,
-    _cancel: &AtomicBool,
+    media: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    options: VideoClipOptions,
+    cancel: &AtomicBool,
 ) -> Option<Vec<u8>> {
-    None
+    crate::alhazen_video::clip::capture(media, start_ms, end_ms, options, cancel, CAPTURE_TIMEOUT)
 }
 
 /// Extract a bounded 16 kHz mono WAV. Explicit requests for other encodings fail.
@@ -321,7 +321,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_clip_defaults_do_not_substitute_an_unavailable_encoding() {
+    fn native_clip_defaults_use_wav_and_silent_mp4() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../dawnsight-player/tests/fixtures/dual-audio.mkv");
         let bytes = capture_audio_clip(&path, 0, 500, AudioClipOptions::default()).unwrap();
@@ -332,7 +332,8 @@ mod tests {
             ..Default::default()
         };
         assert!(capture_audio_clip(&path, 0, 500, mp3).is_err());
-        assert!(capture_video_clip(&path, 0, 500).is_none());
+        let video = capture_video_clip(&path, 0, 500).unwrap();
+        assert_eq!(&video[4..8], b"ftyp");
     }
 
     #[test]

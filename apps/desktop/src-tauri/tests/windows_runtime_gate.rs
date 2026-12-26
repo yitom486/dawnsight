@@ -64,6 +64,32 @@ fn workspace_contains_no_libmpv_crates_or_staged_assets() {
 }
 
 #[test]
+fn desktop_overrides_keep_the_video_underlay_visible() {
+    use tauri_utils::config::{parse::read_from, Config};
+    use tauri_utils::platform::Target;
+
+    let desktop = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for target in [Target::Windows, Target::MacOS, Target::Linux] {
+        let (merged, _) = read_from(target, desktop).expect("read platform configuration");
+        let config: Config = serde_json::from_value(merged).expect("parse Tauri configuration");
+        let window = config
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == "main")
+            .expect("main window");
+        assert!(window.transparent, "{target} would cover the video surface");
+        if target == Target::MacOS {
+            // tauri-build also checks that the matching Cargo feature is set.
+            assert!(
+                config.app.macos_private_api,
+                "WKWebView would draw an opaque background"
+            );
+        }
+    }
+}
+
+#[test]
 fn tauri_asset_rewriting_keeps_script_order_and_nonce_policy() {
     use tauri_utils::assets::{SCRIPT_NONCE_TOKEN, STYLE_NONCE_TOKEN};
     use tauri_utils::config::DisabledCspModificationKind;

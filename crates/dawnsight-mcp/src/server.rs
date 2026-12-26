@@ -18,6 +18,7 @@ use super::snapshot::{
 };
 use super::tools::handle_tool_call_with_delivery;
 use super::tools::media::AudioDeliveryMode;
+use super::tools::stills::FrameHistory;
 use crate::{DIAGNOSTIC_ID_ENV, DIAGNOSTIC_LOG_ENV, TIMING_STDERR_ENV};
 
 const MODERN_VERSION: &str = "2026-07-28";
@@ -55,7 +56,7 @@ fn negotiate_initialize_version(params: &Value) -> &'static str {
 }
 
 type Output = Arc<Mutex<BufWriter<io::Stdout>>>;
-type ToolState = Arc<RwLock<()>>;
+type ToolState = Arc<RwLock<FrameHistory>>;
 
 // MCP InitializeResult.instructions is the stable, session-level place for
 // guidance that the host may append to the model's system context. Keep this
@@ -89,7 +90,7 @@ fn chat_instructions(tools: &[&str]) -> String {
             TOOL_PROPOSE_ANNOTATION => "写批注必须先调用此工具提出建议，由用户确认后保存。",
             TOOL_CAPTURE_FRAMES => "按时间点或窗口核对画面，连续动作用多张静帧对照。",
             TOOL_CAPTURE_AUDIO_CLIP => "核实语气、音效或无字幕语音。仅限锚点前的本地 WAV，最长 60 秒。",
-            TOOL_CAPTURE_VIDEO_CLIP => "核对连续动作或音画同步。仅截取锚点前的本地 MP4。",
+            TOOL_CAPTURE_VIDEO_CLIP => "核对连续动作。仅截取锚点前的本地无声 MP4，声音需单独请求音频片段。",
             TOOL_SUBTITLE_CUES => "编辑前分批读取字幕行。",
             TOOL_WRITE_SUBTITLE_TRACK => "仅在字幕工坊按原时间轴和行数写入完整字幕轨。",
             _ => continue,
@@ -230,7 +231,7 @@ pub fn run_stdio_server() -> Result<(), String> {
     log_server_started();
     let stdin = io::stdin();
     let output: Output = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
-    let state: ToolState = Arc::new(RwLock::new(()));
+    let state: ToolState = Arc::new(RwLock::new(FrameHistory::default()));
     let heavy_limiter = Arc::new(HeavyToolLimiter::new(HEAVY_TOOL_CONCURRENCY));
     let executor = TaskExecutor::new(TOOL_WORKER_COUNT);
 
@@ -365,7 +366,17 @@ pub fn run_stdio_server() -> Result<(), String> {
                     log_timing("tools_list_served", &id, "profile=no-tools tools=0", None);
                     respond(success(id, json!({ "tools": [] })))?;
                 } else {
-                    match load_snapshot_bundle() {
+                    let bundle = load_snapshot_bundle();
+                    // Discovery must never block the input loop behind a tool writer.
+                    if let Ok(history) = state.try_read() {
+                        history.observe(match &bundle {
+                            Ok((snapshot, None)) if matches!(profile, McpToolProfile::Chat) => {
+                                Some(snapshot)
+                            }
+                            _ => None,
+                        });
+                    }
+                    match bundle {
                         Ok((snapshot, chapter_task)) => {
                             let result = tools_list_result(
                                 profile,
@@ -525,7 +536,7 @@ fn tools_list_result(
                 && video_negotiated(profile, snapshot, chapter_task_enabled, params)
             {
                 tool["description"] = json!(concat!(
-                    "For motion or audio, use beforeSec (1–7) for a video/mp4 clip ending at the playback anchor. ",
+                    "For motion, use beforeSec (1–7) for a silent video/mp4 clip ending at the playback anchor. ",
                     "Optional centerMs or atSec with beforeSec/afterSec (max 7 each) must end at or before the anchor. ",
                     "Add startMs to clip timestamps. Set mode=uniform or any still option for images. Default 768px JPEG, 1 fps, 15 frames, 6 MiB total."
                 ));
@@ -811,7 +822,7 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         json!({
             "name": contract::TOOL_CAPTURE_VIDEO_CLIP,
-            "description": "Capture a bounded local native MP4 video clip (with audio) for continuous motion or audiovisual understanding. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 4s ending at anchor). Must end at or before the frozen playback anchor (spoiler guard). Optional quality: low (360p@6fps, max 20s), standard (default, 480p@12fps, max 15s), or high (720p@15fps, max 10s). Optional audioTrackIndex selects the container audio stream (default 0). If the host offloads the returned resource to a local file path, read that file directly (e.g. via read_file) to watch and listen. Fall back to dawnsight_capture_frames + dawnsight_capture_audio_clip if video is unavailable or unsupported.",
+            "description": "Capture a silent H.264 MP4 from local video for motion analysis. Request audio separately as WAV. Use startMs and exclusive endMs together, or choose one center (centerMs or atSec) and one window (radiusSec or beforeSec/afterSec). Defaults to the 4s before the frozen anchor. No frames at or after that anchor. Low up to 240x134 at 3 fps (20s), standard up to 320x180 at 4 fps (15s, default), high up to 384x216 at 5 fps (10s). Use stills for fine detail or if MP4 is unsupported.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -822,8 +833,7 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
                     "beforeSec": { "type": "integer", "minimum": 0, "maximum": 20 },
                     "afterSec": { "type": "integer", "minimum": 0, "maximum": 20 },
                     "radiusSec": { "type": "integer", "minimum": 0, "maximum": 10 },
-                    "quality": { "type": "string", "enum": ["low", "standard", "high"] },
-                    "audioTrackIndex": { "type": "integer", "minimum": 0, "maximum": 31 }
+                    "quality": { "type": "string", "enum": ["low", "standard", "high"] }
                 },
                 "additionalProperties": false
             }
@@ -831,7 +841,7 @@ fn legacy_tool_json(name: &str) -> Option<Value> {
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
         json!({
             "name": contract::TOOL_CAPTURE_AUDIO_CLIP,
-            "description": "Capture a bounded local mono audio clip (16 kHz PCM WAV) for tone, emotion, music, sound effects, or unsubtitled speech. Provide explicit startMs+endMs or relative centerMs/atSec with beforeSec/afterSec/radiusSec (defaults to 10s ending at anchor; max 60s). Must end at or before the frozen playback anchor (spoiler guard). Optional audioTrackIndex selects the container audio stream (default 0). If the host offloads the returned audio resource to a local file path, read that file directly (e.g. via read_file) to listen.",
+            "description": "Capture a bounded local mono audio clip (16 kHz PCM WAV) for tone, emotion, music, sound effects, or unsubtitled speech. Use startMs and exclusive endMs together, or choose one center (centerMs or atSec) and one window (radiusSec or beforeSec/afterSec) (defaults to 10s ending at anchor; max 60s). Must end at or before the frozen playback anchor (spoiler guard). Optional audioTrackIndex selects the container audio stream (default 0). If the host offloads the returned audio resource to a local file path, read that file directly (e.g. via read_file) to listen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -884,6 +894,7 @@ fn handle_tool_call_request(
     params: &Value,
     audio_delivery: AudioDeliveryMode,
     cancelled: &AtomicBool,
+    history: &FrameHistory,
 ) -> Result<Value, String> {
     let name = params
         .get("name")
@@ -892,6 +903,8 @@ fn handle_tool_call_request(
     // Policy runs before dispatch: a hand-written name for an unauthorized
     // tool is rejected instead of executed.
     let policy = ToolPolicy::for_snapshot(profile, chapter_task.is_some());
+    let chat = matches!(profile, McpToolProfile::Chat) && chapter_task.is_none();
+    history.observe(chat.then_some(snapshot));
     policy.check(snapshot, name)?;
     let args = params
         .get("arguments")
@@ -905,22 +918,49 @@ fn handle_tool_call_request(
             cancelled.load(Ordering::Acquire)
         });
     }
-    if name == dawnsight_core::tool_contract::TOOL_CAPTURE_FRAMES
+    use dawnsight_core::tool_contract::{
+        TOOL_CAPTURE_AUDIO_CLIP, TOOL_CAPTURE_FRAMES, TOOL_CAPTURE_VIDEO_CLIP,
+    };
+    let negotiated = name == TOOL_CAPTURE_FRAMES
         && super::tools::stills::legacy_window(&args)
-        && video_negotiated(profile, snapshot, chapter_task.is_some(), params)
-    {
-        if let Some(clip) = super::tools::media::video_clip(snapshot, &args, cancelled) {
-            return Ok(clip);
-        }
+        && video_negotiated(profile, snapshot, chapter_task.is_some(), params);
+    let capture = || {
+        handle_tool_call_with_delivery(
+            snapshot,
+            chapter_task,
+            name,
+            &args,
+            audio_delivery,
+            cancelled,
+            chat.then_some(history),
+        )
+    };
+    if !negotiated && !matches!(name, TOOL_CAPTURE_VIDEO_CLIP | TOOL_CAPTURE_AUDIO_CLIP) {
+        return capture();
     }
-    handle_tool_call_with_delivery(
-        snapshot,
-        chapter_task,
-        name,
-        &args,
-        audio_delivery,
-        cancelled,
-    )
+    // A long decode can outlive the turn or the file on disk. Also check the
+    // original scope before allowing negotiated MP4 to fall back to stills.
+    let expired = "本次片段请求已失效，请重新提问";
+    let scope = super::tools::stills::CaptureScope::read(snapshot).ok_or(expired)?;
+    let verify = || {
+        if cancelled.load(Ordering::Acquire) || !scope.is_current(snapshot) {
+            return Err(expired.to_owned());
+        }
+        Ok(())
+    };
+    let result = if negotiated {
+        match super::tools::media::video_clip(snapshot, &args, cancelled) {
+            Some(clip) => clip,
+            None => {
+                verify()?;
+                return capture();
+            }
+        }
+    } else {
+        capture()?
+    };
+    verify()?;
+    Ok(result)
 }
 
 fn execute_tool_call(
@@ -935,11 +975,11 @@ fn execute_tool_call(
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let started = std::time::Instant::now();
     log_timing("tool started", &id, name, None);
-    let dispatch = || {
+    let dispatch = |history: &FrameHistory| {
         if cancelled.load(Ordering::Acquire) {
             return Err("请求已取消".to_string());
         }
-        dispatch_tool_call(profile, &params, audio_delivery, cancelled)
+        dispatch_tool_call(profile, &params, audio_delivery, cancelled, history)
     };
     let result = if is_read_only_tool(name) {
         // A queued decoder should not hold a read lock while waiting for capacity.
@@ -951,20 +991,20 @@ fn execute_tool_call(
         } else {
             None
         };
-        let _state_guard = match state.read() {
+        let state_guard = match state.read() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        dispatch()
+        dispatch(&state_guard)
     } else {
         // Writes and unknown tools take the exclusive path. Treating unknown
         // names conservatively prevents a future side-effecting tool from
         // accidentally bypassing the serialization boundary.
-        let _state_guard = match state.write() {
+        let state_guard = match state.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        dispatch()
+        dispatch(&state_guard)
     };
 
     log_timing(
@@ -984,6 +1024,7 @@ fn dispatch_tool_call(
     params: &Value,
     audio_delivery: AudioDeliveryMode,
     cancelled: &AtomicBool,
+    history: &FrameHistory,
 ) -> Result<Value, String> {
     if matches!(
         profile,
@@ -1008,6 +1049,7 @@ fn dispatch_tool_call(
         (DawnsightMcpSnapshot::empty(), None)
     } else {
         load_snapshot_bundle().map_err(|message| {
+            history.observe(None);
             tracing::warn!(reason = %message, "dawnsight MCP snapshot unavailable");
             message
         })?
@@ -1019,6 +1061,7 @@ fn dispatch_tool_call(
         params,
         audio_delivery,
         cancelled,
+        history,
     ) {
         Ok(result) => Ok(result),
         Err(message) => {
@@ -1679,6 +1722,7 @@ mod tests {
             &json!({"name": "dawnsight_get_transcript_window"}),
             AudioDeliveryMode::InlineAudio,
             &AtomicBool::new(false),
+            &FrameHistory::default(),
         )
         .expect_err("no-tools denies core tool");
         assert!(denied.contains("未对当前任务开放"));
@@ -1690,6 +1734,7 @@ mod tests {
             &json!({"name": "dawnsight_do_anything"}),
             AudioDeliveryMode::InlineAudio,
             &AtomicBool::new(false),
+            &FrameHistory::default(),
         )
         .expect_err("unknown tool");
         assert!(unknown.contains("Unknown tool"));
@@ -1712,6 +1757,7 @@ mod tests {
             &json!({"name": "dawnsight_capture_frames"}),
             AudioDeliveryMode::InlineAudio,
             &AtomicBool::new(false),
+            &FrameHistory::default(),
         )
         .expect_err("vision-gated call denied");
         assert!(denied.contains("未对当前任务开放"));
@@ -1722,6 +1768,7 @@ mod tests {
             &json!({"name": "dawnsight_write_subtitle_track"}),
             AudioDeliveryMode::InlineAudio,
             &AtomicBool::new(false),
+            &FrameHistory::default(),
         )
         .expect_err("workshop-gated call denied");
         assert!(denied.contains("未对当前任务开放"));

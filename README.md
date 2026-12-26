@@ -1,6 +1,8 @@
 # Dawnsight — AI Video Reader
 
-> 最新正式版 [0.5.4](https://github.com/yitom486/dawnsight/releases/tag/v0.5.4) · 0.5.5 候选发布中 · Windows x64 / macOS arm64 / Linux x64
+> 最新正式版 [0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5) · Windows x64 / macOS arm64 / Linux x64
+>
+> 下文介绍当前开发分支。Alhazen 播放内核及相关改动尚未发布。
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 
@@ -18,8 +20,10 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 
 ### 像阅读一样观看视频
 
-- 使用 Alhazen 原生播放，支持暂停、跳转、调速、音量和外挂文本字幕。本地联调版还支持切换内嵌文本字幕与音轨。
-- 支持本地视频，也支持按需通过 `yt-dlp` 打开在线视频。
+- 使用 Alhazen 原生播放，支持暂停、跳转、调速、音量和外挂文本字幕。支持切换内嵌文本字幕与音轨。
+- 支持本地视频，也可按需用 `yt-dlp` 解析在线视频。HTTP(S) 直链支持音视频合一或分开传输。切换清晰度时，原视频继续播放或保持暂停。新画质验证失败时保留原画质。
+- 播放直链时可分别使用视频和音频的 `User-Agent` 与 `Referer`。浏览器登录态仅供解析使用。若直链也需要登录，可导入 Netscape 格式的 `cookies.txt`。播放器仅向原页面主机及其子域的 HTTPS 直链发送匹配的 Cookie。
+- 支持无需额外请求头的公开 HLS（`.m3u8`）。暂不支持直接读取 DASH 清单（`.mpd`）或分段下载描述。
 - 自动识别同目录及媒体库中的分集，方便连续观看。
 - 支持全屏 AI 侧栏：点击顶部星形按钮开关对话、拖动分隔条调节宽度，窗口与全屏模式分别记忆宽度，按 `Esc` 优先收起对话。
 
@@ -47,7 +51,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 - 只有主动发起会话或任务时才按需启动 ACP Agent，不影响普通播放与阅读。
 - 支持 ChatGPT/Codex、Claude、Gemini、Copilot、OpenCode、Cursor、DeepSeek、agy 及自定义命令共 9 种画像，各画像独立保存会话记忆。
 - 按运行时能力提供流式交互卡片（含 `VideoMoment` 与 `FrameStrip`）、模型思考档位、额度查询、表单提问与生成途中文字纠偏；断线重连优先恢复原会话，失败时明确提示新开会话。
-- 画面核对使用已授权区间内的原生截帧与字幕。音频片段输出 16 kHz 单声道 WAV。当前版本暂不提供 MP3 或 MP4 片段编码。
+- 画面核对使用已授权区间内的原生截帧与字幕。音频片段输出 16 kHz 单声道 WAV。允许发送片段并开启识图后，助手可在提问位置前截取本地无声 MP4，声音需单独请求 WAV。
 
 ### 媒体库、在线能力与自动更新
 
@@ -83,11 +87,11 @@ Dawnsight 仍在持续开发中。截至 `0.5.3`，原生播放、媒体探测�
 
 这一部分面向开发者，不是终端用户的安装要求。仓库使用 Bun 管理前端工作区，Rust 用于桌面端后端。
 
-环境准备：
+### 编译环境
 
-- Bun 1.3.14；
-- Rust stable 与 Windows MSVC C++ Build Tools（Windows）；
-- 对应平台的 WebView 运行时；
+- Bun 1.3.14。
+- Rust stable。Windows 还需 MSVC C++ Build Tools 和可在终端执行的 NASM（用 `nasm -v` 检查）。
+- 对应平台的 WebView 运行时。
 - 对应平台的编译工具与音频开发库，见 [CI 原生构建环境](.github/actions/setup-native-tools/action.yml)。播放、媒体探测和截帧无需安装外部媒体工具。
 
 ```powershell
@@ -95,30 +99,25 @@ bun install --frozen-lockfile
 bun run tauri dev
 ```
 
-### 本地联调 Alhazen
+### Alhazen 播放内核
 
-默认构建锁定 crates.io 的 `alhazen-core 0.9.2`。要联调内嵌字幕、音轨切换和 Linux 共享显存，请将 [Alhazen 联调提交 d7ec2be](https://github.com/yitom486/alhazen-core/commit/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b) 放在同级目录 `../alhazen-core`。在 Dawnsight 根目录准备以下本地文件 `.cargo/alhazen-local.toml`。三个开关与源码覆盖须配合使用，早期提交缺少新的 NVDEC 接口。
-
-```toml
-paths = ["../alhazen-core"]
-
-[env]
-DAWNSIGHT_LOCAL_SUBTITLES = "1"
-DAWNSIGHT_LOCAL_AUDIO_TRACKS = "1"
-DAWNSIGHT_LOCAL_DMABUF = "1"
-```
+工作区统一锁定 [Alhazen d7ec2be](https://github.com/yitom486/alhazen-core/commit/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b)。首次构建时 Cargo 会获取该提交。内嵌文本字幕、音轨切换和以下测试均无需本地源码覆盖。
 
 ```sh
-cargo --config .cargo/alhazen-local.toml test --locked -p dawnsight-media -p dawnsight-subtitle -p dawnsight-player
+cargo test --locked -p dawnsight-media -p dawnsight-subtitle -p dawnsight-player --tests
 ```
+
+Windows 按窗口客户区的物理像素确定视频位置。实机验收时请切换全屏、缩放比例和侧栏宽度，核对画面与播放区域边界。
+
+macOS 的透明 WebView 使用 Tauri 的 `macos-private-api` 和 `app.macOSPrivateApi`。当前配置用于 GitHub 直接分发，不适用于 Mac App Store 提交。
 
 Linux 优先尝试导入单对象、线性布局的 SDR NV12 或 P010 DMA-BUF。NVIDIA 设备还可使用 Vulkan 导出的 OPAQUE_FD 与 CUDA 共享显存，要求两者位于同一 GPU 并支持外部时间线信号量。该路径将解码画面在 GPU 内复制到共享缓冲区。设置 `DAWNSIGHT_DISABLE_NVDEC_INTEROP=1` 可单独关闭它。
 
 日志 `Vulkan DMA-BUF capability check` 只说明可用能力。首次实际提交后会记录 `DMA-BUF picture presented` 或 `NVDEC Vulkan shared picture presented`，正常退出时可查看 `GPU presentation totals`。
 
-设备不支持或拒绝导入时继续使用 YUV/BGRA。Linux 呈现器对 PQ 和 HLG 画面保留原始采样精度，使用 Alhazen 做色调映射后再上传 SDR 画面。可在启动前设置 `DAWNSIGHT_DISABLE_DMABUF=1` 强制使用纹理上传。只禁用编译开关时应从本地配置移除 `DAWNSIGHT_LOCAL_DMABUF`。默认依赖版本不启用直连。
+设备不支持或拒绝导入时继续使用 YUV/BGRA。Linux 呈现器对 PQ 和 HLG 画面保留原始采样精度，使用 Alhazen 做色调映射后再上传 SDR 画面。可在启动前设置 `DAWNSIGHT_DISABLE_DMABUF=1` 强制使用纹理上传。
 
-常用检查：
+### 常用检查
 
 ```powershell
 bun run lint:all
@@ -129,7 +128,7 @@ bun run check:rust
 
 安装依赖后，`bun run check:licenses` 核对两份锁文件、本机 Cargo 依赖树和 Bun 已安装包的许可声明。可追加 Rust 目标三元组，例如 `bun run check:licenses x86_64-pc-windows-msvc`。前端仍检查本机安装的包。Vite 声明了可选的 Lightning CSS 对等依赖，检查以实际解析的包为准。升级 Tauri 时请复核 [HTML 处理范围](crates/tauri-dom/README.md)和[目录解析补丁](vendor/dirs-sys/README.md)。发布前还须核对实际安装包及随附声明。
 
-Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它验证 Alhazen 后端初始化、测试 WebM 的本地播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
+Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它验证 Alhazen 后端初始化、测试 WebM 的本地播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。手动触发 CI 可另测公开视频的 `yt-dlp` 解析与播放。真实窗口绘制仍须用安装包测试。
 
 更详细的架构约束、错误处理规则和迁移计划请阅读 [AGENTS.md](AGENTS.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 以及 [ROADMAP.md](ROADMAP.md)。各 Rust 领域 crate 的实现说明位于对应 `crates/*/src/README.md`。
 

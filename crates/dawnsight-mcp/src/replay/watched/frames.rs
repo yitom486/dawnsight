@@ -12,6 +12,13 @@ const UNAVAILABLE: &str = "无法核实或读取这句台词的画面";
 const EXPIRED: &str = "本轮画面查询已结束";
 const LIMIT: &[u8] = b"limit";
 const MAX_BYTES: u64 = 1024 * 1024;
+const MAX_REQUESTS: usize = 6;
+
+pub(super) struct Sample {
+    key: String,
+    at: u64,
+    jpeg: Vec<u8>,
+}
 
 #[derive(Default, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -157,7 +164,7 @@ impl FrameInbox {
                 Err(e) => return Err(e),
             };
             let cancelled = || !pending.is_file() || !catalog.is_file();
-            let answer = if self.count >= 6 {
+            let answer = if self.count >= MAX_REQUESTS {
                 LIMIT.to_vec()
             } else {
                 let frame: FrameRequest = serde_json::from_slice(&data)?;
@@ -195,6 +202,18 @@ impl WatchedOffer {
         live: impl Fn(&FileRevision, u64, u64) -> bool,
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<u8>> {
+        self.frame_with(request, live, &cancelled, |path, at, end| {
+            dawnsight_media::frame_capture::stills::watched_frame(path, at, end, &cancelled)
+        })
+    }
+
+    pub(in crate::replay) fn frame_with(
+        &mut self,
+        request: &FrameRequest,
+        live: impl Fn(&FileRevision, u64, u64) -> bool,
+        cancelled: impl Fn() -> bool,
+        decode: impl FnOnce(&std::path::Path, u64, u64) -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
         if self.query.is_local() || cancelled() {
             return None;
         }
@@ -219,6 +238,7 @@ impl WatchedOffer {
                 })
         };
         if !validate() {
+            self.samples.clear();
             return None;
         }
         let length = end - start;
@@ -227,14 +247,30 @@ impl WatchedOffer {
             Position::Middle => length / 2,
             Position::Late => length - 1 - length / 8,
         };
-        let jpeg = dawnsight_media::frame_capture::stills::watched_frame(
-            &turn.revision.canonical,
-            start + offset,
-            end,
-            &cancelled,
-        )?;
+        let at = start + offset;
+        // References, track and file are frozen for this offer. The inbox still
+        // charges each request, and a hit must pass both live authorization checks.
+        let cached = self
+            .samples
+            .iter()
+            .find(|s| s.key == request.key && s.at == at);
+        let jpeg = match cached {
+            Some(sample) => sample.jpeg.clone(),
+            None => decode(&turn.revision.canonical, at, end)?,
+        };
         if !validate() || cancelled() {
+            self.samples.clear();
             return None;
+        }
+        if jpeg.is_empty() || jpeg.len() as u64 > MAX_BYTES {
+            return None;
+        }
+        if cached.is_none() && self.samples.len() < MAX_REQUESTS {
+            self.samples.push(Sample {
+                key: request.key.clone(),
+                at,
+                jpeg: jpeg.clone(),
+            });
         }
         self.sampled.insert(request.key.clone());
         Some(jpeg)

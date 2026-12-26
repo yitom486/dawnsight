@@ -6,9 +6,12 @@
 //! - Linux Wayland: `wl_subsurface::place_below` + empty input region + `wgpu` Vulkan/GLES
 //! - Linux X11 (fallback): child X11 window + `wgpu` (`is_true_underlay = false`)
 //! - macOS: `NSView` added via `NSWindowBelow` beneath `WKWebView` + `wgpu` Metal
-//! - Windows: child HWND beneath/hosted for `wgpu` DX12 (DirectComposition upgrade in M3)
+//! - Windows: main HWND swapchain behind WebView2, clipped to the video viewport
 
+#[cfg(target_os = "macos")]
+mod macos;
 mod presenter;
+mod viewport;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
@@ -20,14 +23,14 @@ use dawnsight_player::AlhazenFrameSource;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use tauri::WebviewWindow;
 
-#[cfg(target_os = "macos")]
-use self::presenter::SurfaceHook;
 use self::presenter::{GpuPresenter, NoopHook, SurfaceBounds};
 use crate::player::error::{PlayerError, PlayerErrorCode};
 
 pub struct UnderlaySurface {
     presenter: Mutex<Option<GpuPresenter>>,
     true_underlay: bool,
+    #[cfg(windows)]
+    hwnd: std::num::NonZeroIsize,
     #[cfg(target_os = "linux")]
     x11_fallback: Option<x11::X11ChildSurface>,
 }
@@ -37,6 +40,8 @@ impl UnderlaySurface {
         window: &WebviewWindow,
         frame_source: AlhazenFrameSource,
     ) -> Result<Self, PlayerError> {
+        #[cfg(target_os = "macos")]
+        macos::require_main_thread()?;
         let win_handle = window
             .window_handle()
             .map_err(|err| native_err("无法获取窗口句柄", err.to_string()))?;
@@ -77,12 +82,13 @@ impl UnderlaySurface {
             }
             #[cfg(target_os = "macos")]
             (RawDisplayHandle::AppKit(ad), RawWindowHandle::AppKit(aw)) => {
-                let (hook, raw_window) = create_macos_underlay(aw.ns_view.as_ptr())?;
+                let view = macos::VideoView::create(aw.ns_view)?;
                 let presenter = GpuPresenter::spawn(
                     RawDisplayHandle::AppKit(ad),
-                    raw_window,
+                    view.raw_handle(),
                     frame_source,
-                    hook,
+                    Box::new(NoopHook),
+                    view,
                 )?;
                 Ok(Self {
                     presenter: Mutex::new(Some(presenter)),
@@ -100,6 +106,7 @@ impl UnderlaySurface {
                 Ok(Self {
                     presenter: Mutex::new(Some(presenter)),
                     true_underlay: true,
+                    hwnd: ww.hwnd,
                 })
             }
             (other_d, other_w) => Err(native_err(
@@ -122,11 +129,6 @@ impl UnderlaySurface {
         height: f64,
         scale: f64,
     ) -> Result<(), PlayerError> {
-        let log_x = x.round() as i32;
-        let log_y = y.round() as i32;
-        let log_w = width.round().max(0.0) as u32;
-        let log_h = height.round().max(0.0) as u32;
-
         #[cfg(target_os = "linux")]
         if let Some(child) = self.x11_fallback.as_ref() {
             let to_px = |v: f64| (v * scale).round() as i32;
@@ -135,13 +137,27 @@ impl UnderlaySurface {
 
         if let Ok(guard) = self.presenter.lock() {
             if let Some(presenter) = guard.as_ref() {
-                presenter.set_bounds(SurfaceBounds {
-                    x: log_x,
-                    y: log_y,
-                    width: log_w,
-                    height: log_h,
+                #[cfg(windows)]
+                let bounds = {
+                    let client = client_size(self.hwnd)?;
+                    SurfaceBounds {
+                        client,
+                        viewport: viewport::Viewport::from_logical(
+                            client,
+                            [x, y, width, height],
+                            scale,
+                        ),
+                    }
+                };
+                #[cfg(not(windows))]
+                let bounds = SurfaceBounds {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                    width: width.round().max(0.0) as u32,
+                    height: height.round().max(0.0) as u32,
                     scale,
-                });
+                };
+                presenter.set_bounds(bounds)?;
             }
         }
         Ok(())
@@ -156,85 +172,17 @@ impl UnderlaySurface {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[allow(deprecated)]
-fn create_macos_underlay(
-    parent_ns_view: *mut std::ffi::c_void,
-) -> Result<(Box<dyn SurfaceHook>, RawWindowHandle), PlayerError> {
-    use cocoa::appkit::NSView;
-    use cocoa::base::{id, nil, NO, YES};
-    use cocoa::foundation::{NSPoint, NSRect, NSSize};
-    use objc::{class, msg_send, sel, sel_impl};
-    use raw_window_handle::AppKitWindowHandle;
-    use std::ptr::NonNull;
+#[cfg(windows)]
+fn client_size(hwnd: std::num::NonZeroIsize) -> Result<(u32, u32), PlayerError> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-    struct MacOsHook {
-        view: isize,
-    }
-    unsafe impl Send for MacOsHook {}
-
-    impl SurfaceHook for MacOsHook {
-        fn on_bounds(&mut self, bounds: SurfaceBounds) {
-            unsafe {
-                let view: id = self.view as id;
-                let parent: id = msg_send![view, superview];
-                if parent == nil {
-                    return;
-                }
-                let parent_frame = NSView::frame(parent);
-                let y_flipped = parent_frame.size.height - (bounds.y as f64 + bounds.height as f64);
-                let frame = NSRect::new(
-                    NSPoint::new(bounds.x as f64, y_flipped),
-                    NSSize::new(bounds.width as f64, bounds.height as f64),
-                );
-                let _: () = msg_send![view, setFrame: frame];
-                let _: () = msg_send![view, setHidden: NO];
-            }
-        }
-
-        fn on_hide(&mut self) {
-            unsafe {
-                let view: id = self.view as id;
-                let _: () = msg_send![view, setHidden: YES];
-            }
-        }
-    }
-
-    impl Drop for MacOsHook {
-        fn drop(&mut self) {
-            if self.view != 0 {
-                unsafe {
-                    let view: id = self.view as id;
-                    let _: () = msg_send![view, removeFromSuperview];
-                }
-                self.view = 0;
-            }
-        }
-    }
-
-    unsafe {
-        let parent: id = parent_ns_view as id;
-        if parent == nil {
-            return Err(native_err(
-                "父视图无效",
-                "AppKit parent NSView is null".into(),
-            ));
-        }
-        let child: id = msg_send![class!(NSView), alloc];
-        let child: id = msg_send![child, initWithFrame: NSView::frame(parent)];
-        let _: () = msg_send![child, setWantsLayer: YES];
-        // NSWindowBelow = -1: insert strictly beneath WKWebView so React composites on top!
-        let _: () = msg_send![parent, addSubview: child positioned: -1i64 relativeTo: nil];
-        let _: () = msg_send![child, setHidden: YES];
-        let nn = NonNull::new(child as *mut std::ffi::c_void)
-            .ok_or_else(|| native_err("无法创建视频视图", "child NSView is null".into()))?;
-        Ok((
-            Box::new(MacOsHook {
-                view: child as isize,
-            }),
-            RawWindowHandle::AppKit(AppKitWindowHandle::new(nn)),
-        ))
-    }
+    let mut rect = RECT::default();
+    // SAFETY: The UI command borrows the live Tauri window. Read its physical
+    // client area in the same DPI context as the reported WebView scale.
+    unsafe { GetClientRect(HWND(hwnd.get() as *mut _), &mut rect) }
+        .map_err(|error| native_err("无法读取窗口大小", error.to_string()))?;
+    Ok((rect.right.max(0) as u32, rect.bottom.max(0) as u32))
 }
 
 fn native_err(message: &str, details: String) -> PlayerError {

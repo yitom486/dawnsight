@@ -26,7 +26,7 @@ impl Encoding {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StillOptions {
     pub encoding: Encoding,
     pub width: Option<u32>,
@@ -41,6 +41,12 @@ pub enum StillError {
     Budget,
 }
 
+impl From<crate::error::MediaError> for StillError {
+    fn from(_: crate::error::MediaError) -> Self {
+        Self::Capture
+    }
+}
+
 /// At most one bounded window is decoded for scene detection, even for multi-hour inputs.
 pub fn window_cuts(media: &Path, start: u64, end: u64, threshold: f32) -> Vec<u64> {
     window_cuts_cancellable(media, start, end, threshold, || false)
@@ -53,8 +59,19 @@ pub fn window_cuts_cancellable(
     threshold: f32,
     cancelled: impl Fn() -> bool,
 ) -> Vec<u64> {
+    try_window_cuts(media, start, end, threshold, cancelled).unwrap_or_default()
+}
+
+/// Keep a successful scan with no cuts distinct from a timeout or failed scan.
+pub fn try_window_cuts(
+    media: &Path,
+    start: u64,
+    end: u64,
+    threshold: f32,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u64>, StillError> {
     crate::alhazen_video::window_cuts_native(media, start, end, threshold, cancelled)
-        .unwrap_or_default()
+        .map_err(Into::into)
 }
 
 pub fn capture(

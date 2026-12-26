@@ -4,7 +4,7 @@
 //! `VideoFrame::Bgra` with exact aspect-ratio letterboxing into the native
 //! underlay surface without blocking the Tauri UI thread or `PlayerService`.
 
-#[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+#[cfg(target_os = "linux")]
 #[path = "dmabuf.rs"]
 mod dmabuf;
 #[cfg(all(test, target_os = "linux"))]
@@ -26,6 +26,7 @@ use bytemuck::{Pod, Zeroable};
 use dawnsight_player::AlhazenFrameSource;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+use super::viewport::Viewport;
 use crate::player::error::{PlayerError, PlayerErrorCode};
 
 #[repr(C)]
@@ -43,6 +44,14 @@ struct VideoUniforms {
     _reserved: [u32; 2],
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SurfaceBounds {
+    pub client: (u32, u32),
+    pub viewport: Option<Viewport>,
+}
+
+#[cfg(not(windows))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct SurfaceBounds {
     pub x: i32,
@@ -73,6 +82,9 @@ impl SurfaceHook for NoopHook {
 pub(super) struct GpuPresenter {
     tx: mpsc::Sender<PresenterCmd>,
     thread: Option<JoinHandle<()>>,
+    // Drop runs after shutdown has joined the renderer and released its Metal surface.
+    #[cfg(target_os = "macos")]
+    view: super::macos::VideoView,
 }
 
 struct RawSurfaceHandles {
@@ -82,6 +94,7 @@ struct RawSurfaceHandles {
 
 // SAFETY: Raw handles are created on the UI thread, transferred once to the
 // dedicated GPU presenter thread, and destroyed before the parent window closes.
+#[cfg(not(target_os = "macos"))]
 unsafe impl Send for RawSurfaceHandles {}
 
 impl GpuPresenter {
@@ -90,17 +103,25 @@ impl GpuPresenter {
         window: RawWindowHandle,
         frame_source: AlhazenFrameSource,
         hook: Box<dyn SurfaceHook>,
+        #[cfg(target_os = "macos")] view: super::macos::VideoView,
     ) -> Result<Self, PlayerError> {
         let (tx, rx) = mpsc::channel();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
         let handles = RawSurfaceHandles { display, window };
+        // Metal resolves NSView to a CAMetalLayer in create_surface_unsafe.
+        // AppKit requires the setup thread for that access. Only the resulting
+        // GPU state crosses threads, never the AppKit handles.
+        #[cfg(target_os = "macos")]
+        let initialized = GpuState::init(handles, hook);
 
         let thread = thread::Builder::new()
             .name("dawnsight-gpu-presenter".into())
             .spawn(move || {
-                let mut state = match GpuState::init(handles, hook) {
+                #[cfg(not(target_os = "macos"))]
+                let initialized = GpuState::init(handles, hook);
+                let mut state = match initialized {
                     Ok(state) => {
-                        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                        #[cfg(target_os = "linux")]
                         {
                             let direct = state.video.direct.as_ref();
                             frame_source.set_gpu_outputs(
@@ -130,6 +151,8 @@ impl GpuPresenter {
             Ok(Ok(())) => Ok(Self {
                 tx,
                 thread: Some(thread),
+                #[cfg(target_os = "macos")]
+                view,
             }),
             Ok(Err(details)) => {
                 let _ = thread.join();
@@ -150,8 +173,12 @@ impl GpuPresenter {
         }
     }
 
-    pub(super) fn set_bounds(&self, bounds: SurfaceBounds) {
-        let _ = self.tx.send(PresenterCmd::SetBounds(bounds));
+    pub(super) fn set_bounds(&self, bounds: SurfaceBounds) -> Result<(), PlayerError> {
+        #[cfg(target_os = "macos")]
+        self.view.set_bounds(bounds)?;
+        self.tx
+            .send(PresenterCmd::SetBounds(bounds))
+            .map_err(|err| super::native_err("无法调整视频画面", err.to_string()))
     }
 
     pub(super) fn shutdown(&mut self) {
@@ -185,7 +212,7 @@ struct VideoTextures {
     bind_group: wgpu::BindGroup,
 }
 
-#[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct PresentationTotals {
     shared: u64,
@@ -193,7 +220,7 @@ struct PresentationTotals {
     texture: u64,
 }
 
-#[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+#[cfg(target_os = "linux")]
 impl PresentationTotals {
     fn record(&mut self, frame: &VideoFrame) {
         let (width, height) = frame.size();
@@ -226,7 +253,7 @@ impl PresentationTotals {
 }
 
 struct GpuState {
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     totals: PresentationTotals,
     // Keep platform hook alive as long as the `wgpu::Surface` lives.
     surface: wgpu::Surface<'static>,
@@ -270,12 +297,12 @@ impl GpuState {
         );
 
         let desc = video_device_descriptor(&adapter);
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         let (direct_device, sharing) = match dmabuf::open(&adapter, &desc) {
             Some((device, queue, sharing)) => (Some((device, queue)), sharing),
             None => (None, dmabuf::Capabilities::default()),
         };
-        #[cfg(not(all(target_os = "linux", alhazen_local_dmabuf)))]
+        #[cfg(not(target_os = "linux"))]
         let direct_device = None;
         let (device, queue) = match direct_device {
             Some(pair) => pair,
@@ -321,13 +348,13 @@ impl GpuState {
 
         Ok(Self {
             surface,
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            #[cfg(target_os = "linux")]
             totals: PresentationTotals::default(),
             video: VideoRenderer::new(
                 device,
                 queue,
                 format,
-                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                #[cfg(target_os = "linux")]
                 sharing,
             ),
             config,
@@ -368,7 +395,7 @@ impl GpuState {
             }
 
             if shutdown {
-                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                #[cfg(target_os = "linux")]
                 {
                     frame_source.set_gpu_outputs(None, None);
                     tracing::info!(
@@ -395,27 +422,47 @@ impl GpuState {
     }
 
     fn apply_bounds(&mut self, bounds: SurfaceBounds, frame_source: &AlhazenFrameSource) {
-        if bounds.width < 2 || bounds.height < 2 {
+        // Subsurfaces are already positioned by their host. On Windows the
+        // swapchain covers the entire client area, including the UI around the video.
+        #[cfg(windows)]
+        let layout = bounds
+            .viewport
+            .map(|viewport| (bounds.client, Some(viewport)));
+        #[cfg(not(windows))]
+        let layout = (bounds.width >= 2 && bounds.height >= 2).then(|| {
+            let physical = |v: u32| (f64::from(v) * bounds.scale).round().max(1.0) as u32;
+            (
+                (physical(bounds.width), physical(bounds.height)),
+                None::<Viewport>,
+            )
+        });
+        let Some(((px_w, px_h), viewport)) = layout else {
             if self.visible {
                 self.visible = false;
-                self.configured = false;
-                // Hidden windows stop polling, including when playback ends.
                 self.video.update(None);
+                // A main HWND cannot be hidden like a child surface. Clear it
+                // once before stopping playback polls, unless it is minimized.
+                #[cfg(windows)]
+                if self.configured && bounds.client.0 > 0 && bounds.client.1 > 0 {
+                    let _ = self.render();
+                }
+                self.configured = false;
                 self.hook.on_hide();
             }
             return;
-        }
-
-        let px_w = ((bounds.width as f64) * bounds.scale).round().max(1.0) as u32;
-        let px_h = ((bounds.height as f64) * bounds.scale).round().max(1.0) as u32;
+        };
 
         self.hook.on_bounds(bounds);
-        if !self.configured || self.config.width != px_w || self.config.height != px_h {
+        let resized = !self.configured || self.config.width != px_w || self.config.height != px_h;
+        if resized {
             self.config.width = px_w;
             self.config.height = px_h;
             self.surface.configure(&self.video.device, &self.config);
             self.configured = true;
-            frame_source.set_max_output_size(Some((px_w, px_h)));
+        }
+        if resized || self.video.viewport != viewport {
+            self.video.viewport = viewport;
+            frame_source.set_max_output_size(Some(viewport.map_or((px_w, px_h), Viewport::size)));
         }
         self.visible = true;
         self.dirty = true;
@@ -447,7 +494,7 @@ impl GpuState {
             return false;
         }
         self.video.queue.present(frame);
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         if let Some(active) = &self.video.current {
             self.totals.record(&active.frame);
         }
@@ -474,9 +521,10 @@ struct VideoRenderer {
     sampler: wgpu::Sampler,
     uniform_buf: wgpu::Buffer,
     textures: Option<VideoTextures>,
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     direct: Option<dmabuf::Direct>,
     current: Option<UploadedFrame>,
+    viewport: Option<Viewport>,
 }
 
 struct UploadedFrame {
@@ -490,7 +538,7 @@ impl VideoRenderer {
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))] sharing: dmabuf::Capabilities,
+        #[cfg(target_os = "linux")] sharing: dmabuf::Capabilities,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("dawnsight-video-shader"),
@@ -539,7 +587,7 @@ impl VideoRenderer {
         });
 
         let pipeline = video_pipeline(&device, format, &bind_group_layout, &shader, "fs_main");
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         let direct = if sharing.dma || sharing.native {
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let pipeline = dmabuf::Direct::new(&device, format, sharing);
@@ -552,7 +600,7 @@ impl VideoRenderer {
         } else {
             None
         };
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         tracing::info!(
             available = direct.as_ref().is_some_and(|d| d.caps.dma),
             nvdec = direct.as_ref().is_some_and(|d| d.caps.native),
@@ -567,9 +615,10 @@ impl VideoRenderer {
             sampler,
             uniform_buf,
             textures: None,
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            #[cfg(target_os = "linux")]
             direct,
             current: None,
+            viewport: None,
         }
     }
 
@@ -661,7 +710,7 @@ impl VideoRenderer {
     }
 
     fn upload_frame(&mut self, frame: &VideoFrame) -> Option<(wgpu::BindGroup, VideoUniforms)> {
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         if let Some((picture, color)) = dmabuf::Picture::from_frame(frame) {
             let (layout, group) =
                 self.direct
@@ -783,15 +832,20 @@ impl VideoRenderer {
         if let Some(active) = &self.current {
             let (width, height) = active.frame.size();
             let target = view.texture();
-            // Write all parameters together. Paused redraws can change the target size.
+            // A suboptimal swapchain image may still have the previous size.
+            let size = (target.width(), target.height());
+            if self.viewport.is_some_and(|area| !area.fits(size)) {
+                return false;
+            }
+            let (surface_w, surface_h) = self.viewport.map_or(size, Viewport::size);
             let uniforms = VideoUniforms {
-                scale: fit_aspect_scale(width, height, target.width(), target.height()),
+                scale: fit_aspect_scale(width, height, surface_w, surface_h),
                 srgb_output: u32::from(format_is_srgb(target.format())),
                 ..active.uniforms
             };
             self.queue
                 .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+            #[cfg(target_os = "linux")]
             if let Some((picture, _)) = dmabuf::Picture::from_frame(&active.frame) {
                 let Some(direct) = &self.direct else {
                     return false;
@@ -799,7 +853,12 @@ impl VideoRenderer {
                 draw_video(&mut encoder, view, Some((&direct.pipeline, &active.group)));
                 return picture.submit(&self.device, &self.queue, encoder.finish());
             }
-            draw_video(&mut encoder, view, Some((&self.pipeline, &active.group)));
+            draw_in_viewport(
+                &mut encoder,
+                view,
+                Some((&self.pipeline, &active.group)),
+                self.viewport,
+            );
         } else {
             draw_video(&mut encoder, view, None);
         }
@@ -816,9 +875,9 @@ fn same_picture(previous: &VideoFrame, next: &VideoFrame) -> bool {
     match (previous, next) {
         (VideoFrame::Bgra { bgra: a, .. }, VideoFrame::Bgra { bgra: b, .. }) => Arc::ptr_eq(a, b),
         (VideoFrame::Yuv(a), VideoFrame::Yuv(b)) => Arc::ptr_eq(a, b),
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         (VideoFrame::Native(a), VideoFrame::Native(b)) => a.same_picture(b),
-        #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+        #[cfg(target_os = "linux")]
         (VideoFrame::DmaBuf(a), VideoFrame::DmaBuf(b)) => a
             .imported::<dmabuf::Picture>()
             .zip(b.imported::<dmabuf::Picture>())
@@ -831,6 +890,15 @@ fn draw_video(
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     draw: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
+) {
+    draw_in_viewport(encoder, view, draw, None);
+}
+
+fn draw_in_viewport(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    draw: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
+    viewport: Option<Viewport>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("dawnsight-video-pass"),
@@ -850,6 +918,16 @@ fn draw_video(
     });
 
     if let Some((pipeline, group)) = draw {
+        if let Some(area) = viewport {
+            pass.set_viewport(
+                area.x as f32,
+                area.y as f32,
+                area.width as f32,
+                area.height as f32,
+                0.0,
+                1.0,
+            );
+        }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..6, 0..1);

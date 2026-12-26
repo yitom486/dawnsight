@@ -75,6 +75,7 @@ impl PlayerService {
     }
 
     pub(super) fn take_over(&mut self) -> bool {
+        self.format_request = None;
         self.set_seek_preview(self.snapshot.revision, false);
         self.snapshot.revision += 1;
         self.snapshot.replay = None;

@@ -26,7 +26,6 @@ fn first_frame(path: PathBuf, registry: Registry, backend: &'static str) -> Vide
         auto_fallback: false,
         audio_output: AudioOutputConfig::Disabled,
         frame_formats: vec![
-            #[cfg(alhazen_local_dmabuf)]
             if backend == "nvdec" {
                 FrameFormat::Native
             } else {
@@ -137,13 +136,7 @@ fn noop_renderer() -> VideoRenderer {
         required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
         ..Default::default()
     });
-    VideoRenderer::new(
-        device,
-        queue,
-        FORMAT,
-        #[cfg(alhazen_local_dmabuf)]
-        dmabuf::Capabilities::default(),
-    )
+    VideoRenderer::new(device, queue, FORMAT, dmabuf::Capabilities::default())
 }
 
 #[test]
@@ -210,7 +203,6 @@ fn rejected_draw_can_retry_the_same_paused_frame() {
 
 // An empty, flat or monochrome image cannot catch broken chroma addressing.
 // Reject it even when *both* paths produced exactly the same bytes.
-#[cfg(alhazen_local_dmabuf)]
 fn max_color_error(reference: &[u8], actual: &[u8]) -> Option<u8> {
     if reference.len() != actual.len() || !reference.len().is_multiple_of(4) {
         return None;
@@ -235,7 +227,6 @@ fn max_color_error(reference: &[u8], actual: &[u8]) -> Option<u8> {
     (varied && colored).then_some(error)
 }
 
-#[cfg(alhazen_local_dmabuf)]
 #[test]
 fn pixel_comparison_rejects_empty_output_and_catches_channel_errors() {
     let VideoFrame::Yuv(frame) = first_frame(fixture(), Registry::empty_with_native(), "native")
@@ -256,7 +247,6 @@ fn pixel_comparison_rejects_empty_output_and_catches_channel_errors() {
 // Explicit hardware gate. Use an SDR clip with a colorful first picture on a
 // VA-API device that can export a single linear NV12 or P010 object. Any
 // missing capability or silent software fallback must fail this test.
-#[cfg(alhazen_local_dmabuf)]
 #[test]
 #[ignore = "requires VA-API export and a compatible Vulkan DMA-BUF importer"]
 fn vulkan_dmabuf_matches_same_frame_texture_upload() {
@@ -306,7 +296,6 @@ fn vulkan_dmabuf_matches_same_frame_texture_upload() {
     compare_pixels(&mut video, VideoFrame::DmaBuf(shared), fallback, tolerance);
 }
 
-#[cfg(alhazen_local_dmabuf)]
 fn hardware_renderer() -> VideoRenderer {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::VULKAN;
@@ -329,7 +318,6 @@ fn hardware_renderer() -> VideoRenderer {
     VideoRenderer::new(device, queue, FORMAT, caps)
 }
 
-#[cfg(alhazen_local_dmabuf)]
 fn compare_pixels(
     video: &mut VideoRenderer,
     direct: VideoFrame,
@@ -370,7 +358,6 @@ fn compare_pixels(
     error
 }
 
-#[cfg(alhazen_local_dmabuf)]
 fn nvdec_fixture() -> PathBuf {
     // The small 64 x 48 software fixture cannot create a decoder on some GPUs.
     std::env::var_os("DAWNSIGHT_DMABUF_FIXTURE")
@@ -378,7 +365,6 @@ fn nvdec_fixture() -> PathBuf {
         .expect("set DAWNSIGHT_DMABUF_FIXTURE to a supported sample for this test")
 }
 
-#[cfg(alhazen_local_dmabuf)]
 fn nvdec_input() -> (
     Box<dyn alhazen_core::demux::Demuxer>,
     alhazen_core::demux::StreamInfo,
@@ -399,7 +385,6 @@ fn nvdec_input() -> (
     (demux, stream)
 }
 
-#[cfg(alhazen_local_dmabuf)]
 #[test]
 #[ignore = "requires NVDEC and Vulkan on one GPU, plus DAWNSIGHT_DMABUF_FIXTURE"]
 fn nvdec_registry_keeps_frames_alive_and_falls_back_after_renderer_drop() {
@@ -426,7 +411,6 @@ fn nvdec_registry_keeps_frames_alive_and_falls_back_after_renderer_drop() {
 
 // Compare two independent NVDEC sessions fed the same packets. No CPU decoding or
 // silent fallback may satisfy the shared-video assertions.
-#[cfg(alhazen_local_dmabuf)]
 #[test]
 #[ignore = "requires NVIDIA NVDEC and Vulkan on the same GPU, colorful SDR fixture"]
 fn nvdec_vulkan_matches_texture_upload() {
@@ -502,7 +486,6 @@ fn nvdec_vulkan_matches_texture_upload() {
     eprintln!("NVDEC shared pictures {count}, worst channel error {worst}");
 }
 
-#[cfg(alhazen_local_dmabuf)]
 #[test]
 #[ignore = "requires NVIDIA NVDEC and Vulkan on the same GPU, 12+ SDR pictures"]
 fn nvdec_pool_exhaustion_recovers_after_skipped_picture() {
@@ -548,7 +531,6 @@ fn nvdec_pool_exhaustion_recovers_after_skipped_picture() {
     panic!("did not see pool exhaustion and recovery");
 }
 
-#[cfg(alhazen_local_dmabuf)]
 #[test]
 #[ignore = "requires NVDEC and Vulkan on one GPU, plus DAWNSIGHT_DMABUF_FIXTURE with PQ or HLG"]
 fn nvdec_hdr_keeps_ten_bit_texture_fallback() {

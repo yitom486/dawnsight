@@ -2,17 +2,15 @@
 use crate::error::PlayerError;
 use dawnsight_core::media_source::FileRevision;
 
-/// Network auth for remote CDN / page URLs (YouTube etc.). Never log cookie contents.
-#[derive(Debug, Clone, Default)]
+/// Request metadata of one resolver result. Never send to IPC or diagnostics.
+#[derive(Clone, Default)]
 pub struct NetworkPlaybackOpts {
+    pub page_url: Option<String>,
     pub referrer: Option<String>,
-    pub cookies_file: Option<String>,
-    /// Full path to yt-dlp.exe — when set, `path` should be the **page** URL.
-    pub ytdl_cli: Option<String>,
-    /// e.g. `18` or `137+bestaudio/best`
-    pub ytdl_format: Option<String>,
-    /// JS runtime name for the ytdl hook (`js-runtimes=`); injected by app.
-    pub js_runtime: Option<String>,
+    pub user_agent: Option<String>,
+    pub audio_referrer: Option<String>,
+    pub audio_user_agent: Option<String>,
+    pub cookies_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +29,16 @@ pub(crate) struct Tracks {
 /// Optional disk work that the host runs outside its PlayerService mutex.
 pub(crate) type SubtitlePreload = Box<dyn FnOnce() -> Result<(), PlayerError> + Send>;
 
+/// Probing runs outside the control mutex. The short activation reads the
+/// current clock only after the host has revalidated the page and request.
+pub(crate) type FormatActivation = Box<dyn FnOnce(bool) -> Result<(u64, u64), PlayerError> + Send>;
+pub(crate) type FormatLoader = Box<
+    dyn FnOnce(&str, Option<&str>, NetworkPlaybackOpts) -> Result<FormatActivation, PlayerError>
+        + Send,
+>;
+
 pub(crate) trait PlaybackBackend: Send + Sync {
+    fn format_loader(&self) -> Result<FormatLoader, PlayerError>;
     fn open_media(
         &self,
         target: &str,
@@ -51,6 +58,7 @@ pub(crate) trait PlaybackBackend: Send + Sync {
     fn paused(&self) -> Result<bool, PlayerError>;
     fn playback_rate(&self) -> Result<f64, PlayerError>;
     fn eof_reached(&self) -> Result<bool, PlayerError>;
+    fn remote_playback_failed(&self) -> bool;
     fn drain_diagnostic_events(&self) -> bool;
 
     fn clear_subtitle(&self) -> Result<(), PlayerError>;

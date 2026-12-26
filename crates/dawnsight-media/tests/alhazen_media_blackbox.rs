@@ -14,7 +14,6 @@ use dawnsight_media::audio_marks::{detect_loudness_peaks, detect_silence};
 use dawnsight_media::frame_capture::stills::{review_audio, review_levels};
 use dawnsight_media::frame_capture::{capture_audio_clip, AudioClipEncoding, AudioClipOptions};
 use dawnsight_media::tools::tool_status;
-#[cfg(alhazen_local_subtitles)]
 use dawnsight_media::MediaInspector;
 use dawnsight_media::StreamKind;
 
@@ -49,7 +48,6 @@ fn native_probe_inspects_mkv_mp4_webm_without_ffprobe() {
         assert_eq!(audio.channels, Some(2));
     }
 
-    #[cfg(alhazen_local_subtitles)]
     {
         let subs: Vec<_> = dual
             .streams
@@ -300,4 +298,99 @@ fn desktop_bundles_current_license_and_alhazen_notice() {
     let license = std::fs::read_to_string(root.join("LICENSE")).expect("Dawnsight license");
     assert!(license.contains("Version 2.0, January 2004"));
     assert!(!resources.to_string().contains("Dawnsight-GPL"));
+}
+
+#[test]
+fn native_audio_drops_both_outside_impulses_before_resampling_and_after_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("boundary.wav");
+    for (rate, start, end) in [
+        (44_100u32, 1u64, 11u64),
+        (44_100, 237, 239),
+        (44_100, 1401, 1499),
+        (22_050, 601, 699),
+        (11_025, 1, 19),
+        (48_000, 743, 831),
+        (16_000, 999, 1030),
+    ] {
+        let first = (start * u64::from(rate)).div_ceil(1000) as usize;
+        let last = (end * u64::from(rate)).div_ceil(1000) as usize;
+        let mut pcm = vec![0.0; rate as usize * 2];
+        // Everything inside [start,end) is silence. Put opposite-signed impulses
+        // immediately outside each edge, including across 2048-frame WAV packets.
+        pcm[first - 1] = 0.9;
+        pcm[last] = -0.9;
+        std::fs::write(&wav, encode_wav_pcm16_mono(&pcm, rate).unwrap()).unwrap();
+        let clip = capture_audio_clip(&wav, start, end, AudioClipOptions::default()).unwrap();
+        assert_eq!(clip.len(), 44 + (end - start) as usize * 32);
+        assert!(clip[44..].iter().all(|&b| b == 0), "{rate} [{start},{end})");
+        // The actual first and last in-range sample must still be selected.
+        pcm[first] = 0.6;
+        pcm[last - 1] = -0.6;
+        std::fs::write(&wav, encode_wav_pcm16_mono(&pcm, rate).unwrap()).unwrap();
+        let clip = capture_audio_clip(&wav, start, end, AudioClipOptions::default()).unwrap();
+        let (values, rest) = clip[44..].as_chunks::<2>();
+        assert!(rest.is_empty());
+        assert!(i16::from_le_bytes(values[0]) > 0, "{rate} [{start},{end})");
+        assert!(
+            i16::from_le_bytes(values[values.len() - 1]) < 0,
+            "{rate} [{start},{end})"
+        );
+    }
+}
+
+#[test]
+fn bounded_clips_never_claim_missing_tail_data() {
+    use dawnsight_media::frame_capture::{capture_video_clip_with_options, VideoClipOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("short.wav");
+    let mut bytes = encode_wav_pcm16_mono(&vec![0.25; 44_100], 44_100).unwrap();
+    std::fs::write(&wav, &bytes).unwrap();
+    let audio = |end| capture_audio_clip(&wav, 500, end, AudioClipOptions::default());
+    assert_eq!(audio(1000).unwrap().len(), 16_044);
+    assert!(audio(1001).is_err());
+    // One missing source sample must also fail, even if rounding the resampled
+    // length to 16 kHz would otherwise produce the expected byte count.
+    bytes.truncate(bytes.len() - 2);
+    std::fs::write(&wav, &bytes).unwrap();
+    assert!(audio(1000).is_err());
+
+    let webm = dir.path().join("short.webm");
+    let mut source = std::fs::read(player_fixture("seek.webm")).unwrap();
+    // The actual VP9 track has 20 frames at 10 fps. Extend the declared
+    // Matroska duration without adding any packets.
+    let pos = source
+        .windows(8)
+        .position(|w| w == 2000_f64.to_be_bytes())
+        .unwrap();
+    source[pos..pos + 8].copy_from_slice(&2600_f64.to_be_bytes());
+    std::fs::write(&webm, source).unwrap();
+    let video = |end| capture_video_clip_with_options(&webm, 0, end, VideoClipOptions::default());
+    assert!(video(2000).is_some());
+    assert!(video(2600).is_none());
+}
+
+#[test]
+fn audio_does_not_concatenate_discontinuous_packets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jump.mkv");
+    let mut data = std::fs::read(player_fixture("dual-audio.mkv")).unwrap();
+    // 3200-byte PCM SimpleBlock on track 42 at 100 ms (see make_dual.rs).
+    // Move its timestamp by 20 ms without changing the total sample count.
+    let header = [0xa3, 0x20, 0x0c, 0x84, 0xaa, 0, 100, 0x80];
+    let index = data
+        .windows(header.len())
+        .position(|w| w == header)
+        .unwrap();
+    data[index + 6] = 120;
+    std::fs::write(&path, data).unwrap();
+    assert!(capture_audio_clip(&path, 0, 500, AudioClipOptions::default()).is_err());
+    let other = AudioClipOptions {
+        audio_track_index: 1,
+        ..AudioClipOptions::default()
+    };
+    assert_eq!(
+        capture_audio_clip(&path, 0, 500, other).unwrap().len(),
+        16_044
+    );
 }

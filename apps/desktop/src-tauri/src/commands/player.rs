@@ -1,7 +1,7 @@
 //! Player Tauri commands. React talks to PlayerService only.
 //!
 //! Sync commands run on the UI/main thread in Tauri 2 — anything that may
-//! block (mpv loadfile, etc.) must use async + spawn_blocking.
+//! block (media loading, etc.) must use async + spawn_blocking.
 
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -100,7 +100,7 @@ fn open_remote(
         .play_target(&page_url, format_id.as_deref())
         .map_err(|error| emit_open_error(state, ytdl_to_player(error)))?;
 
-    let network = remote_ytdl_network_opts(&target)?;
+    let network = crate::ytdl::playback_network_options(&target);
     let open_result = state.with_player(|player| {
         player.open_source_with_network(
             source,
@@ -123,37 +123,25 @@ fn open_remote(
     }
 }
 
-fn remote_ytdl_network_opts(
-    target: &crate::ytdl::YtdlPlayTarget,
-) -> Result<crate::player::NetworkPlaybackOpts, PlayerError> {
-    let cli = crate::ytdl::paths::require_cli().map_err(|error| {
-        PlayerError::new(
-            crate::player::PlayerErrorCode::LoadError,
-            "在线解析组件未就绪",
-            error.details.or(Some(error.message)),
-        )
-    })?;
-    let ytdl_format = if target.audio_url.is_some() {
-        format!("{}+bestaudio/best", target.format_id)
-    } else {
-        target.format_id.clone()
-    };
-    Ok(crate::player::NetworkPlaybackOpts {
-        referrer: Some(target.page_url.clone()),
-        cookies_file: crate::ytdl::cookies::cookies_file_for_player()
-            .map(|p| p.to_string_lossy().into_owned()),
-        ytdl_cli: Some(cli.to_string_lossy().into_owned()),
-        ytdl_format: Some(ytdl_format),
-        js_runtime: crate::ytdl::runtime::primary_js_runtime_name().map(str::to_string),
-    })
-}
-
 #[tauri::command]
 pub async fn player_list_playback_formats(
     app: AppHandle,
 ) -> Result<PlaybackFormatsResponse, PlayerError> {
     on_worker(app, |state| {
-        state.ytdl().list_formats().map_err(ytdl_to_player)
+        let snap = state.with_player(|player| Ok(player.snapshot()))?;
+        if snap.source_kind != Some(MediaSourceKind::Remote) {
+            return Ok(PlaybackFormatsResponse {
+                formats: Vec::new(),
+                current_format_id: None,
+            });
+        }
+        state
+            .ytdl()
+            .list_formats(
+                snap.current_file.as_deref().unwrap_or_default(),
+                snap.playback_format_id.as_deref(),
+            )
+            .map_err(ytdl_to_player)
     })
     .await
 }
@@ -167,74 +155,36 @@ pub async fn player_set_playback_format(
 }
 
 fn set_playback_format(state: &AppState, format_id: String) -> Result<PlayerSnapshot, PlayerError> {
-    let format_id = format_id.trim().to_string();
-    if format_id.is_empty() {
-        return Err(PlayerError::playback(Some("empty format id")));
-    }
-
-    let snap = state.with_player(|player| Ok(player.snapshot()))?;
-    if snap.source_kind != Some(MediaSourceKind::Remote) {
-        return Err(PlayerError::playback(Some(
-            "format switch requires remote source",
-        )));
-    }
-    if snap.playback_format_id.as_deref() == Some(format_id.as_str()) {
-        return Ok(snap);
-    }
-
-    let page_url = snap
-        .current_file
-        .clone()
-        .ok_or_else(|| PlayerError::playback(Some("missing remote page url")))?;
-
-    let position_ms = snap.current_time_ms;
-    let rate = snap.rate;
-    let was_paused = snap.status == PlayerState::Paused;
-
+    let format_id = format_id.trim();
+    let failed = || {
+        PlayerError::new(
+            crate::player::PlayerErrorCode::PlaybackError,
+            "切换清晰度失败，请重试",
+            None,
+        )
+    };
+    let Some(request) = state
+        .with_player(|player| player.begin_format_switch(format_id))
+        .map_err(|_| failed())?
+    else {
+        return state.with_player(|player| Ok(player.snapshot()));
+    };
+    // Resolve and decode without the AppState player lock. Neither failure nor
+    // a stale result can stop playback or reopen a page the user has left.
     let target = state
         .ytdl()
-        .play_target_cached(&page_url, &format_id)
-        .map_err(|error| {
-            PlayerError::new(
-                crate::player::PlayerErrorCode::PlaybackError,
-                "切换清晰度失败，请重试",
-                error.details.or(Some(error.message)),
-            )
-        })?;
-
-    let source = MediaSource::parse(&target.page_url)?;
-    let network = remote_ytdl_network_opts(&target)?;
-    let open_result = state.with_player(|player| {
-        player.open_source_with_network(
-            source,
-            Some(target.stream_url.clone()),
-            Some(target.format_id),
-            target.audio_url.clone(),
-            Some(position_ms).filter(|ms| *ms > 0),
-            was_paused,
-            target.duration_ms,
-            network,
+        .play_target_cached(request.page_url(), format_id)
+        .map_err(|_| failed())?;
+    let ready = request
+        .prepare(
+            &target.stream_url,
+            target.audio_url.as_deref(),
+            crate::ytdl::playback_network_options(&target),
         )
-    });
-
-    let (mut snapshot, events) = match open_result {
-        Ok(ok) => ok,
-        Err(error) => {
-            return Err(PlayerError::new(
-                crate::player::PlayerErrorCode::PlaybackError,
-                "切换清晰度失败，请重试",
-                error.details.or(Some(error.message)),
-            ));
-        }
-    };
-    state.emit_all(events);
-
-    // open_source restores snapshot.rate; re-assert in case backend dropped it.
-    if let Ok(snap) = state.with_player(|player| player.set_rate(rate)) {
-        snapshot = snap;
-    }
-
-    Ok(snapshot)
+        .map_err(|_| failed())?;
+    state
+        .with_player(|player| player.finish_format_switch(ready))
+        .map_err(|_| failed())
 }
 
 #[tauri::command]

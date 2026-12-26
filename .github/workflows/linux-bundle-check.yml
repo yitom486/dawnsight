@@ -19,7 +19,10 @@ on:
       - "apps/desktop/src-tauri/build.rs"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "apps/desktop/src-tauri/src/acp/native_engine/**"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
       - "package.json"
+      - "bun.lock"
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.md"
       - "licenses/**"
@@ -34,7 +37,10 @@ on:
       - "apps/desktop/src-tauri/build.rs"
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "apps/desktop/src-tauri/src/acp/native_engine/**"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
       - "package.json"
+      - "bun.lock"
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.md"
       - "licenses/**"
@@ -93,7 +99,7 @@ jobs:
         working-directory: apps/desktop
         env:
           BUNDLE_TARGETS: ${{ inputs.include_rpm && 'appimage,deb,rpm' || 'appimage,deb' }}
-        run: bun run tauri build --bundles "$BUNDLE_TARGETS" --verbose
+        run: bun run tauri build --bundles "$BUNDLE_TARGETS" --verbose -- --locked
 
       - name: Install RPM inspection tools
         if: inputs.include_rpm

@@ -15,7 +15,7 @@ for track in info.streams.iter().filter(|s| s.kind == StreamKind::Subtitle) {
 }
 ```
 
-内嵌文本字幕与音轨切换需要[本地联调配置](../../../README.md#本地联调-alhazen)。`MediaStream.index` 是所有流中的位置。探测、播放和提取共同使用 [subtitle_slots](./alhazen_probe.rs) 保持音视频位置，并按容器顺序分配字幕位置。提取时使用对应字幕的轨道 ID，避免 MP4 的轨道 ID 排序改变选中的台词。
+内嵌文本字幕与音轨切换使用工作区锁定的 [Alhazen](../../../README.md#alhazen-播放内核)。`MediaStream.index` 是所有流中的位置。探测、播放和提取共同使用 [subtitle_slots](./alhazen_probe.rs) 保持音视频位置，并按容器顺序分配字幕位置。提取时使用对应字幕的轨道 ID，避免 MP4 的轨道 ID 排序改变选中的台词。
 
 ## 模块分工
 
@@ -24,8 +24,12 @@ for track in info.streams.iter().filter(|s| s.kind == StreamKind::Subtitle) {
 | [service](./service.rs) | 媒体探测入口与缓存 |
 | [alhazen_probe](./alhazen_probe.rs) | 容器、流、章节和字幕元数据 |
 | [alhazen_audio](./alhazen_audio.rs) 与 [audio_marks](./audio_marks.rs) | PCM 解码、音频能量与静音分析 |
-| [alhazen_video](./alhazen_video/mod.rs) 与 [frame_capture](./frame_capture.rs) | 截图、时间轴缩略图、画面检索和 WAV 片段 |
+| [alhazen_video](./alhazen_video/mod.rs) 与 [frame_capture](./frame_capture.rs) | 截图、时间轴缩略图、画面检索、无声 MP4 和 WAV 片段 |
 | [siblings](./siblings.rs) | 同目录视频发现和自然排序 |
 | [tools](./tools.rs) | 原生探测状态、资源目录和旧测试夹具定位 |
 
-目前不提供 MP3 与 MP4 片段编码。旧探测器仅在单元测试中编译。
+## 音视频片段
+
+[视频](./alhazen_video/clip.rs)与[音频](./alhazen_audio.rs)只采集半开区间 `[start_ms, end_ms)` 内的数据。视频按解码帧的实际时间戳采样并编码为无声 H.264 MP4。第一帧晚于起点时保留开头的空档，无法确认尾部覆盖时拒绝输出。部分可变帧率视频可能因此无法截取。
+
+音轨按源采样率选取区间内的样本，再混声并重采样为 16 kHz 单声道 WAV。解码数据不足或存在时间断点时返回错误。不支持 MP3 编码。

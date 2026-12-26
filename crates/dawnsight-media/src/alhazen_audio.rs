@@ -18,6 +18,7 @@ use crate::audio_marks::{
 };
 use crate::error::MediaError;
 
+const TICKS: u128 = 1_000_000_000;
 const MAX_AUDIO_SAMPLES: usize = 48_000 * 60 * 60 * 4; // safety cap (~4h @ 48kHz mono)
 
 /// Decode one audio stream (0-based among audio streams) over an optional half-open
@@ -29,7 +30,8 @@ pub fn decode_mono_f32(
     target_rate: Option<u32>,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Vec<f32>, u32), MediaError> {
-    let (samples, rate) = decode_source_mono(media_path, audio_track_index, range_ms, &cancelled)?;
+    let (samples, rate) =
+        decode_source_mono(media_path, audio_track_index, range_ms, false, &cancelled)?;
     let target = target_rate.unwrap_or(rate);
     let samples = at_rate(Cow::Owned(samples), rate, target, range_ms, &cancelled)?;
     Ok((samples.into_owned(), target))
@@ -47,6 +49,7 @@ fn decode_source_mono(
     media_path: &Path,
     audio_track_index: u32,
     range_ms: Option<(u64, u64)>,
+    require_complete: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<f32>, u32), MediaError> {
     check_cancelled(cancelled)?;
@@ -102,74 +105,87 @@ fn decode_source_mono(
         if start_ms > 0 {
             let preroll_ms = stream.seek_preroll.as_millis() as u64;
             let seek_ms = start_ms.saturating_sub(preroll_ms).saturating_sub(200);
-            if demuxer.seek(Duration::from_millis(seek_ms)).is_ok() {
+            if let Ok(landed) = demuxer.seek(Duration::from_millis(seek_ms)) {
+                if landed > Duration::from_millis(start_ms) {
+                    demuxer.seek(Duration::ZERO).map_err(|_| {
+                        MediaError::internal(Some("audio seek overshot capture window"))
+                    })?;
+                }
                 decoder.flush();
             }
         }
     }
 
-    let mut src_rate = stream.sample_rate;
+    let mut src_rate = 0;
     let mut mono = Vec::<f32>::new();
-    let mut next_pts_ns: Option<u128> = None;
-
-    let range_ns = range_ms.map(|(a, b)| (u128::from(a) * 1_000_000, u128::from(b) * 1_000_000));
-    let stop_after_ns = range_ns.map(|(_, end)| end.saturating_add(150_000_000));
-
+    let mut coverage_end = None;
+    let stop_after_ns = range_ms.map(|(_, end)| u128::from(end) * 1_000_000 + 150_000_000);
+    let incomplete = || MediaError::internal(Some("incomplete audio capture window"));
     let push_buf = |buf: alhazen_core::decode::AudioBuffer,
                     src_rate: &mut u32,
                     mono: &mut Vec<f32>,
-                    next_pts_ns: &mut Option<u128>|
+                    coverage_end: &mut Option<u128>|
      -> Result<bool, MediaError> {
         check_cancelled(cancelled)?;
-        let rate = buf.rate.max(1);
-        if *src_rate == 0 {
-            *src_rate = rate;
+        let channels = usize::from(buf.channels);
+        if buf.rate == 0 || channels == 0 || !buf.samples.len().is_multiple_of(channels) {
+            return Err(MediaError::internal(Some("invalid audio buffer")));
         }
-        let channels = usize::from(buf.channels.max(1));
-        let frames = buf.samples.len() / channels;
+        let frames = buf.frames();
         if frames == 0 {
             return Ok(false);
         }
-        let buf_start_ns = if buf.pts.is_zero() {
-            next_pts_ns.unwrap_or(0)
-        } else {
-            buf.pts.as_nanos()
-        };
-        let ns_per_frame = 1_000_000_000u128 / u128::from(rate);
-        let buf_end_ns = buf_start_ns + frames as u128 * ns_per_frame;
-        *next_pts_ns = Some(buf_end_ns);
-
-        if let Some((start_ns, end_ns)) = range_ns {
-            if buf_end_ns <= start_ns {
-                return Ok(false);
-            }
-            if buf_start_ns >= end_ns {
-                return Ok(true);
-            }
-            let first = if buf_start_ns < start_ns {
-                ((start_ns - buf_start_ns) / ns_per_frame.max(1)) as usize
-            } else {
-                0
-            }
-            .min(frames);
-            let last = if buf_end_ns > end_ns {
-                ((end_ns - buf_start_ns).div_ceil(ns_per_frame.max(1))) as usize
-            } else {
-                frames
-            }
-            .min(frames);
-            if first < last {
-                mix_to_mono(
-                    &buf.samples[first * channels..last * channels],
-                    channels,
-                    mono,
-                )?;
-            }
-            return Ok(buf_end_ns >= end_ns);
+        if *src_rate != 0 && *src_rate != buf.rate {
+            return Err(MediaError::internal(Some("audio sample rate changed")));
         }
-
-        mix_to_mono(&buf.samples[..frames * channels], channels, mono)?;
-        Ok(false)
+        *src_rate = buf.rate;
+        let Some((start_ms, end_ms)) = range_ms else {
+            mix_to_mono(&buf.samples, channels, mono)?;
+            return Ok(false);
+        };
+        // Work in nanoseconds × rate, so each frame advances exactly 10^9
+        // ticks even at 44.1 kHz. A WAV packet originates at an integral frame
+        // number, rounded to Duration by the demuxer. Recover that number only
+        // for WAV. Other containers may have a deliberate sub-frame offset.
+        let rate = u128::from(buf.rate);
+        let mut origin = buf.pts.as_nanos() * rate;
+        if format == demux::ContainerFormat::Wav {
+            origin = ((origin + TICKS / 2) / TICKS) * TICKS;
+        }
+        let limit = origin + frames as u128 * TICKS;
+        let start = u128::from(start_ms) * 1_000_000 * rate;
+        let end = u128::from(end_ms) * 1_000_000 * rate;
+        if limit <= start {
+            return Ok(false);
+        }
+        if origin >= end {
+            return Ok(true);
+        }
+        if require_complete {
+            match *coverage_end {
+                None if origin > start => return Err(incomplete()),
+                // Some Matroska packet timestamps have millisecond precision.
+                Some(prev) if origin.abs_diff(prev) > rate * 1_000_000 => return Err(incomplete()),
+                _ => {}
+            }
+        }
+        *coverage_end = Some(limit);
+        // A sample belongs iff start <= its PTS < end. Both indices must
+        // round up. Clip before mixing and interpolation, never afterwards.
+        let index = |bound: u128| {
+            bound
+                .saturating_sub(origin)
+                .div_ceil(TICKS)
+                .min(frames as u128) as usize
+        };
+        let first = index(start);
+        let last = index(end);
+        mix_to_mono(
+            &buf.samples[first * channels..last * channels],
+            channels,
+            mono,
+        )?;
+        Ok(limit >= end)
     };
 
     let mut reached_end = false;
@@ -188,7 +204,7 @@ fn decode_source_mono(
         while let Some(buf) = decoder.receive_samples().map_err(|error| {
             MediaError::internal(Some(&format!("alhazen receive audio: {error}")))
         })? {
-            if push_buf(buf, &mut src_rate, &mut mono, &mut next_pts_ns)? {
+            if push_buf(buf, &mut src_rate, &mut mono, &mut coverage_end)? {
                 reached_end = true;
                 break;
             }
@@ -201,7 +217,7 @@ fn decode_source_mono(
             .receive_samples()
             .map_err(|error| MediaError::internal(Some(&format!("alhazen flush audio: {error}"))))?
         {
-            if push_buf(buf, &mut src_rate, &mut mono, &mut next_pts_ns)? {
+            if push_buf(buf, &mut src_rate, &mut mono, &mut coverage_end)? {
                 break;
             }
         }
@@ -213,6 +229,23 @@ fn decode_source_mono(
         )));
     }
 
+    if let Some((start, end)) = range_ms.filter(|_| require_complete) {
+        let target = u128::from(end - start) * u128::from(src_rate);
+        // This is only a consistency check after strict PTS clipping. Both
+        // endpoints must still be covered. A container clock can quantize the
+        // count by one sample (MP4/AAC) or a millisecond (Matroska).
+        let tolerance = match format {
+            demux::ContainerFormat::Wav => 999,
+            demux::ContainerFormat::Matroska => u128::from(src_rate),
+            _ => 1000,
+        };
+        if coverage_end
+            .is_none_or(|limit| limit < u128::from(end) * 1_000_000 * u128::from(src_rate))
+            || (mono.len() as u128 * 1000).abs_diff(target) > tolerance
+        {
+            return Err(incomplete());
+        }
+    }
     Ok((mono, src_rate))
 }
 
@@ -228,7 +261,9 @@ fn at_rate<'a>(
 ) -> Result<Cow<'a, [f32]>, MediaError> {
     check_cancelled(cancelled)?;
     let mut samples = if out_rate != src_rate {
-        Cow::Owned(resample_cancellable(&mono, src_rate, out_rate, cancelled)?)
+        Cow::Owned(resample_cancellable(
+            &mono, src_rate, out_rate, None, cancelled,
+        )?)
     } else {
         mono
     };
@@ -253,7 +288,7 @@ pub fn analyze_audio_window(
     cancelled: impl Fn() -> bool,
 ) -> Result<AudioMarks, MediaError> {
     let range = Some((from_ms, to_ms));
-    let (source, rate) = decode_source_mono(media_path, 0, range, &cancelled)?;
+    let (source, rate) = decode_source_mono(media_path, 0, range, false, &cancelled)?;
     let from_sec = from_ms as f64 / 1000.0;
     let silences = {
         let samples = at_rate(Cow::Borrowed(&source), rate, 16_000, range, &cancelled)?;
@@ -279,26 +314,10 @@ fn next_stream_packet(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<demux::Packet>, MediaError> {
     check_cancelled(cancelled)?;
-    #[cfg(alhazen_local_subtitles)]
-    {
-        demuxer
-            .next_packet_for(stream_id)
-            .map(|sample| sample.map(|timed| timed.packet))
-            .map_err(|error| MediaError::internal(Some(&format!("alhazen read packet: {error}"))))
-    }
-    #[cfg(not(alhazen_local_subtitles))]
-    {
-        while let Some(packet) = demuxer
-            .next_packet()
-            .map_err(|error| MediaError::internal(Some(&format!("alhazen read packet: {error}"))))?
-        {
-            check_cancelled(cancelled)?;
-            if packet.stream == stream_id {
-                return Ok(Some(packet));
-            }
-        }
-        Ok(None)
-    }
+    demuxer
+        .next_packet_for(stream_id)
+        .map(|sample| sample.map(|timed| timed.packet))
+        .map_err(|error| MediaError::internal(Some(&format!("alhazen read packet: {error}"))))
 }
 
 fn mix_to_mono(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) -> Result<(), MediaError> {
@@ -324,20 +343,33 @@ fn mix_to_mono(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) -> Resu
 /// Resample mono `f32` audio with anti-aliased decimation (box average when downsampling)
 /// and linear interpolation. Clean, deterministic, and dependency-free.
 pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
-    resample_cancellable(input, src_rate, dst_rate, &|| false).unwrap_or_default()
+    resample_cancellable(input, src_rate, dst_rate, None, &|| false).unwrap_or_default()
 }
 
 fn resample_cancellable(
     input: &[f32],
     src_rate: u32,
     dst_rate: u32,
+    exact_len: Option<usize>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<f32>, MediaError> {
-    if input.is_empty() || src_rate == 0 || dst_rate == 0 || src_rate == dst_rate {
+    if input.is_empty()
+        || src_rate == 0
+        || dst_rate == 0
+        || (src_rate == dst_rate && exact_len.is_none_or(|n| n == input.len()))
+    {
         return Ok(input.to_vec());
     }
     let ratio = f64::from(src_rate) / f64::from(dst_rate);
-    let out_len = ((input.len() as f64) / ratio).round().max(1.0) as usize;
+    let out_len =
+        exact_len.unwrap_or_else(|| ((input.len() as f64) / ratio).round().max(1.0) as usize);
+    // An integer-millisecond interval need not contain an integral number
+    // of source frames. Only a verified complete interval may supply exact_len.
+    let ratio = if exact_len.is_some() {
+        input.len() as f64 / out_len as f64
+    } else {
+        ratio
+    };
     let mut out = Vec::with_capacity(out_len);
 
     if ratio > 1.0 {
@@ -422,15 +454,23 @@ pub fn extract_wav_16k_mono_bytes(
     range_ms: Option<(u64, u64)>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, MediaError> {
-    let (samples, rate) = decode_mono_f32(
-        media_path,
-        audio_track_index,
-        range_ms,
-        Some(16_000),
-        &cancelled,
-    )?;
+    let (samples, rate) =
+        decode_source_mono(media_path, audio_track_index, range_ms, true, &cancelled)?;
+    let exact_len = range_ms
+        .map(|(start, end)| {
+            usize::try_from(u128::from(end - start) * 16)
+                .ok()
+                .filter(|len| *len <= MAX_AUDIO_SAMPLES)
+                .ok_or_else(|| MediaError::internal(Some("audio window exceeds sample cap")))
+        })
+        .transpose()?;
+    let output = if rate == 16_000 && exact_len.is_none_or(|n| n == samples.len()) {
+        samples
+    } else {
+        resample_cancellable(&samples, rate, 16_000, exact_len, &cancelled)?
+    };
     check_cancelled(&cancelled)?;
-    encode_wav_pcm16_mono(&samples, rate)
+    encode_wav_pcm16_mono(&output, 16_000)
 }
 
 /// Extract a mono 16kHz 16-bit PCM WAV file natively via `alhazen-core` (for ASR).

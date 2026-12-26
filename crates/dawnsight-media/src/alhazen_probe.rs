@@ -40,32 +40,24 @@ fn open_file(path: &Path) -> Result<(ContainerFormat, Box<dyn demux::Demuxer>), 
 }
 
 /// Extract a Dawnsight stream ordinal on its own cursor. No text is available
-/// for bitmap tracks, non-subtitle streams or builds without embedded support.
+/// for bitmap tracks or non-subtitle streams.
 pub fn embedded_text(
     path: &Path,
     ordinal: usize,
 ) -> Result<Option<alhazen_core::subtitle::SubtitleTrack>, MediaError> {
-    #[cfg(not(alhazen_local_subtitles))]
-    {
-        let _ = (path, ordinal);
-        Ok(None)
-    }
-    #[cfg(alhazen_local_subtitles)]
-    {
-        let (_, mut reader) = open_file(path)?;
-        let Some(id) = subtitle_slots(reader.as_ref())?
-            .get(ordinal)
-            .copied()
-            .flatten()
-            .filter(|info| info.is_text())
-            .map(|info| info.id)
-        else {
-            return Ok(None);
-        };
-        alhazen_core::subtitle::extract_track(reader.as_mut(), id)
-            .map(|result| result.map(|item| item.track))
-            .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen subtitle: {error}"))))
-    }
+    let (_, mut reader) = open_file(path)?;
+    let Some(id) = subtitle_slots(reader.as_ref())?
+        .get(ordinal)
+        .copied()
+        .flatten()
+        .filter(|info| info.is_text())
+        .map(|info| info.id)
+    else {
+        return Ok(None);
+    };
+    alhazen_core::subtitle::extract_track(reader.as_mut(), id)
+        .map(|result| result.map(|item| item.track))
+        .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen subtitle: {error}"))))
 }
 
 /// Probe a local media file without touching the playback cursor.
@@ -97,12 +89,10 @@ pub fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
         _ => None,
     };
 
-    #[cfg(alhazen_local_subtitles)]
     let subtitles = subtitle_slots(demuxer.as_ref())?;
     let mut streams = Vec::with_capacity(core_streams.len());
     for (ordinal, stream) in core_streams.iter().enumerate() {
         let mapped = map_stream(ordinal as u32, stream, &extra);
-        #[cfg(alhazen_local_subtitles)]
         let mapped = with_subtitle_metadata(mapped, subtitles[ordinal], &extra);
         streams.push(mapped);
     }
@@ -169,7 +159,6 @@ fn map_stream(index: u32, stream: &StreamInfo, extra: &ContainerExtras) -> Media
 /// Full-list ordinals are persisted in episode selections. Keep the player's
 /// audio/video slots fixed and fill only the subtitle slots in container order.
 /// MP4 stream IDs may sort differently from the file's subtitle order.
-#[cfg(alhazen_local_subtitles)]
 fn subtitle_slots(
     reader: &dyn demux::Demuxer,
 ) -> Result<Vec<Option<&alhazen_core::subtitle::SubtitleTrackInfo>>, MediaError> {
@@ -201,7 +190,6 @@ fn subtitle_slots(
     Ok(slots)
 }
 
-#[cfg(alhazen_local_subtitles)]
 fn with_subtitle_metadata(
     mut stream: MediaStream,
     info: Option<&alhazen_core::subtitle::SubtitleTrackInfo>,

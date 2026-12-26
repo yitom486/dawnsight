@@ -86,21 +86,13 @@ pub(crate) fn audio_clips_allowed(
         && std::env::var(crate::VIDEO_CLIPS_ENV).as_deref() == Ok("1")
 }
 
-// The test transport can serve a pre-recorded clip. Production has no MP4 encoder.
-fn video_encoder_available() -> bool {
-    cfg!(feature = "test-support")
-        && std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR").is_some()
-}
-
 /// Client capability metadata selects representation only; it cannot grant access.
 pub(crate) fn video_clips_allowed(
     profile: McpToolProfile,
     snapshot: &DawnsightMcpSnapshot,
     chapter_task: bool,
 ) -> bool {
-    video_encoder_available()
-        && audio_clips_allowed(profile, snapshot, chapter_task)
-        && vision_capable(snapshot)
+    audio_clips_allowed(profile, snapshot, chapter_task) && vision_capable(snapshot)
 }
 
 /// Resolve the serving profile from the process environment.
@@ -126,14 +118,7 @@ pub fn allowed_tool_names_for_chapter_task(
     chapter_task_enabled: bool,
 ) -> Vec<&'static str> {
     let media_clips_enabled = std::env::var(crate::VIDEO_CLIPS_ENV).as_deref() == Ok("1");
-    let mut tools =
-        allowed_tool_names_for_scope(profile, snapshot, chapter_task_enabled, media_clips_enabled);
-    // Internal visual replay uses the same consent for direct frame sampling.
-    // Only the external tool directory requires an actual MP4 encoder.
-    if !video_encoder_available() {
-        tools.retain(|name| *name != TOOL_CAPTURE_VIDEO_CLIP);
-    }
-    tools
+    allowed_tool_names_for_scope(profile, snapshot, chapter_task_enabled, media_clips_enabled)
 }
 
 pub fn allowed_tool_names_for_scope(

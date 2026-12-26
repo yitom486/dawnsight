@@ -1,6 +1,6 @@
 //! Player domain: PlayerService, Alhazen playback backend, playback state machine.
 //!
-//! Online playback targets, Cookie files, and yt-dlp runtime paths are assembled by
+//! Online playback targets, scoped cookie files, and request headers are assembled by
 //! `dawnsight-app` and passed in via [`NetworkPlaybackOpts`]; Tauri windows,
 //! native surfaces, resource lookup, and commands stay in the app.
 

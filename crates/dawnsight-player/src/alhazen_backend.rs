@@ -4,6 +4,9 @@
 //! `PlayerService`'s control mutex so rendering never stalls on IPC commands.
 
 mod embedded;
+mod network;
+mod quality;
+mod split;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -29,9 +32,9 @@ fn texture_formats() -> Vec<FrameFormat> {
 }
 
 struct FrameSlot {
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     nvdec: Option<alhazen_core::nvdec::NvdecOutput>,
     player: Option<Arc<Player>>,
     max_output_size: Option<(u32, u32)>,
@@ -47,9 +50,9 @@ impl AlhazenFrameSource {
     pub(crate) fn new() -> Self {
         Self {
             slot: Arc::new(Mutex::new(FrameSlot {
-                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                #[cfg(target_os = "linux")]
                 importer: None,
-                #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+                #[cfg(target_os = "linux")]
                 nvdec: None,
                 player: None,
                 max_output_size: None,
@@ -97,7 +100,7 @@ impl AlhazenFrameSource {
     }
 
     /// Only request Linux shared pictures when the active presenter can import them.
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     pub fn set_gpu_outputs(
         &self,
         importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
@@ -109,7 +112,7 @@ impl AlhazenFrameSource {
         }
     }
 
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     fn configure_gpu_outputs(&self, config: &mut PlayerConfig) {
         let Ok((importer, nvdec)) = self
             .slot
@@ -153,6 +156,7 @@ struct AlhazenInner {
     player: Option<Arc<Player>>,
     next_event: Option<Box<dyn Fn() -> Option<EngineEvent> + Send>>,
     current_path: Option<String>,
+    require_split_audio: bool,
     subtitle: Option<LoadedSubtitle>,
     embedded: Option<Arc<embedded::EmbeddedTracks>>,
     volume: f64,
@@ -160,7 +164,7 @@ struct AlhazenInner {
 }
 
 pub(crate) struct AlhazenBackend {
-    inner: Mutex<AlhazenInner>,
+    inner: Arc<Mutex<AlhazenInner>>,
     frame_source: AlhazenFrameSource,
     audio_output: AudioOutputConfig,
 }
@@ -175,18 +179,42 @@ impl AlhazenBackend {
         let frame_source = AlhazenFrameSource::new();
         let backend = Self {
             audio_output,
-            inner: Mutex::new(AlhazenInner {
+            inner: Arc::new(Mutex::new(AlhazenInner {
                 player: None,
                 next_event: None,
                 current_path: None,
+                require_split_audio: false,
                 subtitle: None,
                 embedded: None,
                 volume: 100.0,
                 rate: 1.0,
-            }),
+            })),
             frame_source: frame_source.clone(),
         };
         (backend, frame_source)
+    }
+
+    fn config(&self, audio_output: AudioOutputConfig) -> PlayerConfig {
+        let max_output_size = self.frame_source.max_output_size();
+        let config = PlayerConfig {
+            autoplay: false,
+            audio_output,
+            prefer_hardware: true,
+            auto_fallback: true,
+            max_output_size,
+            // Prefer planar YUV (GPU shader converts directly with 3x lower bandwidth),
+            // falling back to BGRA automatically when needed.
+            frame_formats: texture_formats(),
+            ..Default::default()
+        };
+
+        #[cfg(target_os = "linux")]
+        let config = {
+            let mut config = config;
+            self.frame_source.configure_gpu_outputs(&mut config);
+            config
+        };
+        config
     }
 
     fn open_source_inner(
@@ -195,51 +223,53 @@ impl AlhazenBackend {
         autoplay: bool,
         start_ms: Option<u64>,
     ) -> Result<(), PlayerError> {
-        let source = if target.starts_with("http://") || target.starts_with("https://") {
-            Source::parse(target).map_err(map_engine_error)?
+        self.open_target(
+            target,
+            None,
+            NetworkPlaybackOpts::default(),
+            autoplay,
+            start_ms,
+        )
+    }
+
+    fn open_target(
+        &self,
+        target: &str,
+        audio_url: Option<&str>,
+        network: NetworkPlaybackOpts,
+        autoplay: bool,
+        start_ms: Option<u64>,
+    ) -> Result<(), PlayerError> {
+        let source = if target.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        }) {
+            Source::parse(target).map_err(|_| PlayerError::load(Some("invalid remote source")))?
         } else {
             Source::File(PathBuf::from(target))
         };
 
         let embedded = match &source {
-            Source::File(path) if cfg!(alhazen_local_subtitles) => FileRevision::read(path)
+            Source::File(path) => FileRevision::read(path)
                 .ok()
                 .map(embedded::EmbeddedTracks::new)
                 .map(Arc::new),
             _ => None,
         };
-        let max_output_size = self.frame_source.max_output_size();
-        let make_config = |audio_output| {
-            let config = PlayerConfig {
-                autoplay: false,
-                audio_output,
-                prefer_hardware: true,
-                auto_fallback: true,
-                max_output_size,
-                // Prefer planar YUV (GPU shader converts directly with 3x lower bandwidth),
-                // falling back to BGRA automatically when needed.
-                frame_formats: texture_formats(),
-                ..Default::default()
-            };
-
-            #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
-            let config = {
-                let mut config = config;
-                self.frame_source.configure_gpu_outputs(&mut config);
-                config
-            };
-            config
-        };
-
-        let player = match Player::open(source.clone(), make_config(self.audio_output.clone())) {
-            Ok(player) => player,
-            Err(primary_err) => {
-                tracing::warn!(
-                    error = %primary_err,
-                    "alhazen open with audio failed; retrying with audio disabled"
-                );
-                Player::open(source, make_config(AudioOutputConfig::Disabled))
-                    .map_err(map_engine_error)?
+        let remote = !matches!(source, Source::File(_));
+        let config = self.config(self.audio_output.clone());
+        let player = if remote || audio_url.is_some() {
+            network::open(source, audio_url, network, config)?
+        } else {
+            match Player::open(source.clone(), config) {
+                Ok(player) => player,
+                Err(primary_err) => {
+                    tracing::warn!(
+                        error = %primary_err,
+                        "alhazen open with audio failed; retrying with audio disabled"
+                    );
+                    Player::open(source, self.config(AudioOutputConfig::Disabled))
+                        .map_err(map_engine_error)?
+                }
             }
         };
 
@@ -262,7 +292,8 @@ impl AlhazenBackend {
         }
         let stats = player.stats();
         tracing::info!(
-            target = %target,
+            remote,
+            split_audio = audio_url.is_some(),
             backend = ?stats.video_backend,
             has_video = player.has_video(),
             has_audio = player.has_audio(),
@@ -272,7 +303,9 @@ impl AlhazenBackend {
         self.frame_source.set_player(Some(player.clone()));
         guard.player = Some(player);
         guard.next_event = Some(Box::new(move || events.try_recv().ok()));
-        guard.current_path = Some(target.to_string());
+        guard.current_path = (!remote).then(|| target.to_string());
+        guard.require_split_audio =
+            audio_url.is_some() && !matches!(self.audio_output, AudioOutputConfig::Disabled);
         guard.embedded = embedded;
         // A new media instance must explicitly select its own track, including replay loads.
         guard.subtitle = None;
@@ -358,86 +391,25 @@ fn load_sidecar(revision: &FileRevision) -> Result<SubtitleTrack, PlayerError> {
     check()?;
     let bytes = std::fs::read(path).map_err(subtitle_error)?;
     check()?;
-    #[cfg(alhazen_local_subtitles)]
     let track = SubtitleTrack::parse_bytes(&bytes);
-    #[cfg(not(alhazen_local_subtitles))]
-    let track = parse_subtitle_bytes(&path.to_string_lossy(), &bytes);
     if track.cues().is_empty() {
         return Err(subtitle_error("no usable subtitle cues"));
     }
     Ok(track)
 }
 
-/// Compatibility path for the published SRT-only engine.
-#[cfg(not(alhazen_local_subtitles))]
-fn parse_subtitle_bytes(path: &str, bytes: &[u8]) -> SubtitleTrack {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".vtt") {
-        let text = String::from_utf8_lossy(bytes);
-        let mut srt = String::with_capacity(text.len());
-        let mut idx = 1usize;
-        for block in text.replace("\r\n", "\n").split("\n\n") {
-            let lines: Vec<&str> = block
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect();
-            if matches!(
-                lines
-                    .first()
-                    .and_then(|line| line.split_whitespace().next()),
-                Some("NOTE" | "STYLE" | "REGION" | "WEBVTT")
-            ) {
-                continue;
-            }
-            let Some(ts_pos) = lines.iter().take(2).position(|l| l.contains("-->")) else {
-                continue;
-            };
-            let ts = lines[ts_pos]
-                .split_whitespace()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(" ")
-                .replace('.', ",");
-            // Normalize MM:SS,mmm -> 00:MM:SS,mmm for SRT parser compatibility.
-            let norm_part = |part: &str| -> String {
-                if part.matches(':').count() == 1 {
-                    format!("00:{part}")
-                } else {
-                    part.to_string()
-                }
-            };
-            let parts: Vec<&str> = ts.split("-->").map(str::trim).collect();
-            if parts.len() != 2 || ts_pos + 1 >= lines.len() {
-                continue;
-            }
-            srt.push_str(&format!(
-                "{idx}\n{} --> {}\n{}\n\n",
-                norm_part(parts[0]),
-                norm_part(parts[1]),
-                lines[ts_pos + 1..].join("\n")
-            ));
-            idx += 1;
-        }
-        SubtitleTrack::from_srt_bytes(srt.as_bytes())
-    } else {
-        SubtitleTrack::from_srt_bytes(bytes)
-    }
-}
-
 impl PlaybackBackend for AlhazenBackend {
+    fn format_loader(&self) -> Result<crate::backend::FormatLoader, PlayerError> {
+        self.quality_loader()
+    }
+
     fn open_media(
         &self,
         target: &str,
         audio_url: Option<&str>,
-        _network: NetworkPlaybackOpts,
+        network: NetworkPlaybackOpts,
     ) -> Result<(), PlayerError> {
-        if audio_url.is_some() {
-            return Err(PlayerError::unsupported(Some(
-                "alhazen backend does not yet support split DASH audio streams",
-            )));
-        }
-        self.open_source_inner(target, true, None)
+        self.open_target(target, audio_url, network, true, None)
     }
 
     fn play(&self) -> Result<(), PlayerError> {
@@ -456,6 +428,7 @@ impl PlaybackBackend for AlhazenBackend {
             guard.player = None;
             guard.next_event = None;
             guard.current_path = None;
+            guard.require_split_audio = false;
             guard.embedded = None;
             guard.subtitle = None;
         }
@@ -533,6 +506,14 @@ impl PlaybackBackend for AlhazenBackend {
         Ok(matches!(player.state(), EngineState::Ended))
     }
 
+    fn remote_playback_failed(&self) -> bool {
+        self.inner.lock().is_ok_and(|guard| {
+            guard.player.as_ref().is_some_and(|player| {
+                player.state().is_error() || (guard.require_split_audio && !player.has_audio())
+            })
+        })
+    }
+
     fn drain_diagnostic_events(&self) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
@@ -543,6 +524,13 @@ impl PlaybackBackend for AlhazenBackend {
         let mut interrupted = false;
         while let Some(ev) = next() {
             match ev {
+                EngineEvent::Warning(_) if guard.current_path.is_none() => {
+                    tracing::warn!("online media warning");
+                }
+                EngineEvent::Error(_) if guard.current_path.is_none() => {
+                    tracing::error!("online media playback failed");
+                    interrupted = true;
+                }
                 EngineEvent::Warning(msg) => {
                     tracing::warn!(warning = %msg, "alhazen engine warning");
                 }
@@ -567,7 +555,6 @@ impl PlaybackBackend for AlhazenBackend {
         Ok(())
     }
 
-    #[cfg(alhazen_local_subtitles)]
     fn preload_embedded(
         &self,
         index: i64,
@@ -585,7 +572,6 @@ impl PlaybackBackend for AlhazenBackend {
         self.install_subtitle(Subtitle::Sidecar(revision))
     }
 
-    #[cfg(alhazen_local_audio_tracks)]
     fn set_embedded_audio(&self, stream_index: i64) -> Result<(), PlayerError> {
         let player = self.current_player()?;
         let stream = usize::try_from(stream_index)
@@ -600,13 +586,6 @@ impl PlaybackBackend for AlhazenBackend {
                 Some(error.to_string()),
             )
         })
-    }
-
-    #[cfg(not(alhazen_local_audio_tracks))]
-    fn set_embedded_audio(&self, _stream_index: i64) -> Result<(), PlayerError> {
-        Err(PlayerError::unsupported(Some(
-            "alhazen-core 0.9.2 does not yet expose local multi-audio switching",
-        )))
     }
 
     fn apply_subtitle_margin(&self, _fullscreen: bool) -> Result<(), PlayerError> {
@@ -639,7 +618,6 @@ impl PlaybackBackend for AlhazenBackend {
             .inner
             .lock()
             .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?;
-        #[cfg(alhazen_local_audio_tracks)]
         let audio = guard.player.as_ref().and_then(|player| {
             let id = player.selected_audio_track()?;
             let index = player
@@ -648,8 +626,6 @@ impl PlaybackBackend for AlhazenBackend {
                 .position(|s| s.id == id && s.kind == alhazen_core::demux::StreamKind::Audio)?;
             i64::try_from(index).ok()
         });
-        #[cfg(not(alhazen_local_audio_tracks))]
-        let audio = None;
         Ok(Tracks {
             audio,
             subtitle: guard.subtitle.as_ref().map(|s| s.selection.clone()),
@@ -700,16 +676,7 @@ impl PlaybackBackend for AlhazenBackend {
         subtitle
             .track
             .active_at(pos)
-            .map(|cue| {
-                #[cfg(alhazen_local_subtitles)]
-                {
-                    cue.plain_text().into_owned()
-                }
-                #[cfg(not(alhazen_local_subtitles))]
-                {
-                    cue.text.clone()
-                }
-            })
+            .map(|cue| cue.plain_text().into_owned())
             .filter(|line| !line.trim().is_empty())
             .collect()
     }
@@ -728,7 +695,7 @@ mod tests {
     const VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek.webm");
     const SRT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/seek.srt");
 
-    #[cfg(all(target_os = "linux", alhazen_local_dmabuf))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_request_dmabuf_when_a_renderer_is_attached() {
         let source = AlhazenFrameSource::new();
@@ -841,7 +808,6 @@ mod tests {
         assert!(lines[0].contains("开场"));
     }
 
-    #[cfg(alhazen_local_subtitles)]
     #[test]
     fn local_subtitles_use_native_parsers_and_plain_text() {
         let (backend, _) = AlhazenBackend::new();
@@ -868,7 +834,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, alhazen_local_subtitles, alhazen_local_audio_tracks))]
+#[cfg(test)]
 mod audio_tests {
     use super::*;
     const DUAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dual-audio.mkv");

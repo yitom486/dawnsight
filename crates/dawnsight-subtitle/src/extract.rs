@@ -1,10 +1,8 @@
 //! Extract embedded text through the native demuxer on a separate reader.
 
-#[cfg(alhazen_local_subtitles)]
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(alhazen_local_subtitles)]
 use std::time::Duration;
 
 use crate::error::SubtitleError;
@@ -27,7 +25,6 @@ pub fn is_bitmap_codec(codec: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(alhazen_local_subtitles)]
 pub fn extract_text_subtitle_native(
     media_path: &Path,
     stream_index: u32,
@@ -68,7 +65,6 @@ pub fn extract_text_subtitle_native(
     Ok((srt, "srt"))
 }
 
-#[cfg(alhazen_local_subtitles)]
 fn format_srt_timestamp(duration: Duration) -> String {
     let total_ms = duration.as_millis() as u64;
     let ms = total_ms % 1000;
@@ -91,18 +87,7 @@ pub fn extract_text_subtitle(
         ));
     }
 
-    #[cfg(alhazen_local_subtitles)]
-    {
-        extract_text_subtitle_native(media_path, stream_index)
-    }
-
-    #[cfg(not(alhazen_local_subtitles))]
-    {
-        let _ = (media_path, stream_index);
-        Err(SubtitleError::unsupported(Some(
-            "embedded text support unavailable in this build",
-        )))
-    }
+    extract_text_subtitle_native(media_path, stream_index)
 }
 
 pub fn read_external_subtitle(path: &Path) -> Result<(String, PathBuf), SubtitleError> {

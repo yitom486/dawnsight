@@ -1,6 +1,8 @@
 //! PlayerService — domain API over PlaybackBackend (Alhazen).
 
 mod attach;
+mod quality;
+pub use quality::{FormatSwitch, PreparedFormat};
 pub mod replay;
 mod watch;
 use std::time::{Duration, Instant};
@@ -15,8 +17,8 @@ const VOLUME_MIN: f64 = 0.0;
 const VOLUME_MAX: f64 = 100.0;
 const RATE_MIN: f64 = 0.25;
 const RATE_MAX: f64 = 4.0;
-/// Remote yt-dlp hook can take several seconds before demux; after this, surface a soft error.
-const REMOTE_DEMUX_TIMEOUT: Duration = Duration::from_secs(12);
+/// Bound remote stream probing and the wait for an initial demux result.
+pub(crate) const REMOTE_DEMUX_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Remembered subtitle choice for loadfile self-heal. `media_id` binds the
 /// choice to the file it was picked for so reopening a different file never
@@ -56,6 +58,7 @@ pub struct PlayerService {
     remote_demux_deadline: Option<Instant>,
     active_subtitle: Option<ActiveSubtitle>,
     subtitle_request: u64,
+    format_request: Option<std::sync::Arc<()>>,
     last_subtitle_lines: Vec<String>,
     surface_fullscreen: bool,
 }
@@ -72,6 +75,7 @@ impl PlayerService {
             remote_demux_deadline: None,
             active_subtitle: None,
             subtitle_request: 0,
+            format_request: None,
             last_subtitle_lines: Vec::new(),
             surface_fullscreen: false,
         }
@@ -169,6 +173,13 @@ impl PlayerService {
 
         self.change_media();
         let display_path = source.playback_target().to_string();
+        let mut network = network;
+        // Only the original page is a trust boundary. A resolver may suggest a
+        // different Referer, but cannot grant access to that site's login.
+        if network.page_url.is_some() || network.cookies_file.is_some() {
+            network.page_url =
+                (source.kind() == MediaSourceKind::Remote).then(|| display_path.clone());
+        }
         let media_id = source.media_id();
         let source_kind = source.kind();
         let playback_target = playback_override
@@ -211,7 +222,7 @@ impl PlayerService {
 
         self.snapshot.status = PlayerState::Loading;
         self.snapshot.current_file = Some(display_path.clone());
-        self.snapshot.media_id = Some(media_id.clone());
+        self.snapshot.media_id = Some(media_id);
         self.snapshot.source_kind = Some(source_kind);
         self.snapshot.playback_format_id = playback_format_id.clone();
         self.snapshot.current_time_ms = 0;
@@ -225,7 +236,6 @@ impl PlayerService {
             None
         };
         tracing::info!(
-            %media_id,
             ?source_kind,
             ?playback_format_id,
             resume_ms,
@@ -308,7 +318,7 @@ impl PlayerService {
         }
 
         self.push_subtitle_delta(&mut events);
-        tracing::info!(%media_id, duration_ms, "file opened");
+        tracing::info!(?source_kind, duration_ms, "file opened");
         Ok((self.snapshot(), events))
     }
 
@@ -558,6 +568,29 @@ impl PlayerService {
         // properties so the diagnostic that caused a 0:00 black screen is kept.
         if backend.drain_diagnostic_events() {
             self.watch.interrupt();
+        }
+        if self.snapshot.source_kind == Some(MediaSourceKind::Remote)
+            && matches!(
+                self.snapshot.status,
+                PlayerState::Playing | PlayerState::Paused
+            )
+            && backend.remote_playback_failed()
+        {
+            // A failed seek on either split track invalidates the shared timeline.
+            let _ = backend.stop();
+            self.remote_demux_deadline = None;
+            let error = PlayerError::new(
+                crate::PlayerErrorCode::PlaybackError,
+                "在线播放中断，请重试或选择其他清晰度",
+                None,
+            );
+            self.fail(error.clone());
+            return vec![
+                PlayerEvent::Error { error },
+                PlayerEvent::StateChanged {
+                    status: PlayerState::Error,
+                },
+            ];
         }
 
         if matches!(

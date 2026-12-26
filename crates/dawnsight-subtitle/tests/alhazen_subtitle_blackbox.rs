@@ -1,8 +1,6 @@
 //! Black-box integration gates proving embedded subtitle discovery and text
 //! extraction run natively via Apache-2.0 `alhazen-core` without `ffprobe`/`ffmpeg`.
 
-#![cfg(alhazen_local_subtitles)]
-
 use std::path::{Path, PathBuf};
 
 use dawnsight_subtitle::extract::extract_text_subtitle_native;

@@ -43,6 +43,7 @@ pub fn handle_tool_call_with_context(
         args,
         media::AudioDeliveryMode::InlineAudio,
         &AtomicBool::new(false),
+        None,
     )
 }
 
@@ -53,6 +54,7 @@ pub(crate) fn handle_tool_call_with_delivery(
     args: &Value,
     audio_delivery: media::AudioDeliveryMode,
     cancel: &AtomicBool,
+    history: Option<&stills::FrameHistory>,
 ) -> Result<Value, String> {
     use dawnsight_core::tool_contract as contract;
     check_cancelled(cancel)?;
@@ -79,7 +81,7 @@ pub(crate) fn handle_tool_call_with_delivery(
             transcript::write_subtitle_track(snapshot, args)
         }
     } else if name == contract::TOOL_CAPTURE_FRAMES {
-        stills::capture_frame_tool(snapshot, args, cancel)
+        stills::capture(snapshot, args, cancel, history)
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         media::capture_video_clip_cancellable(snapshot, args, cancel)
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {

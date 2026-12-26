@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dawnsight_media::alhazen_video::{
-    luma_roi_change_score, scan_subtitle_roi, DEFAULT_SUBTITLE_BAND,
+    extract_frames_at_timestamps, luma_roi_change_score, scan_subtitle_roi, DEFAULT_SUBTITLE_BAND,
 };
 use dawnsight_media::frame_capture::stills::{
-    capture as capture_stills, review_frame, watched_frame, window_cuts, Encoding, StillError,
-    StillOptions,
+    capture as capture_stills, review_frame, try_window_cuts, watched_frame, window_cuts, Encoding,
+    StillError, StillOptions,
 };
 use dawnsight_media::frame_capture::timeline::{scan as scan_timeline, valid as valid_timeline};
 use dawnsight_media::frame_capture::{
@@ -105,6 +105,44 @@ fn native_capture_frames_and_stills_work_without_ffmpeg() {
         capture_stills(&seek, &[200], &png_opts, 1),
         Err(StillError::Budget)
     ));
+}
+
+#[test]
+fn native_batch_preserves_order_flushes_eof_and_charges_each_image() {
+    let seek = player_fixture("seek.webm");
+    let timeout = std::time::Duration::from_secs(10);
+    assert!(try_window_cuts(&seek, 100, 150, 0.4, || false)
+        .unwrap()
+        .is_empty());
+    assert!(try_window_cuts(&seek, 100, 150, 0.4, || true).is_err());
+    let times = [1901, 101, 102, 100, 1999, 0, 101, 1900];
+    let frames = extract_frames_at_timestamps(&seek, &times, timeout, || false).unwrap();
+    assert_eq!(
+        frames.iter().map(|f| f.pts_ms).collect::<Vec<_>>(),
+        [1900, 200, 200, 100, 1900, 0, 200, 1900]
+    );
+    assert_eq!(frames[0].data, frames[7].data);
+    let opts = StillOptions {
+        encoding: Encoding::Jpeg,
+        width: Some(48),
+        crop: None,
+        jpeg_q: 5,
+        webp_quality: 80,
+    };
+    for times in [[101, 102, 101], [1900, 1901, 1999]] {
+        let single = capture_stills(&seek, &times[..1], &opts, 1024 * 1024).unwrap();
+        let budget = 3 * single[0].len();
+        let batch = capture_stills(&seek, &times, &opts, budget).unwrap();
+        assert_eq!(batch, vec![single[0].clone(); 3]);
+        assert!(matches!(
+            capture_stills(&seek, &times, &opts, budget - 1),
+            Err(StillError::Budget)
+        ));
+    }
+    assert!(extract_frames_at_timestamps(&seek, &times, timeout, || true).is_err());
+    assert!(
+        extract_frames_at_timestamps(&seek, &times, std::time::Duration::ZERO, || false).is_err()
+    );
 }
 
 #[test]

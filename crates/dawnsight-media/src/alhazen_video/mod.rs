@@ -5,7 +5,10 @@
 //! Uses only permissively licensed pure-Rust / OS decoders (`ffmpeg-cli` is disabled),
 //! eliminating external `ffmpeg` subprocesses across visual pipelines.
 
+pub(crate) mod clip;
 pub mod jpeg;
+#[cfg(target_os = "linux")]
+mod nvdec;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -79,6 +82,13 @@ struct VideoSession {
 
 impl VideoSession {
     fn open_file(media_path: &Path) -> Result<Self, MediaError> {
+        Self::open_with_output(media_path, None::<fn(Duration) -> bool>)
+    }
+
+    fn open_with_output(
+        media_path: &Path,
+        skip: Option<impl Fn(Duration) -> bool + Send + Sync + 'static>,
+    ) -> Result<Self, MediaError> {
         if !media_path.is_file() {
             return Err(MediaError::file_not_found(&media_path.to_string_lossy()));
         }
@@ -106,7 +116,13 @@ impl VideoSession {
             .map_err(|error| {
                 MediaError::internal(Some(&format!("alhazen demux video: {error}")))
             })?;
-        Self::from_demuxer(&registry, demuxer)
+        let prefs = OutputPrefs {
+            native: cfg!(target_os = "linux") && skip.is_some(),
+            ..OutputPrefs::default()
+        };
+        #[cfg(target_os = "linux")]
+        let registry = nvdec::with_readback_filter(registry, skip);
+        Self::from_demuxer(&registry, demuxer, prefs)
     }
 
     fn open_memory(bytes: Vec<u8>) -> Result<Self, MediaError> {
@@ -134,10 +150,14 @@ impl VideoSession {
             .map_err(|error| {
                 MediaError::internal(Some(&format!("alhazen demux memory video: {error}")))
             })?;
-        Self::from_demuxer(&registry, demuxer)
+        Self::from_demuxer(&registry, demuxer, OutputPrefs::default())
     }
 
-    fn from_demuxer(registry: &Registry, demuxer: Box<dyn Demuxer>) -> Result<Self, MediaError> {
+    fn from_demuxer(
+        registry: &Registry,
+        demuxer: Box<dyn Demuxer>,
+        prefs: OutputPrefs,
+    ) -> Result<Self, MediaError> {
         let stream = demuxer
             .streams()
             .iter()
@@ -145,10 +165,8 @@ impl VideoSession {
             .cloned()
             .ok_or_else(|| MediaError::internal(Some("no video stream found")))?;
 
-        // Default OutputPrefs (gpu_bgra=false, native=false, dmabuf=false, ten_bit=false)
-        // requests CPU-readable YUV (or BGRA) frames from software and OS hardware decoders.
         let decoder = registry
-            .open_video_decoder(&stream, 2, OutputPrefs::default(), None)
+            .open_video_decoder(&stream, 2, prefs, None)
             .map_err(|error| {
                 MediaError::internal(Some(&format!("alhazen video decoder: {error}")))
             })?;
@@ -181,24 +199,10 @@ impl VideoSession {
 
     fn next_video_packet(&mut self) -> Result<Option<Packet>, MediaError> {
         let stream_id = self.stream.id;
-        #[cfg(alhazen_local_subtitles)]
-        {
-            self.demuxer
-                .next_packet_for(stream_id)
-                .map(|sample| sample.map(|timed| timed.packet))
-                .map_err(|error| MediaError::internal(Some(&format!("alhazen video pkt: {error}"))))
-        }
-        #[cfg(not(alhazen_local_subtitles))]
-        {
-            while let Some(packet) = self.demuxer.next_packet().map_err(|error| {
-                MediaError::internal(Some(&format!("alhazen video pkt: {error}")))
-            })? {
-                if packet.stream == stream_id {
-                    return Ok(Some(packet));
-                }
-            }
-            Ok(None)
-        }
+        self.demuxer
+            .next_packet_for(stream_id)
+            .map(|sample| sample.map(|timed| timed.packet))
+            .map_err(|error| MediaError::internal(Some(&format!("alhazen video pkt: {error}"))))
     }
 
     fn frame_to_rgb(&mut self, frame: &DecodedFrame) -> Option<RgbFrame> {
@@ -612,9 +616,10 @@ pub fn decode_first_frame_in_range(
         return Ok(None);
     }
     let started = Instant::now();
-    let mut session = VideoSession::open_file(media_path)?;
     let start = Duration::from_millis(start_ms);
     let end = Duration::from_millis(end_ms);
+    let mut session =
+        VideoSession::open_with_output(media_path, Some(move |pts| pts < start || pts >= end))?;
     let stop_pkt = end.saturating_add(Duration::from_millis(500));
     if start_ms > 0 {
         session.seek_at_or_before(start);
@@ -688,113 +693,137 @@ pub fn extract_frames_at_timestamps(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<RgbFrame>, MediaError> {
-    if cancelled() {
-        return Err(MediaError::internal(Some("frame capture cancelled")));
-    }
+    map_frames_at_timestamps(media_path, times_ms, timeout, cancelled, Ok, |_| Ok(()))
+}
+
+// Consume selected frames as we go. Keep only one unconverted candidate for the
+// ordinary stills EOF fallback. The strict watched/review path never uses it.
+fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
+    media_path: &Path,
+    times_ms: &[u64],
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    mut render: impl FnMut(RgbFrame) -> Result<T, E>,
+    mut charge: impl FnMut(&T) -> Result<(), E>,
+) -> Result<Vec<T>, E> {
+    let started = Instant::now();
+    let check = || {
+        if cancelled() || started.elapsed() >= timeout {
+            Err(MediaError::internal(Some(
+                "frame capture timed out or cancelled",
+            )))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
     if times_ms.is_empty() {
         return Ok(Vec::new());
     }
-    let started = Instant::now();
+    #[cfg(target_os = "linux")]
+    let (mut session, threshold, mut last_seek) = {
+        let threshold = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let read = threshold.clone();
+        let session = VideoSession::open_with_output(
+            media_path,
+            Some(move |pts| {
+                duration_to_ms_rounded(pts) < read.load(std::sync::atomic::Ordering::Relaxed)
+            }),
+        )?;
+        (session, threshold, None)
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut session = VideoSession::open_file(media_path)?;
-
-    let mut order: Vec<(usize, u64)> = times_ms.iter().copied().enumerate().collect();
+    let mut order: Vec<_> = times_ms.iter().copied().enumerate().collect();
     order.sort_by_key(|&(_, ms)| ms);
-
-    let mut results: Vec<Option<RgbFrame>> = vec![None; times_ms.len()];
-    let mut current_pos_ms: Option<u64> = None;
-    let mut last_frame: Option<RgbFrame> = None;
-    let mut idx = 0usize;
-
-    while idx < order.len() {
-        if cancelled() || started.elapsed() >= timeout {
-            return Err(MediaError::internal(Some(
-                "frame capture timed out or cancelled",
-            )));
-        }
-        let target_ms = order[idx].1;
-        let need_seek = match current_pos_ms {
-            None => target_ms > 0,
-            Some(pos) => target_ms < pos || target_ms.saturating_sub(pos) > 3_000,
-        };
-
-        // If the already-decoded current frame is already at or past target (e.g. duplicate or
-        // sub-frame-interval requests), reuse it immediately without re-seeking.
-        if let Some(ref lf) = last_frame {
-            if lf.pts_ms >= target_ms && current_pos_ms.is_some_and(|p| p == lf.pts_ms) {
-                results[order[idx].0] = Some(lf.clone());
-                idx += 1;
-                continue;
+    let mut output: Vec<(usize, T)> = Vec::with_capacity(order.len());
+    let mut position = None;
+    let mut eof = false;
+    while output.len() < order.len() {
+        let target = order[output.len()].1;
+        #[cfg(target_os = "linux")]
+        threshold.store(target, std::sync::atomic::Ordering::Relaxed);
+        if position.map_or(target > 0, |pos| target.saturating_sub(pos) > 3000) {
+            session.seek_at_or_before(Duration::from_millis(target));
+            position = None;
+            #[cfg(target_os = "linux")]
+            {
+                last_seek = Some(Duration::from_millis(target));
             }
+            eof = false;
         }
 
-        if need_seek {
-            session.seek_at_or_before(Duration::from_millis(target_ms));
-            current_pos_ms = None;
-            last_frame = None;
-        }
-
-        let mut satisfied = false;
-        while !satisfied {
-            if cancelled() || started.elapsed() >= timeout {
-                return Err(MediaError::internal(Some(
-                    "frame capture timed out or cancelled",
-                )));
-            }
-            let pkt = session.next_video_packet()?;
-            let eof = pkt.is_none();
-            if let Some(packet) = pkt {
+        let mut previous = None;
+        let (value, through) = loop {
+            check()?;
+            // Drain queued pictures before submitting another packet, including
+            // the delayed pictures released by the one EOF signal.
+            if let Some(frame) = session.decoder.receive_frame().map_err(|error| {
+                MediaError::internal(Some(&format!("alhazen capture receive: {error}")))
+            })? {
+                let pts = duration_to_ms_rounded(frame.pts());
+                if pts < target {
+                    previous = Some(frame);
+                    continue;
+                }
+                if let Some(rgb) = session.frame_to_rgb(&frame) {
+                    position = Some(pts);
+                    break (render(rgb)?, pts);
+                }
+            } else if eof {
+                // A packet can contain the final picture even before flushing.
+                // If its pixels were skipped, replay just this seek window once
+                // with normal readback, under the original timeout.
+                #[cfg(target_os = "linux")]
+                if previous.as_ref().is_some_and(nvdec::skipped) {
+                    drop(session);
+                    session = VideoSession::open_file(media_path)?;
+                    if let Some(from) = last_seek {
+                        session.seek_at_or_before(from);
+                    }
+                    previous = None;
+                    eof = false;
+                    continue;
+                }
+                let last = match previous.as_ref().and_then(|f| session.frame_to_rgb(f)) {
+                    Some(rgb) => render(rgb)?,
+                    None => output
+                        .last()
+                        .filter(|_| position.is_some())
+                        .map(|(_, v)| v.clone())
+                        .ok_or_else(|| {
+                            MediaError::internal(Some("no video frame decoded at target timestamp"))
+                        })?,
+                };
+                break (last, u64::MAX);
+            } else if let Some(packet) = session.next_video_packet()? {
                 session.decoder.send_packet(&packet).map_err(|error| {
                     MediaError::internal(Some(&format!("alhazen capture decode: {error}")))
                 })?;
             } else {
+                // Keep delayed pictures available for the near-EOF fallback.
+                #[cfg(target_os = "linux")]
+                threshold.store(0, std::sync::atomic::Ordering::Relaxed);
                 session.decoder.send_eof();
+                eof = true;
             }
+        };
 
-            while let Some(decoded) = session.decoder.receive_frame().map_err(|error| {
-                MediaError::internal(Some(&format!("alhazen capture receive: {error}")))
-            })? {
-                let Some(rgb) = session.frame_to_rgb(&decoded) else {
-                    continue;
-                };
-                current_pos_ms = Some(rgb.pts_ms);
-                while idx < order.len() && rgb.pts_ms >= order[idx].1 {
-                    results[order[idx].0] = Some(rgb.clone());
-                    idx += 1;
-                    satisfied = true;
-                }
-                last_frame = Some(rgb);
-                if satisfied {
-                    break;
-                }
-            }
-
-            if eof {
-                // If target was right at EOF (after the final presented frame), satisfy with
-                // the final frame so near-EOF captures succeed like ffmpeg.
-                if !satisfied {
-                    if let Some(ref lf) = last_frame {
-                        while idx < order.len() {
-                            results[order[idx].0] = Some(lf.clone());
-                            idx += 1;
-                        }
-                        satisfied = true;
-                    }
-                }
-                break;
-            }
+        // Multiple points can share one presentation. Render only once, but
+        // account for every image delivered, including repeats at EOF.
+        while order
+            .get(output.len() + 1)
+            .is_some_and(|&(_, t)| t <= through)
+        {
+            charge(&value)?;
+            output.push((order[output.len()].0, value.clone()));
         }
-
-        if !satisfied {
-            return Err(MediaError::internal(Some(
-                "no video frame decoded at target timestamp",
-            )));
-        }
+        charge(&value)?;
+        output.push((order[output.len()].0, value));
     }
-
-    results
-        .into_iter()
-        .map(|opt| opt.ok_or_else(|| MediaError::internal(Some("missing decoded frame"))))
-        .collect()
+    check()?;
+    output.sort_unstable_by_key(|&(index, _)| index);
+    Ok(output.into_iter().map(|(_, v)| v).collect())
 }
 
 /// Capture up to `sample_times_sec.len()` JPEG frames (`<= 640px` wide, q=5) to `output_dir`
@@ -814,27 +843,32 @@ pub fn capture_frames_native(
         .iter()
         .map(|&s| (s.max(0.0) * 1000.0).round() as u64)
         .collect();
-    let decoded = extract_frames_at_timestamps(media_path, &times_ms, timeout, &cancelled)?;
-    std::fs::create_dir_all(output_dir)
-        .map_err(|error| MediaError::internal(Some(&format!("create capture dir: {error}"))))?;
-
     let mut resizer = Resizer::new();
     let quality = jpeg::ffmpeg_q_to_jpeg_quality(5);
-    let mut outputs = Vec::with_capacity(decoded.len());
-    for (index, frame) in decoded.iter().enumerate() {
-        if cancelled() {
-            return Err(MediaError::internal(Some("frame capture cancelled")));
-        }
-        let scaled = downscale_rgb_fit(
-            &mut resizer,
-            frame,
-            max_width,
-            None,
-            false,
-            ResizeMode::Lanczos,
-        )
-        .ok_or_else(|| MediaError::internal(Some("resize frame failed")))?;
-        let bytes = jpeg::encode_rgb24(&scaled.data, scaled.width, scaled.height, quality)?;
+    let images = map_frames_at_timestamps(
+        media_path,
+        &times_ms,
+        timeout,
+        &cancelled,
+        |frame| {
+            let scaled = downscale_rgb_fit(
+                &mut resizer,
+                &frame,
+                max_width,
+                None,
+                false,
+                ResizeMode::Lanczos,
+            )
+            .ok_or_else(|| MediaError::internal(Some("resize frame failed")))?;
+            jpeg::encode_rgb24(&scaled.data, scaled.width, scaled.height, quality)
+        },
+        |_| Ok(()),
+    )?;
+
+    std::fs::create_dir_all(output_dir)
+        .map_err(|error| MediaError::internal(Some(&format!("create capture dir: {error}"))))?;
+    let mut outputs = Vec::with_capacity(images.len());
+    for (index, bytes) in images.into_iter().enumerate() {
         if cancelled() {
             return Err(MediaError::internal(Some("frame capture cancelled")));
         }
@@ -859,62 +893,49 @@ pub fn capture_stills_native(
     if options.encoding == Encoding::Webp {
         return None;
     }
-    if times.is_empty() {
-        return Some(Ok(Vec::new()));
-    }
-    let decoded = extract_frames_at_timestamps(media, times, timeout, &cancelled).ok()?;
     let mut resizer = Resizer::new();
-    let mut out = Vec::with_capacity(decoded.len());
     let jpeg_quality = jpeg::ffmpeg_q_to_jpeg_quality(options.jpeg_q);
-
-    for frame in decoded {
-        if cancelled() {
-            return Some(Err(StillError::Capture));
-        }
-        let cropped = match options.crop {
-            Some(crop) => match crop_rgb_normalized(&frame, crop) {
-                Some(c) => c,
-                None => return Some(Err(StillError::Capture)),
-            },
-            None => frame,
-        };
-        let final_frame = match options.width {
-            Some(max_w) => match downscale_rgb_fit(
-                &mut resizer,
-                &cropped,
-                max_w,
-                None,
-                false,
-                ResizeMode::Lanczos,
-            ) {
-                Some(f) => f,
-                None => return Some(Err(StillError::Capture)),
-            },
-            None => cropped,
-        };
-        let encoded = match options.encoding {
-            Encoding::Jpeg => jpeg::encode_rgb24(
-                &final_frame.data,
-                final_frame.width,
-                final_frame.height,
-                jpeg_quality,
-            ),
-            Encoding::Png => {
-                encode_png_rgb(&final_frame.data, final_frame.width, final_frame.height)
+    Some(map_frames_at_timestamps(
+        media,
+        times,
+        timeout,
+        cancelled,
+        |frame| {
+            let cropped = match options.crop {
+                Some(crop) => crop_rgb_normalized(&frame, crop).ok_or(StillError::Capture)?,
+                None => frame,
+            };
+            let image = match options.width {
+                Some(max_w) => downscale_rgb_fit(
+                    &mut resizer,
+                    &cropped,
+                    max_w,
+                    None,
+                    false,
+                    ResizeMode::Lanczos,
+                )
+                .ok_or(StillError::Capture)?,
+                None => cropped,
+            };
+            let bytes = match options.encoding {
+                Encoding::Jpeg => {
+                    jpeg::encode_rgb24(&image.data, image.width, image.height, jpeg_quality)?
+                }
+                Encoding::Png => encode_png_rgb(&image.data, image.width, image.height)?,
+                Encoding::Webp => return Err(StillError::Capture),
+            };
+            if bytes.is_empty() {
+                return Err(StillError::Capture);
             }
-            Encoding::Webp => return None,
-        };
-        let bytes = match encoded {
-            Ok(b) if !b.is_empty() => b,
-            _ => return Some(Err(StillError::Capture)),
-        };
-        if bytes.len() > remaining {
-            return Some(Err(StillError::Budget));
-        }
-        remaining -= bytes.len();
-        out.push(bytes);
-    }
-    Some(Ok(out))
+            Ok(bytes)
+        },
+        |bytes| {
+            remaining = remaining
+                .checked_sub(bytes.len())
+                .ok_or(StillError::Budget)?;
+            Ok(())
+        },
+    ))
 }
 
 /// Sizing and crop constraints for [`bounded_still_jpeg_native`].
@@ -1074,7 +1095,13 @@ pub fn window_cuts_native(
     let _ = span;
     let started = Instant::now();
     let timeout = Duration::from_secs(5);
-    let mut session = VideoSession::open_file(media)?;
+    let mut session = VideoSession::open_with_output(
+        media,
+        Some(move |pts| {
+            let at = duration_to_ms_rounded(pts);
+            at < start || at > end
+        }),
+    )?;
     let start_dur = Duration::from_millis(start);
     let end_dur = Duration::from_millis(end);
     let stop_pkt = end_dur.saturating_add(Duration::from_millis(500));
@@ -1088,13 +1115,17 @@ pub fn window_cuts_native(
     let mut cuts = Vec::new();
     let mut reached_end = false;
 
-    let mut process = |rgb: RgbFrame| -> bool {
-        if rgb.pts_ms < start {
+    let mut process = |session: &mut VideoSession, frame: &DecodedFrame| -> bool {
+        let at = duration_to_ms_rounded(frame.pts());
+        if at < start {
             return false;
         }
-        if rgb.pts_ms > end {
+        if at > end {
             return true;
         }
+        let Some(rgb) = session.frame_to_rgb(frame) else {
+            return false;
+        };
         if let Some(small) = resize_rgb_exact(&mut resizer, &rgb, 160, 90, ResizeMode::Area) {
             if let Some(ref prev) = prev_rgb {
                 if scene_score(&small.data, prev, &mut prev_mafd) > threshold {
@@ -1124,11 +1155,9 @@ pub fn window_cuts_native(
             MediaError::internal(Some(&format!("alhazen window scene receive: {error}")))
         })? {
             check_cancelled()?;
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if process(rgb) {
-                    reached_end = true;
-                    break;
-                }
+            if process(&mut session, &frame) {
+                reached_end = true;
+                break;
             }
         }
     }
@@ -1138,10 +1167,8 @@ pub fn window_cuts_native(
             MediaError::internal(Some(&format!("alhazen window scene flush: {error}")))
         })? {
             check_cancelled()?;
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if process(rgb) {
-                    break;
-                }
+            if process(&mut session, &frame) {
+                break;
             }
         }
     }

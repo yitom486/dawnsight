@@ -26,7 +26,7 @@ futures-util = "0.3"
 dawnsight-library.workspace = true
 dawnsight-notes.workspace = true
 dawnsight-player.workspace = true
-alhazen-core = { version = "=0.9.2", default-features = false, features = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
+alhazen-core = { workspace = true, features = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "dx12", "metal", "gles", "wgsl"] }
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
@@ -36,7 +36,7 @@ dawnsight-media.workspace = true
 dawnsight-subtitle.workspace = true
 dawnsight-asr.workspace = true
 dawnsight-updater.workspace = true
-tauri = { version = "2", default-features = false, features = ["wry", "compression", "dynamic-acl", "x11", "dbus"] }
+tauri = { version = "2", default-features = false, features = ["wry", "compression", "dynamic-acl", "x11", "dbus", "macos-private-api"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -76,6 +76,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Kernel",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # objc `msg_send!` / `class!` 宏会展开 `cfg(feature = "cargo-clippy")`；

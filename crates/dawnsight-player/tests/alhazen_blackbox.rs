@@ -216,7 +216,7 @@ fn subtitle_formats_error_isolation_and_shutdown_lifecycle() {
         )
         .unwrap();
 
-    // Load SRT, VTT, and (when local fork parsers are enabled) ASS sidecars.
+    // Load SRT, VTT, and ASS sidecars.
     player.set_subtitle("Sidecar", None, Some(SRT)).unwrap();
     assert_eq!(player.active_subtitle_lines(), ["开场"]);
 
@@ -224,13 +224,8 @@ fn subtitle_formats_error_isolation_and_shutdown_lifecycle() {
     assert_eq!(player.active_subtitle_lines().len(), 1);
     assert!(player.active_subtitle_lines()[0].contains("开场"));
 
-    #[cfg(alhazen_local_subtitles)]
-    {
-        player.set_subtitle("Sidecar", None, Some(ASS)).unwrap();
-        assert_eq!(player.active_subtitle_lines(), ["开场\n第二行"]);
-    }
-    #[cfg(not(alhazen_local_subtitles))]
-    let _ = ASS;
+    player.set_subtitle("Sidecar", None, Some(ASS)).unwrap();
+    assert_eq!(player.active_subtitle_lines(), ["开场\n第二行"]);
 
     // Invalid subtitle path must preserve the active track and return a safe Chinese message.
     let missing_path = "/tmp/dawnsight-nonexistent-secret-subtitle-xyz.srt";
@@ -244,13 +239,13 @@ fn subtitle_formats_error_isolation_and_shutdown_lifecycle() {
         .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
     assert!(!player.active_subtitle_lines().is_empty());
 
-    // Split DASH audio URL must be rejected cleanly with a Chinese UnsupportedMedia error.
+    // Split playback accepts direct HTTP streams only. Reject manifests before any network I/O.
     let split_err = player
         .open_source_with_network(
             MediaSource::parse("https://example.invalid/video.mp4").unwrap(),
             None,
             Some("137".into()),
-            Some("https://example.invalid/audio.m4a".into()),
+            Some("https://example.invalid/audio.mpd?sig=secret".into()),
             None,
             true,
             None,
@@ -258,6 +253,7 @@ fn subtitle_formats_error_isolation_and_shutdown_lifecycle() {
         )
         .unwrap_err();
     assert_eq!(split_err.code, PlayerErrorCode::UnsupportedMedia);
+    assert!(!format!("{split_err:?}").contains("secret"));
     assert!(!split_err.message.to_ascii_lowercase().contains("alhazen"));
     assert!(split_err
         .message
@@ -270,7 +266,6 @@ fn subtitle_formats_error_isolation_and_shutdown_lifecycle() {
     assert!(player.attach_headless_alhazen_backend().is_err());
 }
 
-#[cfg(all(alhazen_local_subtitles, alhazen_local_audio_tracks))]
 #[test]
 fn multi_audio_and_cross_episode_replay_blackbox_zero_channel_leak() {
     use alhazen_core::audio::{AudioOutputConfig, NullOutput};

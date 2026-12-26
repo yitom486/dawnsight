@@ -9,7 +9,7 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 or a local development fork with subtitle, audio-track, DMA-BUF and NVDEC presentation changes.
+0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b) for subtitles, audio tracks, DMA-BUF and NVDEC presentation.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.

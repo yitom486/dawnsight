@@ -122,16 +122,9 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run Rust unit tests
-        run: cargo test --workspace --lib
+        run: cargo test --locked --workspace --lib
 
-      - name: Run Alhazen player, media, subtitle, and ASR blackbox gates
-        run: >-
-          cargo test --locked
-          -p dawnsight-player
-          -p dawnsight-media
-          -p dawnsight-subtitle
-          -p dawnsight-asr
-          --tests
+      - uses: ./.github/actions/validate-alhazen
 
       - name: Run runtime and license hygiene gates
         run: cargo test --locked -p dawnsight-app --test windows_runtime_gate
@@ -143,10 +136,6 @@ jobs:
         if: matrix.platform == 'linux'
         run: cargo test --locked -p dawnsight-updater --test delta_loopback
 
-      - name: Run MCP stdio blackbox tests (Linux)
-        if: matrix.platform == 'linux'
-        run: cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
-
       - name: Run offline watched-dialogue ACP evaluation (Linux)
         if: matrix.platform == 'linux'
         run: |
@@ -154,7 +143,7 @@ jobs:
           python3 scripts/test-watched-evaluation.py
 
       - name: Run Rust clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Verify deterministic Alhazen local and loopback HTTP playback
         run: node scripts/test-playback-fixture.mjs
@@ -186,6 +175,8 @@ jobs:
             ':(glob)apps/desktop/src-tauri/tauri*.conf.json' \
             apps/desktop/src-tauri/build.rs \
             apps/desktop/src-tauri/windows/ \
+            apps/desktop/src-tauri/src/player/underlay/ \
+            LICENSE THIRD_PARTY_NOTICES.md licenses/ vendor/dirs-sys/LICENSE-MIT \
             apps/desktop/src-tauri/native/ \
             apps/desktop/src-tauri/icons/ \
             apps/desktop/package.json \

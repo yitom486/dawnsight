@@ -200,7 +200,6 @@ fn service_publishes_only_verified_subtitle_changes_during_replay() {
     service.shutdown();
 }
 
-#[cfg(alhazen_local_subtitles)]
 #[test]
 fn embedded_tracks_follow_file_order_and_preserve_the_previous_selection_on_error() {
     use dawnsight_player::PlayerService;
@@ -244,7 +243,6 @@ fn embedded_tracks_follow_file_order_and_preserve_the_previous_selection_on_erro
     }
 }
 
-#[cfg(alhazen_local_subtitles)]
 #[test]
 fn late_subtitle_jobs_cannot_override_a_new_choice_or_media() {
     use dawnsight_player::PlayerService;
@@ -280,7 +278,6 @@ fn late_subtitle_jobs_cannot_override_a_new_choice_or_media() {
     player.shutdown();
 }
 
-#[cfg(alhazen_local_subtitles)]
 #[test]
 fn episode_replay_restores_the_original_embedded_track() {
     use dawnsight_core::media_source::FileRevision;
@@ -337,7 +334,6 @@ fn episode_replay_restores_the_original_embedded_track() {
     player.shutdown();
 }
 
-#[cfg(alhazen_local_subtitles)]
 #[test]
 fn long_subtitle_track_matches_linear_lookup_across_reverse_seeks() {
     use alhazen_core::subtitle::SubtitleTrack;

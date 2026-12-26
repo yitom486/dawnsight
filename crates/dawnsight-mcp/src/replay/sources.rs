@@ -133,6 +133,7 @@ impl ReplayTurn {
         if cancel.load(Ordering::Relaxed) {
             return Err(Reason::VisualSearchCancelled);
         }
+        self.authorize(TOOL_CAPTURE_VIDEO_CLIP)?;
         Ok(sample.map(|sample| {
             (
                 self.register(TOOL_CAPTURE_VIDEO_CLIP, start_ms, end_ms, Proof::Video),
@@ -155,6 +156,7 @@ impl ReplayTurn {
             return Err(Reason::VisualSearchCancelled);
         }
         let result = result.map_err(|_| Reason::Unavailable)?;
+        self.authorize(TOOL_CAPTURE_VIDEO_CLIP)?;
         let resource = &result["content"][1]["resource"];
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
         if resource["mimeType"] != "video/mp4"
