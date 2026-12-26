@@ -231,6 +231,11 @@ fn desktop_bundles_current_license_and_alhazen_notice() {
             "alhazen-core",
         ),
         (
+            "../../../vendor/dirs-sys/LICENSE-MIT",
+            "licenses/dirs-sys-MIT.txt",
+            "dirs-rs contributors",
+        ),
+        (
             "../../../THIRD_PARTY_NOTICES.md",
             "licenses/THIRD_PARTY_NOTICES.md",
             "Apache",

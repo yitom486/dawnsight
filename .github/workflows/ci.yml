@@ -110,6 +110,13 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
+      - name: Check desktop dependency licenses
+        run: bun run check:licenses
+
+      - name: Test patched XDG directory lookups
+        if: matrix.platform == 'linux'
+        run: cargo test --locked -p dirs-sys
+
       - name: Check Rust formatting
         if: matrix.platform == 'linux'
         run: cargo fmt --all --check

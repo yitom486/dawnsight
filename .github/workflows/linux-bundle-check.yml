@@ -20,6 +20,10 @@ on:
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "apps/desktop/src-tauri/src/acp/native_engine/**"
       - "package.json"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "licenses/**"
+      - "vendor/dirs-sys/LICENSE-MIT"
   push:
     branches: [master]
     paths:
@@ -31,6 +35,10 @@ on:
       - "apps/desktop/src-tauri/src/acp/engine.rs"
       - "apps/desktop/src-tauri/src/acp/native_engine/**"
       - "package.json"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "licenses/**"
+      - "vendor/dirs-sys/LICENSE-MIT"
 
 permissions:
   contents: read
@@ -78,6 +86,9 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
+      - name: Check desktop dependency licenses
+        run: bun run check:licenses
+
       - name: Build Linux bundles
         working-directory: apps/desktop
         env:
@@ -88,7 +99,7 @@ jobs:
         if: inputs.include_rpm
         run: sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio
 
-      - name: Check absence of FFmpeg, libmpv and legacy acp-engine
+      - name: Verify notices and reject external media tools and legacy acp-engine
         shell: bash
         env:
           CHECK_RPM: ${{ inputs.include_rpm && 'true' || 'false' }}
@@ -100,10 +111,23 @@ jobs:
           test -n "$appimage" && test -n "$deb"
           ls -lh "$appimage" "$deb"
 
+          check_notice() {
+            local root="$1" file="$2" source="$3" bundled
+            bundled="$(find "$root/usr" -type f -path "*/licenses/$file" -print -quit)"
+            if [ -z "$bundled" ] || ! cmp -s "$GITHUB_WORKSPACE/$source" "$bundled"; then
+              echo "::error::Missing or incorrect bundled license resource $file"
+              exit 1
+            fi
+          }
+
           check_bundle() {
             local label="$1" root="$2"
             local mpvdir="$root/usr/lib/Dawnsight/mpv"
             echo "== $label"
+            check_notice "$root" Apache-2.0.txt LICENSE
+            check_notice "$root" dirs-sys-MIT.txt vendor/dirs-sys/LICENSE-MIT
+            check_notice "$root" alhazen-core-NOTICE.txt licenses/alhazen-core-NOTICE.txt
+            check_notice "$root" THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md
             if [ -e "$root/usr/bin/acp-engine" ] || [ -e "$root/usr/share/dawnsight/acp-engine" ]; then
               echo "::error::$label unexpectedly ships legacy Bun acp-engine sidecar"
               exit 1

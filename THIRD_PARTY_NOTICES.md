@@ -34,16 +34,25 @@ under the ISC license to access the existing system driver. No driver or SDK is 
 > NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 > THIS SOFTWARE.
 
-The desktop toolchain also includes MPL-2.0 components. The locked Linux
-dependency graph includes cssparser 0.36.0, cssparser-macros 0.6.1,
-dtoa-short 0.3.5, selectors 0.36.1 and option-ext 0.2.0. Their original
-license terms remain in force. See the [MPL-2.0 text](https://mozilla.org/MPL/2.0/)
-and the corresponding source archives on crates.io for
-[cssparser](https://crates.io/crates/cssparser/0.36.0),
-[cssparser-macros](https://crates.io/crates/cssparser-macros/0.6.1),
-[dtoa-short](https://crates.io/crates/dtoa-short/0.3.5),
-[selectors](https://crates.io/crates/selectors/0.36.1) and
-[option-ext](https://crates.io/crates/option-ext/0.2.0).
+## Desktop dependencies and build tools
+
+- [dirs-sys 0.5.0](https://crates.io/crates/dirs-sys/0.5.0) is used under
+  the MIT option. Dawnsight's [local patch](vendor/dirs-sys/README.md)
+  uses standard Rust equality for XDG directory lookups. The copyright
+  and permission notice is bundled as `licenses/dirs-sys-MIT.txt`.
+- [Dawnsight's private HTML adapter](crates/tauri-dom/README.md) is
+  independent Apache-2.0 code. Its Cargo package name `dom_query` matches
+  Tauri's dependency key. It uses [html5ever 0.38](https://crates.io/crates/html5ever/0.38.0)
+  under the Apache-2.0 option to parse and serialize HTML.
+- [DOMPurify 3.5.1](https://github.com/cure53/DOMPurify) is used under
+  the Apache-2.0 option. The license accompanies this application.
+- [JSZip 3.10.2](https://github.com/Stuk/jszip) is used under the MIT
+  option. [Khroma 2.1.0](https://github.com/fabiospampinato/khroma)
+  includes an MIT license in its package.
+- [Tailwind CSS and @tailwindcss/oxide 4.3.3](https://github.com/tailwindlabs/tailwindcss)
+  are MIT-licensed build tools. The build also uses [caniuse-lite](https://github.com/browserslist/caniuse-lite),
+  based on [Can I use](https://caniuse.com/) browser data by Alexis Deveria
+  and contributors, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Historical media packages for v0.5.5
 
@@ -77,6 +86,76 @@ MIT License
 
 Copyright (c) 2026 Yitom
 Copyright (c) 2026 yitom486
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## JSZip 3.10.2 (MIT)
+
+Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+## Khroma 2.1.0
+
+The MIT License (MIT)
+
+Copyright (c) 2019-present Fabio Spampinato, Andrew Maney
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+## Tailwind CSS and @tailwindcss/oxide 4.3.3
+
+MIT License
+
+Copyright (c) Tailwind Labs, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

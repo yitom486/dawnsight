@@ -1,0 +1,23 @@
+# Modified by Dawnsight. Remove option-ext and use standard Option equality.
+[package]
+name        = "dirs-sys"
+version     = "0.5.0+dawnsight.1"
+authors     = ["Simon Ochsenreither <simon@ochsenreither.de>"]
+description = "System-level helper functions for the dirs and directories crates."
+publish     = false
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/dirs-dev/dirs-sys-rs"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "redox")'.dependencies]
+redox_users = { version = "0.5", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = ">= 0.59.0", features = [
+    "Win32_UI_Shell",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
+] }

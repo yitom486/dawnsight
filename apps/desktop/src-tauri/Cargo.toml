@@ -13,6 +13,9 @@ crate-type = ["rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[dev-dependencies]
+tauri-utils = { version = "2.9.3", default-features = false, features = ["html-manipulation-2"] }
+
 [dependencies]
 dawnsight-core.workspace = true
 dawnsight-ai.workspace = true

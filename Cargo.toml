@@ -12,8 +12,15 @@ members = [
     "crates/dawnsight-subtitle",
     "crates/dawnsight-asr",
     "crates/dawnsight-updater",
+    "crates/tauri-dom",
 ]
+exclude = ["vendor/dirs-sys"]
 resolver = "2"
+
+# Local, non-publishable substitutions for the locked Tauri build. See THIRD_PARTY_NOTICES.md.
+[patch.crates-io]
+dirs-sys = { path = "vendor/dirs-sys" }
+dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
 dawnsight-core = { path = "crates/dawnsight-core" }

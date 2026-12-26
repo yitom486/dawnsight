@@ -51,13 +51,9 @@ lerna-debug.log*
 Thumbs.db
 Desktop.ini
 
-# Native ffmpeg/ffprobe (dev machine only; keep README + VERSION + runtime/.gitkeep)
+# Optional developer tools for legacy fixture generation only
 apps/desktop/src-tauri/native/ffmpeg/*
 !apps/desktop/src-tauri/native/ffmpeg/README.md
-!apps/desktop/src-tauri/native/ffmpeg/VERSION
-!apps/desktop/src-tauri/native/ffmpeg/runtime/
-apps/desktop/src-tauri/native/ffmpeg/runtime/*
-!apps/desktop/src-tauri/native/ffmpeg/runtime/.gitkeep
 # Native whisper (optional, on-demand ASR; keep README only)
 apps/desktop/src-tauri/native/whisper/*
 !apps/desktop/src-tauri/native/whisper/README.md

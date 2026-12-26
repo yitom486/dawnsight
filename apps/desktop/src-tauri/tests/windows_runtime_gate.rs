@@ -62,3 +62,31 @@ fn workspace_contains_no_libmpv_crates_or_staged_assets() {
         "apps/desktop/src-tauri/native/osc should be deleted"
     );
 }
+
+#[test]
+fn tauri_asset_rewriting_keeps_script_order_and_nonce_policy() {
+    use tauri_utils::assets::{SCRIPT_NONCE_TOKEN, STYLE_NONCE_TOKEN};
+    use tauri_utils::config::DisabledCspModificationKind;
+    use tauri_utils::html2::{
+        append_script_to_head, inject_csp, inject_nonce_token, parse_doc, serialize_doc,
+    };
+
+    let doc = parse_doc(
+        r#"<style>.test{color:blue}</style><script src="/app.js"></script><script src="https://example.org/app.js"></script><script src="http://example.org/own.js" nonce="keep"></script>"#.to_owned(),
+    );
+    inject_nonce_token(&doc, &DisabledCspModificationKind::Flag(false));
+    inject_nonce_token(&doc, &DisabledCspModificationKind::Flag(false));
+    inject_csp(&doc, "default-src 'self'");
+    append_script_to_head(&doc, "if (x < y) boot()");
+    let html = String::from_utf8(serialize_doc(&doc)).unwrap();
+    assert!(html.starts_with("<html><head><script>if (x < y) boot()</script>"));
+    assert_eq!(html.matches(SCRIPT_NONCE_TOKEN).count(), 1);
+    assert_eq!(html.matches(STYLE_NONCE_TOKEN).count(), 1);
+    assert!(html.contains(r#"src="http://example.org/own.js" nonce="keep""#));
+    assert!(html.contains(r#"<script src="/app.js"></script>"#));
+    assert!(html.contains(r#"http-equiv="Content-Security-Policy" content="default-src 'self'""#));
+
+    let disabled = parse_doc("<style>body{margin:0}</style>".to_owned());
+    inject_nonce_token(&disabled, &DisabledCspModificationKind::Flag(true));
+    assert!(!disabled.html().contains("nonce="));
+}

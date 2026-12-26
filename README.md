@@ -122,9 +122,12 @@ Linux 优先尝试导入单对象、线性布局的 SDR NV12 或 P010 DMA-BUF。
 
 ```powershell
 bun run lint:all
+bun run check:licenses
 bun run test
 bun run check:rust
 ```
+
+安装依赖后，`bun run check:licenses` 核对两份锁文件、本机 Cargo 依赖树和 Bun 已安装包的许可声明。可追加 Rust 目标三元组，例如 `bun run check:licenses x86_64-pc-windows-msvc`。前端仍检查本机安装的包。Vite 声明了可选的 Lightning CSS 对等依赖，检查以实际解析的包为准。升级 Tauri 时请复核 [HTML 处理范围](crates/tauri-dom/README.md)和[目录解析补丁](vendor/dirs-sys/README.md)。发布前还须核对实际安装包及随附声明。
 
 Windows 播放验收运行 `node scripts/test-playback-fixture.mjs`。它验证 Alhazen 后端初始化、测试 WebM 的本地播放进度和同一媒体通过本机 HTTP 的播放进度，不需要外部视频服务。公开视频源的 yt-dlp 集成检查仍单独在 CI 运行，不作为正式发版的必经项；真实窗口绘制仍须用安装包测试。
 

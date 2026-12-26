@@ -109,6 +109,19 @@ jobs:
         env:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
 
+      - name: Check desktop dependency licenses
+        run: bun run check:licenses
+
+      - name: Test patched XDG directory lookups
+        if: matrix.platform == 'linux'
+        run: cargo test --locked -p dirs-sys
+
+      - name: Test desktop asset processing and license resources
+        run: |
+          cargo test --locked -p dom_query --lib
+          cargo test --locked -p dawnsight-app --test windows_runtime_gate
+          cargo test --locked -p dawnsight-media --test alhazen_media_blackbox
+
       - name: Validate Rust
         working-directory: apps/desktop/src-tauri
         run: |
