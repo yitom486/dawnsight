@@ -92,6 +92,46 @@ impl PlayerSnapshot {
     }
 }
 
+/// Rust → React stream events (Tauri Channel).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "payload",
+    rename_all = "PascalCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlayerEvent {
+    ReplayChanged {
+        snapshot: Box<PlayerSnapshot>,
+        message: Option<String>,
+    },
+    StateChanged {
+        status: PlayerState,
+    },
+    PositionChanged {
+        position_ms: u64,
+    },
+    DurationChanged {
+        duration_ms: u64,
+    },
+    FileLoaded {
+        path: String,
+        duration_ms: u64,
+    },
+    Ended,
+    Error {
+        error: PlayerError,
+    },
+    /// Active subtitle lines sampled from the playback clock (Underlay mode).
+    SubtitlesChanged {
+        lines: Vec<String>,
+    },
+    /// A single click on the default native video zone, after Win32 arbitration.
+    SurfaceClick,
+    /// A double-click on the default native video zone, after Win32 arbitration.
+    SurfaceDoubleClick,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,44 +176,4 @@ mod tests {
             assert!(!text.contains(banned), "banned {banned}: {text}");
         }
     }
-}
-
-/// Rust → React stream events (Tauri Channel).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    content = "payload",
-    rename_all = "PascalCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum PlayerEvent {
-    ReplayChanged {
-        snapshot: Box<PlayerSnapshot>,
-        message: Option<String>,
-    },
-    StateChanged {
-        status: PlayerState,
-    },
-    PositionChanged {
-        position_ms: u64,
-    },
-    DurationChanged {
-        duration_ms: u64,
-    },
-    FileLoaded {
-        path: String,
-        duration_ms: u64,
-    },
-    Ended,
-    Error {
-        error: PlayerError,
-    },
-    /// Active subtitle lines sampled from the playback clock (Underlay mode).
-    SubtitlesChanged {
-        lines: Vec<String>,
-    },
-    /// A single click on the default native video zone, after Win32 arbitration.
-    SurfaceClick,
-    /// A double-click on the default native video zone, after Win32 arbitration.
-    SurfaceDoubleClick,
 }
