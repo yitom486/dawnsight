@@ -116,8 +116,12 @@ fn any_seek_failure_is_a_pipeline_error() {
 
 #[test]
 fn never_pair_a_local_file_manifest_or_credentialed_url() {
+    // A local file URL must include the volume on Windows. Exercise the
+    // resource policy only after Alhazen has recognized a valid file source.
+    let local = url::Url::from_file_path(std::env::temp_dir().join("private track.mp4")).unwrap();
+    assert!(matches!(Source::parse(local.as_str()), Ok(Source::File(_))));
     for url in [
-        "file:///private/track.mp4",
+        local.as_str(),
         "https://cdn.invalid/playlist.m3u8",
         "https://cdn.invalid/movie.mpd?sig=secret",
         "https://test:secret@cdn.invalid/track.m4a",

@@ -73,6 +73,17 @@ pub fn duration_to_ms_rounded(d: Duration) -> u64 {
     ((d.as_nanos() + 500_000) / 1_000_000) as u64
 }
 
+/// Some VP9 drivers require both dimensions to be at least 128 pixels.
+/// A hardware session may open successfully and only fail at the first
+/// keyframe. Prefer the built-in decoder for these small offline inputs.
+fn decoder_order(stream: &StreamInfo) -> Option<&'static [&'static str]> {
+    if stream.codec == demux::Codec::Vp9 && (1..128).contains(&stream.width.min(stream.height)) {
+        Some(&["native"])
+    } else {
+        None
+    }
+}
+
 struct VideoSession {
     demuxer: Box<dyn Demuxer>,
     decoder: Box<dyn VideoDecoder>,
@@ -166,7 +177,7 @@ impl VideoSession {
             .ok_or_else(|| MediaError::internal(Some("no video stream found")))?;
 
         let decoder = registry
-            .open_video_decoder(&stream, 2, prefs, None)
+            .open_video_decoder(&stream, 2, prefs, decoder_order(&stream))
             .map_err(|error| {
                 MediaError::internal(Some(&format!("alhazen video decoder: {error}")))
             })?;
@@ -1631,4 +1642,31 @@ pub enum SpanSampleError {
     Cancelled,
     Timeout,
     Decode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use demux::Codec;
+
+    #[test]
+    fn prefer_native_only_for_known_small_vp9_dimensions() {
+        let mut stream = StreamInfo::new(1, StreamKind::Video, Codec::Vp9);
+        for (width, height) in [(64, 48), (127, 256), (256, 127)] {
+            stream.width = width;
+            stream.height = height;
+            assert_eq!(decoder_order(&stream), Some(["native"].as_slice()));
+        }
+        for (width, height) in [(0, 0), (0, 96), (128, 128), (1920, 1080)] {
+            stream.width = width;
+            stream.height = height;
+            assert_eq!(decoder_order(&stream), None);
+        }
+        stream.width = 64;
+        stream.height = 48;
+        for codec in [Codec::H264, Codec::Av1, Codec::Hevc] {
+            stream.codec = codec;
+            assert_eq!(decoder_order(&stream), None);
+        }
+    }
 }
