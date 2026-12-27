@@ -1,7 +1,7 @@
 //! Pure-Rust media inspection built on `alhazen-core` demuxers plus lightweight
 //! header-only Matroska/MP4 chapter and track-hint parsers (zero `ffprobe` spawn).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -60,7 +60,7 @@ pub fn embedded_subtitle(
     path: &Path,
     ordinal: usize,
 ) -> Result<Option<EmbeddedSubtitle>, MediaError> {
-    let (_, mut reader) = open_file(path)?;
+    let (format, mut reader) = open_file(path)?;
     let Some(info) = subtitle_slots(reader.as_ref())?
         .get(ordinal)
         .copied()
@@ -68,6 +68,12 @@ pub fn embedded_subtitle(
     else {
         return Ok(None);
     };
+    // Old saved choices can address a chapter slot without listing tracks first.
+    if format == ContainerFormat::Mp4
+        && scan_mp4_extras(path).is_some_and(|extra| extra.chapter_track_ids.contains(&info.id))
+    {
+        return Ok(None);
+    }
     let mut selected = EmbeddedSubtitle {
         codec_name: subtitle_codec(info).0,
         language: info.language.clone(),
@@ -219,6 +225,14 @@ fn with_subtitle_metadata(
     extra: &ContainerExtras,
 ) -> MediaStream {
     let Some(info) = info else { return stream };
+    // Use the descriptor ID after restoring container order. A chapter track
+    // occupies a stream slot, but must never become dialogue for the player or AI.
+    if extra.chapter_track_ids.contains(&info.id) {
+        stream.kind = StreamKind::Data;
+        stream.codec_name = Some("bin_data".into());
+        stream.codec_long_name = Some("QuickTime chapter titles".into());
+        return stream;
+    }
     let (name, description) = subtitle_codec(info);
     stream.kind = StreamKind::Subtitle;
     stream.codec_name = Some(name);
@@ -331,6 +345,7 @@ struct ContainerExtras {
     duration_ms: Option<u64>,
     fps_by_track_id: HashMap<u32, f64>,
     packets_by_track_id: HashMap<u32, u32>,
+    chapter_track_ids: HashSet<u32>,
     chapters: Vec<MediaChapter>,
 }
 
@@ -798,6 +813,8 @@ fn parse_mkv_tags(
 // Header-only MP4 box scanner (`moov/udta/chpl` Nero chapters + track fps/sample counts).
 // ---------------------------------------------------------------------------
 
+/// Each header consumes at least eight bytes. A zero-length payload (for
+/// example a muxer's empty free box before mdat) still advances the cursor.
 fn read_mp4_box_header(file: &mut File, limit: u64) -> Option<([u8; 4], u64, u64)> {
     let start = file.stream_position().ok()?;
     if start + 8 > limit {
@@ -837,7 +854,7 @@ fn scan_mp4_extras(path: &Path) -> Option<ContainerExtras> {
             parse_mp4_moov(&mut file, data_start, box_end, &mut extras);
             break;
         }
-        if box_end <= data_start || file.seek(SeekFrom::Start(box_end)).is_err() {
+        if file.seek(SeekFrom::Start(box_end)).is_err() {
             break;
         }
     }
@@ -855,7 +872,7 @@ fn parse_mp4_moov(file: &mut File, start: u64, end: u64, extras: &mut ContainerE
             b"trak" => parse_mp4_trak(file, data_start, box_end, extras),
             _ => {}
         }
-        if box_end <= data_start || file.seek(SeekFrom::Start(box_end)).is_err() {
+        if file.seek(SeekFrom::Start(box_end)).is_err() {
             break;
         }
     }
@@ -869,7 +886,7 @@ fn parse_mp4_udta(file: &mut File, start: u64, end: u64, chapters: &mut Vec<Medi
         if &fourcc == b"chpl" && chapters.is_empty() {
             parse_mp4_chpl(file, data_start, box_end, chapters);
         }
-        if box_end <= data_start || file.seek(SeekFrom::Start(box_end)).is_err() {
+        if file.seek(SeekFrom::Start(box_end)).is_err() {
             break;
         }
     }
@@ -944,6 +961,7 @@ fn parse_mp4_trak(file: &mut File, start: u64, end: u64, extras: &mut ContainerE
             b"tkhd" => {
                 track_id = parse_mp4_tkhd_id(file, data_start, box_end);
             }
+            b"tref" => parse_mp4_track_references(file, box_end, &mut extras.chapter_track_ids),
             b"mdia" => {
                 parse_mp4_mdia(
                     file,
@@ -956,7 +974,7 @@ fn parse_mp4_trak(file: &mut File, start: u64, end: u64, extras: &mut ContainerE
             }
             _ => {}
         }
-        if box_end <= data_start || file.seek(SeekFrom::Start(box_end)).is_err() {
+        if file.seek(SeekFrom::Start(box_end)).is_err() {
             break;
         }
     }
@@ -975,6 +993,30 @@ fn parse_mp4_trak(file: &mut File, start: u64, end: u64, extras: &mut ContainerE
                     }
                 }
             }
+        }
+    }
+}
+
+/// QuickTime chapter titles use an ordinary timed text codec. Only the
+/// referring track's tref/chap box identifies their role, independently of chpl.
+fn parse_mp4_track_references(file: &mut File, end: u64, chapters: &mut HashSet<u32>) {
+    const MAX_REFS: usize = 4096;
+    while let Some((kind, start, next)) = read_mp4_box_header(file, end) {
+        let len = next.saturating_sub(start);
+        if &kind == b"chap"
+            && len.is_multiple_of(4)
+            && len / 4 <= (MAX_REFS - chapters.len()) as u64
+        {
+            let mut ids = vec![0; len as usize];
+            if file.read_exact(&mut ids).is_err() {
+                return;
+            }
+            for &id in ids.as_chunks::<4>().0 {
+                chapters.insert(u32::from_be_bytes(id));
+            }
+        }
+        if file.seek(SeekFrom::Start(next)).is_err() {
+            return;
         }
     }
 }
@@ -1054,7 +1096,7 @@ fn parse_mp4_mdia(
             }
             _ => {}
         }
-        if box_end <= data_start || file.seek(SeekFrom::Start(box_end)).is_err() {
+        if file.seek(SeekFrom::Start(box_end)).is_err() {
             break;
         }
     }

@@ -9,7 +9,7 @@ use dawnsight_media::alhazen_audio::{
     detect_loudness_peaks_native, detect_silence_native, encode_wav_pcm16_mono,
     extract_wav_16k_mono_bytes, review_levels_native,
 };
-use dawnsight_media::alhazen_probe::probe_file;
+use dawnsight_media::alhazen_probe::{embedded_subtitle, probe_file};
 use dawnsight_media::audio_marks::{detect_loudness_peaks, detect_silence};
 use dawnsight_media::frame_capture::stills::{review_audio, review_levels};
 use dawnsight_media::frame_capture::{capture_audio_clip, AudioClipEncoding, AudioClipOptions};
@@ -91,6 +91,35 @@ fn native_probe_inspects_mkv_mp4_webm_without_ffprobe() {
             .collect();
         assert_eq!(mp4_subs.len(), 2);
     }
+}
+
+#[test]
+fn mp4_chapter_references_cannot_be_selected_as_dialogue() {
+    // This fixture has mdat before moov, then video and two text tracks with
+    // IDs 42 and 7 in that order. Add a QuickTime chapter reference to ID 42.
+    let mut bytes = std::fs::read(player_fixture("tracks.mp4")).unwrap();
+    let find = |name: &[u8]| bytes.windows(4).position(|tag| tag == name).unwrap() - 4;
+    let (moov, video) = (find(b"moov"), find(b"trak"));
+    let reference = b"\0\0\0\x14tref\0\0\0\x0cchap\0\0\0\x2a";
+    for offset in [moov, video] {
+        let size = &mut bytes[offset..offset + 4];
+        let enlarged = u32::from_be_bytes(size.try_into().unwrap()) + reference.len() as u32;
+        size.copy_from_slice(&enlarged.to_be_bytes());
+    }
+    bytes.splice(video + 8..video + 8, reference.iter().copied());
+    // A common muxer layout reserves an empty free box before moov.
+    bytes.splice(moov..moov, *b"\0\0\0\x08free");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chapters.mp4");
+    std::fs::write(&path, bytes).unwrap();
+    let info = probe_file(&path).unwrap();
+    assert_eq!(info.streams[1].kind, StreamKind::Data);
+    assert!(!info.streams[1].subtitle_text);
+    assert!(embedded_subtitle(&path, 1).unwrap().is_none());
+    assert_eq!(info.streams[2].kind, StreamKind::Subtitle);
+    assert_eq!(info.streams[2].index, 2);
+    let dialogue = embedded_subtitle(&path, 2).unwrap().unwrap().track.unwrap();
+    assert_eq!(dialogue.cues()[0].text, "Second");
 }
 
 #[test]
