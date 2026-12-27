@@ -4,6 +4,11 @@
   // Never seed a normal browser profile or overwrite existing desktop data.
   const reopening = phase === "reopen" || phase === "research-reopen";
   if (!window.__TAURI_INTERNALS__ || (!reopening && localStorage.length > 0)) return;
+  // Use the isolated local peer so negative cases reach source and permission checks.
+  const fixtureProfiles = {
+    activeProfileId: "fixture",
+    profiles: [{ id: "fixture", name: "Fixture", kind: "Codex", command: "codex" }],
+  };
   const report = (body) => fetch("/", { method: "POST", headers: { "X-Replay-Test": window.fixture.token }, body });
   const marked = async name => (await fetch("/" + name, {
     headers: { "X-Replay-Test": window.fixture.token },
@@ -584,7 +589,7 @@
       const invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
       for (const settings of [{ visionCapable: false, allowVideoClips: true }, { visionCapable: true, allowVideoClips: false }]) {
         const refusal = await invoke("acp_watched_prompt", {
-          question: denied, profiles: { activeProfileId: "fixture", profiles: [] }, clientSettings: settings,
+          question: denied, profiles: fixtureProfiles, clientSettings: settings,
         }).then(() => null, e => e);
         check(refusal?.code === "VisualUnavailable", "frame settings ignored " + JSON.stringify(refusal));
       }
@@ -1038,7 +1043,7 @@
           await invoke("acp_watched_prompt", {
             question: { mediaPath, mode, sources, requestId: crypto.randomUUID(), revision: (await state()).revision,
               positionMs, text: "无效来源", subtitleChoiceId: current.choiceId },
-            profiles: { activeProfileId: "fixture", profiles: [] }, clientSettings: {},
+            profiles: fixtureProfiles, clientSettings: {},
           });
         } catch (error) {
           if (error.message?.includes("无法核验所选剧集")) return;

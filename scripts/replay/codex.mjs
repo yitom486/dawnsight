@@ -180,9 +180,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === "turn/interrupt" && waiting && params.turnId === waiting) {
     if (evidence && existsSync(evidence.env.DAWNSIGHT_MCP_CONTEXT_FILE)) throw Error("Evidence still available on cancel");
-    marker("interrupted");
+    // A real provider may take time to acknowledge the interrupt. The host
+    // must keep the private transport alive while access is already revoked.
+    if (evidence) await new Promise(resolve => setTimeout(resolve, 100));
     send({ id, result });
     send({ method: "turn/completed", params: { threadId, turn: { id: waiting, status: "interrupted" } } });
+    marker("interrupted");
     continue;
   }
   if (method === "turn/start") {

@@ -521,9 +521,12 @@ impl Lease {
         let engine = &self.1.engine;
         let (updates, rx) = engine.updates();
         std::thread::scope(|scope| {
+            let (finished_tx, finished_rx) = mpsc::channel();
             let worker = scope.spawn(move || {
                 let _updates = updates;
-                run()
+                let result = run();
+                let _ = finished_tx.send(());
+                result
             });
             let catalog_path = evidence
                 .as_ref()
@@ -541,15 +544,23 @@ impl Lease {
             let cleanup = evidence.map(tempfile::TempDir::close).transpose();
             if output.is_err() {
                 self.1.cancelled.store(true, Ordering::SeqCst);
-                if let Some(id) = session.lock().ok().and_then(|slot| slot.clone()) {
-                    let _ = engine.request_on_generation(
-                        "session/cancel",
-                        json!({"sessionId":id}),
-                        Duration::from_secs(2),
-                        engine.generation(),
-                    );
-                }
-                if !worker.is_finished() && engine.is_alive() {
+                // Native session/cancel only signals the active turn. Let the
+                // prompt finish its interrupt handshake before disconnecting
+                // the transport, with a bound for unresponsive providers.
+                let id = session.lock().ok().and_then(|slot| slot.clone());
+                let drained = worker.is_finished()
+                    || id.is_some_and(|id| {
+                        engine
+                            .request_on_generation(
+                                "session/cancel",
+                                json!({"sessionId":id}),
+                                Duration::from_secs(2),
+                                engine.generation(),
+                            )
+                            .is_ok()
+                            && finished_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+                    });
+                if !drained && engine.is_alive() {
                     let _ = engine.request_on_generation(
                         "client/disconnect",
                         Value::Null,
