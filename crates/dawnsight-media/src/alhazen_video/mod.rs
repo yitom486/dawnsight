@@ -81,9 +81,15 @@ pub fn duration_to_ms_rounded(d: Duration) -> u64 {
 
 /// Some VP9 drivers require both dimensions to be at least 128 pixels.
 /// A hardware session may open successfully and only fail at the first
-/// keyframe. Prefer the built-in decoder for these small offline inputs.
+/// keyframe. Both offline extraction and macOS playback use this rule.
+pub fn prefer_native_vp9(stream: &StreamInfo) -> bool {
+    stream.kind == StreamKind::Video
+        && stream.codec == demux::Codec::Vp9
+        && (1..128).contains(&stream.width.min(stream.height))
+}
+
 fn decoder_order(stream: &StreamInfo) -> Option<&'static [&'static str]> {
-    if stream.codec == demux::Codec::Vp9 && (1..128).contains(&stream.width.min(stream.height)) {
+    if prefer_native_vp9(stream) {
         Some(&["native"])
     } else {
         None
