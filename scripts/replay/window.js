@@ -336,9 +336,43 @@
       (await wait("quote toggle",()=>byText("查看原句"))).click();
       await wait("companion citation",()=>document.querySelector('[aria-label="陪看提示"]').innerText.includes("小夏是周禾的妹妹。"));
       check(document.querySelector('[aria-label="陪看提示"]').innerText.includes("上次 101 tokens"), "missing companion usage");
+      (await wait("companion follow-up", () => byText("追问这段"))).click();
+      const ask = async text => {
+        const question = await wait("question field", () => document.querySelector('input[aria-label="陪看问题"]'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, text);
+        question.dispatchEvent(new Event("input", { bubbles: true }));
+        (await wait("submit companion question", () => question.form.querySelector('button[type="submit"]:not(:disabled)'))).click();
+      };
+      await ask("这里的妹妹指谁？");
+      await shown("妹妹指的是小夏");
+      (await wait("follow-up quote", () => byText("查看原句"))).click();
+      await wait("shared companion budget and quote", () => {
+        const bar = document.querySelector('[aria-label="陪看提示"]').innerText;
+        return bar.includes("2/12") && bar.includes("小夏是周禾的妹妹。");
+      });
       byText("关闭陪看").click();
       await wait("companion closed",()=>!document.querySelector('[aria-label="陪看提示"]'));
-      await report("check opt-in language companion and original watched quote");
+      await report("check opt-in language companion, follow-up, shared limit and original watched quote");
+      const calls = async () => (await fetch("/agent-calls", {
+        headers: { "X-Replay-Test": window.fixture.token },
+      })).headers.get("X-Agent-Calls");
+      const before = await calls();
+      (await wait("manual setup", () => byText("AI 主动陪看"))).click();
+      for (const [label, value] of [["陪看模式", "chat"], ["陪看频率", "0"], ["陪看调用上限", "1"]]) {
+        const field = await wait(label, () => document.querySelector(`select[aria-label="${label}"]`));
+        field.value = value;
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      byText("开启本片陪看").click();
+      (await wait("open manual question", () => byText("问一句"))).click();
+      check(Number(before) > 0 && await calls() === before, "manual mode contacted agent before submit");
+      await ask("谁和周禾是一家人？");
+      await shown("小夏呀，她是周禾的妹妹。");
+      await shown("本次已达调用上限");
+      check(!byText("追问这段") && !byText("问一句") && Number(await calls()) > Number(before), "manual limit");
+      byText("关闭陪看").click();
+      await wait("manual closed", () => !document.querySelector('[aria-label="陪看提示"]'));
+      await report("check manual-only casual companion and one-call limit");
       return;
     }
     if (phase === "backfill") {

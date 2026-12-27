@@ -195,11 +195,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       "```",
     ].join("\n");
     if (input.includes("Dawnsight companion.v1")) {
-      const {lines}=JSON.parse(input.trim().split("\n").at(-1));
-      if(evidence || !input.includes("语言学习") || input.includes("first.mp4") ||
-        JSON.stringify(lines)!==JSON.stringify([[1,"小夏是周禾的妹妹。"]]) ||
-        params.input.some(b=>b.type!=="text"))throw Error("Unscoped companion");
-      delta=JSON.stringify({line:1,text:"留意妹妹这个称呼"});
+      const { lines, question } = JSON.parse(input.trim().split("\n").at(-1));
+      const casual = question === "谁和周禾是一家人？";
+      if (evidence || !input.includes(casual ? "轻松聊剧" : "语言学习") || input.includes("first.mp4") ||
+          input.includes("留意妹妹这个称呼") ||
+          (!casual && question !== undefined && question !== "这里的妹妹指谁？") ||
+          JSON.stringify(lines) !== JSON.stringify([[1, "小夏是周禾的妹妹。"]]) ||
+          params.input.some(b => b.type !== "text")) throw Error("Unscoped companion");
+      const text = casual ? "小夏呀，她是周禾的妹妹。" : question ? "妹妹指的是小夏" : "留意妹妹这个称呼";
+      delta = JSON.stringify({ line: 1, text });
     }
     if (input.includes("Dawnsight report-sequence.v1")) {
       const {startMs,endMs,framesMs} = JSON.parse(input.trim().split("\n").at(-2));

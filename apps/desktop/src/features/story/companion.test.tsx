@@ -21,7 +21,7 @@ const tick = async (ms = 0) =>
 const calls = () =>
   vi.mocked(invoke).mock.calls.filter(([key]) => key === "companion_next");
 const tip = { startMs: 900, text: "留意这句话", quote: "晚上见。" };
-const response = { tip, throughMs: 1234, track: "file-version", called: true };
+const response = { tip, anchorMs: 2000, throughMs: 1234, track: "file-version", called: true };
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -30,6 +30,7 @@ beforeEach(() => {
     sourceKind: "local",
     currentFile: path,
     currentTimeMs: 2000,
+    subtitleDelayMs: 0,
     status: "Playing",
     replay: null,
     isSeeking: false,
@@ -76,6 +77,7 @@ it("waits for consent, limits frequency, suppresses repeats and stops at twelve 
   });
   fireEvent.click(screen.getByText("查看原句"));
   expect(screen.getByText(/晚上见/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText("收起原句"));
   act(() => usePlayerStore.setState({ currentTimeMs: 5000 }));
   await tick(59000);
   expect(calls()).toHaveLength(1);
@@ -91,7 +93,7 @@ it("waits for consent, limits frequency, suppresses repeats and stops at twelve 
   expect(calls()).toHaveLength(12);
   expect(screen.getByText("本次已达调用上限")).toBeInTheDocument();
 });
-it.each(["off", "file", "track", "seek"])(
+it.each(["off", "file", "track", "seek", "delay", "replay"])(
   "cancels an active turn on %s and drops late replies",
   async (reason) => {
     let finish = () => {};
@@ -114,6 +116,14 @@ it.each(["off", "file", "track", "seek"])(
       if (reason === "track")
         useTrackStore.setState({ subtitleChoiceId: "embedded:2" });
       if (reason === "seek") usePlayerStore.setState({ isSeeking: true });
+      if (reason === "delay") usePlayerStore.setState({ subtitleDelayMs: 1000 });
+      if (reason === "replay")
+        usePlayerStore.setState({
+          replay: {
+            id: 1, index: 0, count: 1, returnMs: 2000,
+            restoreFailed: false, returning: false, archiveAnchor: false,
+          },
+        });
     });
     expect(invoke).toHaveBeenCalledWith("companion_cancel", {
       requestId: expect.any(String),
@@ -125,3 +135,118 @@ it.each(["off", "file", "track", "seek"])(
     expect(screen.queryByText(/留意这句话/)).toBeNull();
   },
 );
+
+function configure(minutes: number, limit: number) {
+  fireEvent.click(screen.getByText("AI 主动陪看"));
+  for (const [field, value] of [
+    ["陪看模式", "chat"],
+    ["陪看频率", String(minutes)],
+    ["陪看调用上限", String(limit)],
+  ] as const) {
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+  }
+  fireEvent.click(screen.getByText("开启本片陪看"));
+}
+
+async function send(text: string) {
+  fireEvent.change(screen.getByLabelText("陪看问题"), { target: { value: text } });
+  fireEvent.click(screen.getByText("发送问题"));
+  await tick();
+}
+
+it("manual mode stays offline until submit and freezes the time when the composer opens", async () => {
+  act(() => usePlayerStore.setState({ status: "Paused", subtitleDelayMs: 750 }));
+  configure(0, 1);
+  await tick(300000);
+  fireEvent.click(screen.getByText("问一句"));
+  expect(screen.getByText("发送问题")).toBeDisabled();
+  act(() => usePlayerStore.setState({ status: "Playing", currentTimeMs: 60000 }));
+  await tick(90000);
+  expect(invoke).not.toHaveBeenCalled();
+  await send("  他为什么笑？  ");
+  expect(calls()[0]?.[1]).toMatchObject({
+    task: {
+      mode: "chat",
+      question: { text: "他为什么笑？", anchorMs: 2000 },
+      subtitleDelayMs: 750,
+    },
+  });
+  expect(screen.getByText(tip.text)).toBeInTheDocument();
+  expect(screen.queryByLabelText("陪看问题")).toBeNull();
+  expect(screen.queryByText("问一句")).toBeNull();
+  expect(screen.queryByText("追问这段")).toBeNull();
+  await tick(600000);
+  expect(calls()).toHaveLength(1);
+});
+
+it("holds the original quote during reading and asks about its window without sending AI text", async () => {
+  configure(1, 3);
+  await tick();
+  fireEvent.click(screen.getByText("查看原句"));
+  act(() => usePlayerStore.setState({ currentTimeMs: 60000 }));
+  await tick(90000);
+  expect(screen.getByText(/晚上见/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText("追问这段"));
+  await tick(90000);
+  expect(calls()).toHaveLength(1);
+  await send("怎么理解？");
+  const args = calls()[1]?.[1];
+  expect(args).toMatchObject({
+    task: { question: { text: "怎么理解？", anchorMs: 2000 }, track: "file-version" },
+  });
+  expect(JSON.stringify(args)).not.toMatch(/留意这句话|晚上见/);
+  expect(screen.getByText(tip.text)).toBeInTheDocument();
+  expect(screen.getByText("查看原句")).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByRole("status")).toHaveTextContent("2/3");
+});
+
+it("does not debit empty windows and counts a silent model turn against the shared cap", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "acp_status") return { profiles: [{ id: "codex", kind: "codex", name: "Codex" }] };
+    return { ...response, called: calls().length > 1, tip: null };
+  });
+  configure(1, 1);
+  await tick();
+  expect(screen.getByRole("status")).toHaveTextContent("0/1");
+  fireEvent.click(screen.getByText("问一句"));
+  await send("这是什么意思？");
+  expect(screen.getByRole("status")).toHaveTextContent("1/1");
+  expect(screen.getByText("这段台词不足以回答问题")).toBeInTheDocument();
+  act(() => usePlayerStore.setState({ currentTimeMs: 55000 }));
+  await tick(240000);
+  expect(calls()).toHaveLength(2);
+  expect(screen.getByText("本次已达调用上限")).toBeInTheDocument();
+});
+
+it("resumes after reading and cancelling a question without forwarding the draft", async () => {
+  configure(1, 3);
+  await tick();
+  fireEvent.click(screen.getByText("查看原句"));
+  act(() => usePlayerStore.setState({ currentTimeMs: 61000 }));
+  await tick(61000);
+  fireEvent.click(screen.getByText("追问这段"));
+  const field = screen.getByLabelText("陪看问题");
+  fireEvent.change(field, { target: { value: "未发送的问题" } });
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(screen.queryByLabelText("陪看问题")).toBeNull();
+  expect(calls()).toHaveLength(1);
+  fireEvent.click(screen.getByText("收起原句"));
+  await tick(5000);
+  expect(calls()).toHaveLength(2);
+  expect(JSON.stringify(calls())).not.toContain("未发送的问题");
+});
+
+it("does not shorten the automatic interval when a question lacks watched evidence", async () => {
+  configure(1, 3);
+  await tick();
+  vi.mocked(invoke).mockResolvedValueOnce({ ...response, called: false, throughMs: 0, tip: null });
+  fireEvent.click(screen.getByText("追问这段"));
+  await send("哪一句？");
+  expect(screen.getByText(/未调用模型/)).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("1/3");
+  act(() => usePlayerStore.setState({ currentTimeMs: 61000 }));
+  await tick(59000);
+  expect(calls()).toHaveLength(2);
+  await tick(1000);
+  expect(calls()[2]?.[1]).toMatchObject({ task: { afterMs: 1234 } });
+});
