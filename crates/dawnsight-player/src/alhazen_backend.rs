@@ -4,6 +4,8 @@
 //! `PlayerService`'s control mutex so rendering never stalls on IPC commands.
 
 mod embedded;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 mod network;
 mod quality;
 mod split;
@@ -214,6 +216,8 @@ impl AlhazenBackend {
             self.frame_source.configure_gpu_outputs(&mut config);
             config
         };
+        #[cfg(target_os = "macos")]
+        let config = macos::prefer_native_small_vp9(config);
         config
     }
 
