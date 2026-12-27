@@ -34,6 +34,16 @@ struct Quote {
     episode: Option<u32>,
 }
 
+#[derive(Serialize)]
+struct SearchHit<'a> {
+    #[serde(flatten)]
+    cue: &'a Quote,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<Vec<&'a Quote>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<Vec<&'a Quote>>,
+}
+
 impl WatchedOffer {
     pub fn catalog(&mut self) -> Result<WatchedCatalog, Reason> {
         let mut catalog = WatchedCatalog::default();
@@ -147,6 +157,30 @@ impl WatchedCatalog {
         crate::tools::text_result(&result)
     }
 
+    /// Never bridge a viewing gap, even if a later span has the same ordinal
+    /// in a different episode. Both lookup paths use the same boundary.
+    fn neighbors(&self, i: usize, radius: usize) -> std::ops::Range<usize> {
+        let center = &self.lines[i];
+        let same = |line: &Line| {
+            line.span == center.span
+                && line.cue.season == center.cue.season
+                && line.cue.episode == center.cue.episode
+        };
+        let mut start = i;
+        let mut end = i + 1;
+        while start > i.saturating_sub(radius) && same(&self.lines[start - 1]) {
+            start -= 1;
+        }
+        while end < self.lines.len().min(i + 1 + radius) && same(&self.lines[end]) {
+            end += 1;
+        }
+        start..end
+    }
+
+    fn quotes(&self, range: std::ops::Range<usize>) -> Vec<&Quote> {
+        self.lines[range].iter().map(|line| &line.cue).collect()
+    }
+
     /// Pure query over this frozen catalog. The stdio handler separately
     /// checks permissions and reloads the revocable snapshot on each call.
     pub fn lookup(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -158,24 +192,36 @@ impl WatchedCatalog {
                     episode,
                     offset,
                     limit,
+                    context_lines,
                 } = serde_json::from_value(args).map_err(|_| INVALID)?;
                 let limit = limit.unwrap_or(12);
                 let query = query.trim().to_lowercase();
-                if !(1..=24).contains(&limit) || query.chars().count() > 120 {
+                if !(1..=24).contains(&limit)
+                    || query.chars().count() > 120
+                    || context_lines > WATCHED_SEARCH_MAX_CONTEXT_LINES
+                    || (context_lines != 0 && query.is_empty())
+                {
                     return Err(INVALID.into());
                 }
-                let matches: Vec<_> = self
-                    .lines
-                    .iter()
-                    .map(|line| &line.cue)
-                    .filter(|c| {
-                        season.is_none_or(|s| Some(s) == c.season)
-                            && episode.is_none_or(|e| Some(e) == c.episode)
-                            && (query.is_empty() || c.quote.to_lowercase().contains(&query))
-                    })
-                    .collect();
-                let total = matches.len();
-                let cues: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
+                // Count all authorized hits, retaining only the requested page.
+                let mut total = 0;
+                let mut cues = Vec::with_capacity(limit);
+                for (i, line) in self.lines.iter().enumerate().filter(|(_, line)| {
+                    let c = &line.cue;
+                    season.is_none_or(|s| Some(s) == c.season)
+                        && episode.is_none_or(|e| Some(e) == c.episode)
+                        && (query.is_empty() || c.quote.to_lowercase().contains(&query))
+                }) {
+                    if total >= offset && cues.len() < limit {
+                        let range = (context_lines > 0).then(|| self.neighbors(i, context_lines));
+                        cues.push(SearchHit {
+                            cue: &line.cue,
+                            before: range.as_ref().map(|r| self.quotes(r.start..i)),
+                            after: range.map(|r| self.quotes(i + 1..r.end)),
+                        });
+                    }
+                    total += 1;
+                }
                 let next = offset
                     .checked_add(cues.len())
                     .filter(|&end| !cues.is_empty() && end < total);
@@ -192,17 +238,7 @@ impl WatchedCatalog {
                     .iter()
                     .position(|l| l.cue.key == key)
                     .ok_or(INVALID)?;
-                let center = &self.lines[i];
-                let cues: Vec<_> = self.lines
-                    [i.saturating_sub(radius)..(i + radius + 1).min(self.lines.len())]
-                    .iter()
-                    .filter(|l| {
-                        l.span == center.span
-                            && l.cue.season == center.cue.season
-                            && l.cue.episode == center.cue.episode
-                    })
-                    .map(|l| &l.cue)
-                    .collect();
+                let cues = self.quotes(self.neighbors(i, radius));
                 Ok(json!({"cues":cues}))
             }
             _ => Err(INVALID.into()),
@@ -220,6 +256,8 @@ struct Search {
     #[serde(default)]
     offset: usize,
     limit: Option<usize>,
+    #[serde(default, rename = "contextLines")]
+    context_lines: usize,
 }
 
 #[derive(Deserialize)]
@@ -232,11 +270,12 @@ struct Context {
 
 pub(crate) fn tool_json(name: &str) -> Option<Value> {
     let (description, schema) = match name {
-        TOOL_SEARCH_WATCHED => ("按关键词搜索本轮已看台词（不区分大小写，连续原文），返回命中页与已授权命中总数 total。已知相关原句 ref 时优先用 dawnsight_watched_context 展开前后句；非必要勿省略 query 逐页通读。跨集时可按季或集筛选，nextOffset 为空表示末页。",json!({
+        TOOL_SEARCH_WATCHED => ("按关键词搜索本轮已看台词（不区分大小写，连续原文），返回命中页与已授权命中总数 total。关键词需要语境时设 contextLines，before 和 after 仅含同集同一连续已看区间的前后句。已知 ref 只缺前后句时用 dawnsight_watched_context。勿省略 query 逐页通读。跨集时可按季或集筛选，nextOffset 为空表示末页。",json!({
             "type":"object","additionalProperties":false,"properties":{
                 "query":{"type":"string","maxLength":120},"season":{"type":"integer","minimum":0},
                 "episode":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},
-                "limit":{"type":"integer","minimum":1,"maximum":24,"default":12}
+                "limit":{"type":"integer","minimum":1,"maximum":24,"default":12},
+                "contextLines":{"type":"integer","minimum":0,"maximum":WATCHED_SEARCH_MAX_CONTEXT_LINES,"default":0,"description":"每侧句数。大于 0 时需提供非空关键词。"}
             }
         })),
         TOOL_WATCHED_FRAME => ("按本轮已看台词 ref 查看该句期间的一张画面。按需选 early、middle 或 late，可跨所选剧集补查，本轮最多查询 6 次，失败也计入。图片与原句使用相同 ref。",json!({
@@ -255,4 +294,53 @@ pub(crate) fn tool_json(name: &str) -> Option<Value> {
     Some(
         json!({"name":name,"description":description,"inputSchema":schema,"annotations":{"readOnlyHint":crate::server::tool_read_only_hint(name)}}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watched_search_pages_match_the_full_ordered_selection() {
+        let catalog = WatchedCatalog {
+            lines: (0..1024)
+                .map(|i| Line {
+                    span: 1,
+                    cue: Quote {
+                        key: i.to_string(),
+                        quote: if i % 3 == 0 { "Ticket" } else { "Door" }.into(),
+                        after_anchor: false,
+                        season: Some(1 + i / 512),
+                        episode: Some(1 + i / 256 % 2),
+                    },
+                })
+                .collect(),
+        };
+        let all: Vec<_> = catalog.lines.iter().map(|line| &line.cue).collect();
+        let selected: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|c| c.quote == "Ticket" && c.season == Some(2) && c.episode == Some(2))
+            .collect();
+        for (mut args, hits) in [
+            (json!({}), all),
+            (
+                json!({"query":" TICKet ", "season":2, "episode":2}),
+                selected,
+            ),
+            (json!({"query":"absent"}), vec![]),
+        ] {
+            let total = hits.len();
+            for offset in [0, 1, 24, total.saturating_sub(1), total, usize::MAX] {
+                args["offset"] = json!(offset);
+                args["limit"] = json!(24);
+                let start = offset.min(total);
+                let end = (start + 24).min(total);
+                let page = catalog.lookup(TOOL_SEARCH_WATCHED, args.clone()).unwrap();
+                assert_eq!(page["cues"], json!(hits[start..end]));
+                assert_eq!(page["total"], total);
+                assert_eq!(page["nextOffset"], json!((end < total).then_some(end)));
+            }
+        }
+    }
 }

@@ -9,10 +9,11 @@ import { usePlayerStore } from "@/features/player";
 import { ytdlResolveKey } from "@dawnsight/query-keys";
 import { getCachedYtdlResolve } from "@/features/ytdl";
 import { getAcpStatus } from "@/features/acp/api";
-import { formatTime } from "@/lib/format";
+import { chapterImageRef, ChapterRow, useChapterImage } from "./ChapterRow";
+import { ChapterList } from "./ChapterList";
 import type { MediaChapter } from "@dawnsight/contracts";
-import { chapterAssetKey, getChapterAsset, parseDraftChapters } from "../api";
-import type { ChapterAssetData, ChapterDetailSnapshot, ChapterDraftSnapshot } from "../api";
+import { parseDraftChapters } from "../api";
+import type { ChapterAssetData, ChapterDraftSnapshot } from "../api";
 import { useChapterSegmentation } from "../hooks/useChapterSegmentation";
 import {
   profilesHintFromStore,
@@ -55,14 +56,28 @@ export type ChaptersPanelProps = {
   progressMessage?: string | null;
 };
 
-export function ChaptersPanel({
+export function ChaptersPanel(props: ChaptersPanelProps) {
+  const mediaPath = usePlayerStore((s) => s.currentFile);
+  const session = usePlayerStore((s) => s.formatSession);
+  const replaying = usePlayerStore((s) => Boolean(s.replay));
+  if (replaying) {
+    return <p className="p-3 text-xs text-muted-foreground">返回正片后可继续浏览章节。</p>;
+  }
+  return <MediaChapters key={JSON.stringify([mediaPath, session])} {...props} />;
+}
+
+function MediaChapters({
   onStartAiSegmentation,
   aiSegmentationStatus,
 }: ChaptersPanelProps) {
   const mediaPath = usePlayerStore((s) => s.currentFile);
   const sourceKind = usePlayerStore((s) => s.sourceKind);
   const seek = usePlayerStore((s) => s.seek);
-  const positionMs = usePlayerStore((s) => s.currentTimeMs);
+  // A drag preview does not authorize an image or move the current chapter.
+  const positionMs = usePlayerStore((s) => {
+    if (s.status === "Loading" || s.status === "Idle" || s.status === "Error") return -1;
+    return s.isSeeking ? (s.seekOriginMs ?? -1) : s.currentTimeMs;
+  });
   const isRemote =
     sourceKind === "remote" || (mediaPath?.startsWith("http") ?? false);
   const { data, isLoading, error } = useMediaInfoQuery();
@@ -131,6 +146,7 @@ export function ChaptersPanel({
     return (
       <RealChaptersWithResegment
         realChapters={onlineChapters}
+        local={false}
         resegmentation={resegmentation}
         onStartAiSegmentation={onStartAiSegmentation}
         positionMs={positionMs}
@@ -184,6 +200,7 @@ export function ChaptersPanel({
   return (
     <RealChaptersWithResegment
       realChapters={chapters}
+      local
       resegmentation={resegmentation}
       onStartAiSegmentation={onStartAiSegmentation}
       positionMs={positionMs}
@@ -194,12 +211,14 @@ export function ChaptersPanel({
 
 function RealChaptersWithResegment({
   realChapters,
+  local,
   resegmentation,
   onStartAiSegmentation,
   positionMs,
   seek,
 }: {
   realChapters: MediaChapter[];
+  local: boolean;
   resegmentation: ReturnType<typeof useChapterSegmentation>;
   onStartAiSegmentation?: () => void;
   positionMs: number;
@@ -251,7 +270,7 @@ function RealChaptersWithResegment({
           progressMessage={resegmentation.liveProgress?.message}
         />
       ) : (
-        <ChapterList chapters={realChapters} positionMs={positionMs} seek={seek} />
+        <ChapterList chapters={realChapters} positionMs={positionMs} seek={seek} local={local} />
       )}
       <ResegmentSection
         segmentation={resegmentation}
@@ -365,8 +384,12 @@ function ResegmentProgress({
       ? `尝试 ${snapshot.attemptCount}/${snapshot.maxAttempts}`
       : null;
 
-  const currentMessage =
-    live?.message ?? segmentation.taskStatus ?? snapshot?.status ?? "尚未开始";
+  const currentMessage = live?.message ?? (
+    phase === "succeeded" ? "章节草稿已保存" :
+    failing ? "分段未完成" :
+    phase === "cancelled" ? "已取消" :
+    isRunning ? "正在生成章节" : "尚未开始"
+  );
 
   return (
     <section
@@ -721,51 +744,6 @@ function EmptyChaptersState({
   );
 }
 
-function ChapterList({
-  chapters,
-  positionMs,
-  seek,
-}: {
-  chapters: MediaChapter[];
-  positionMs: number;
-  seek: (ms: number) => unknown;
-}) {
-  return (
-    <div className="min-h-[5rem] flex-1 space-y-1 overflow-auto p-3">
-      {chapters.map((chapter, index) => {
-        const active =
-          positionMs >= chapter.startMs &&
-          (chapter.endMs == null || positionMs < chapter.endMs);
-        return (
-          <Button
-            key={`${chapter.id}-${chapter.startMs}`}
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={
-              active
-                ? "h-auto w-full items-start gap-2 whitespace-normal rounded-md bg-accent px-2 py-1.5 text-left text-xs font-normal hover:bg-accent"
-                : "h-auto w-full items-start gap-2 whitespace-normal rounded-md px-2 py-1.5 text-left text-xs font-normal hover:bg-muted"
-            }
-            aria-current={active ? "true" : undefined}
-            onClick={() => void seek(chapter.startMs)}
-          >
-            <span className="shrink-0 font-mono tabular-nums text-primary">
-              {formatTime(chapter.startMs)}
-            </span>
-            <span className="min-w-0 flex-1 break-words text-[length:var(--text-ui-body)] font-medium text-foreground">
-              {chapter.title?.trim() || `章节 ${index + 1}`}
-              {active ? (
-                <span className="font-normal text-muted-foreground">（当前章节）</span>
-              ) : null}
-            </span>
-          </Button>
-        );
-      })}
-    </div>
-  );
-}
-
 function ChapterDraftList({
   chapters,
   positionMs,
@@ -786,7 +764,7 @@ function ChapterDraftList({
   return (
     <div className="min-h-[5rem] flex-1 space-y-2 overflow-auto p-3">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>AI 章节草稿 · 已从任务大纲持久化</span>
+        <span>AI 章节草稿 · 已保存</span>
         <span className="rounded-full bg-accent px-2 py-0.5 font-mono text-[length:var(--text-ui-label)] font-medium text-foreground">
           {chapters.length} 章节
         </span>
@@ -802,63 +780,45 @@ function ChapterDraftList({
           const active = positionMs >= chapter.startMs && positionMs < chapter.endMs;
           const isSelected = selectedChapter?.id === chapter.id;
           return (
-            <Button
-              key={`${chapter.id}-${chapter.updatedAtMs}`}
-              type="button"
-              size="sm"
-              variant="ghost"
-              className={
-                isSelected
-                  ? "h-auto w-full items-start gap-2.5 whitespace-normal rounded-md border border-primary/40 bg-primary/15 px-2.5 py-2 text-left text-xs font-normal shadow-sm"
-                  : active
-                    ? "h-auto w-full items-start gap-2.5 whitespace-normal rounded-md bg-accent px-2.5 py-2 text-left text-xs font-normal hover:bg-accent"
-                    : "h-auto w-full items-start gap-2.5 whitespace-normal rounded-md border border-transparent px-2.5 py-2 text-left text-xs font-normal hover:bg-muted/80"
-              }
-              aria-pressed={isSelected}
-              aria-current={active ? "true" : undefined}
+            <ChapterRow
+              key={chapter.stableId}
+              chapter={chapter}
+              index={index}
+              endMs={chapter.endMs}
+              positionMs={positionMs}
+              active={active}
+              selected={isSelected}
+              imageRef={chapterImageRef(chapter, positionMs)}
+              statusLabel={chapterDraftStatusLabel(chapter.status)}
               onClick={() => {
                 setSelectedChapterId(chapter.id);
                 void seek(chapter.startMs);
               }}
-            >
-              <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-primary">
-                {formatTime(chapter.startMs)}
-              </span>
-              <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="block break-words text-[length:var(--text-ui-body)] font-medium text-foreground">
-                  {chapter.title?.trim() || `章节 ${index + 1}`}
-                  {active ? (
-                    <span className="font-normal text-muted-foreground">（当前章节）</span>
-                  ) : null}
-                </span>
-                <span className="block break-words text-[length:var(--text-ui-label)] text-muted-foreground">
-                  {chapterDraftStatusLabel(chapter.status)}
-                </span>
-              </span>
-            </Button>
+            />
           );
         })}
       </div>
       {selectedChapter ? (
-        <ChapterDetailView detail={selectedChapter.detail} />
+        <ChapterDetailView
+          chapter={selectedChapter}
+          positionMs={positionMs}
+        />
       ) : null}
     </div>
   );
 }
 
 function ChapterDetailView({
-  detail,
+  chapter,
+  positionMs,
 }: {
-  detail?: ChapterDetailSnapshot | null;
+  chapter: ChapterDraftSnapshot;
+  positionMs: number;
 }) {
-  const coverAssetRef = detail?.coverAssetRef ?? null;
-  const coverQuery = useQuery({
-    queryKey: chapterAssetKey(coverAssetRef),
-    queryFn: () => getChapterAsset(coverAssetRef as string),
-    enabled: Boolean(coverAssetRef),
-    staleTime: Infinity,
-    retry: false,
-  });
+  const { detail } = chapter;
+  const imageRef = chapterImageRef(chapter, positionMs);
+  const coverQuery = useChapterImage(imageRef);
+  const deferred = !imageRef && Boolean(chapterImageRef(chapter, chapter.endMs));
 
   if (!detail) {
     return (
@@ -885,7 +845,7 @@ function ChapterDetailView({
             {metadata.length > 0 ? metadata.join(" · ") : "来自已保存的章节内容"}
           </p>
         </div>
-        {detail.coverAssetRef ? (
+        {detail.coverAssetRef || imageRef ? (
           <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[length:var(--text-ui-label)] text-muted-foreground">
             {coverQuery.data ? "代表画面" : "含代表画面"}
           </span>
@@ -894,8 +854,11 @@ function ChapterDetailView({
 
       <ChapterAssetPreview
         asset={coverQuery.data}
-        loading={coverQuery.isLoading}
-        unavailable={Boolean(coverAssetRef) && Boolean(coverQuery.error || coverQuery.data === null)}
+        placeholder={
+          deferred ? "播放到对应位置后显示画面" :
+          coverQuery.isLoading ? "正在读取代表画面…" :
+          detail.coverAssetRef || imageRef ? "代表画面暂不可用" : "暂无代表画面"
+        }
       />
 
       <ChapterDetailSection title="前情提要" value={detail.recap} empty="暂无前情提要" />
@@ -917,12 +880,10 @@ function ChapterDetailView({
 
 function ChapterAssetPreview({
   asset,
-  loading,
-  unavailable,
+  placeholder,
 }: {
   asset?: ChapterAssetData | null;
-  loading: boolean;
-  unavailable: boolean;
+  placeholder: string;
 }) {
   if (asset) {
     return (
@@ -941,7 +902,7 @@ function ChapterAssetPreview({
       aria-label="章节代表画面占位"
       className="flex min-h-24 items-center justify-center rounded-md border border-dashed border-border bg-muted px-3 text-center text-[length:var(--text-ui-label)] text-muted-foreground"
     >
-      {loading ? "正在读取代表画面…" : unavailable ? "代表画面暂不可用" : "暂无代表画面"}
+      {placeholder}
     </div>
   );
 }

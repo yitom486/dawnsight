@@ -43,9 +43,11 @@ export function ChatDock({ hidden = false, width }: { hidden?: boolean; width?: 
       aria-label="AI 对话"
       inert={!chatOpen}
       className={cn(
-        "relative z-10 flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-border bg-card",
+        "@container/chat-dock relative z-10 flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-border bg-card",
         "transition-colors duration-200",
-        chatOpen ? "max-w-[100vw]" : "w-0 pointer-events-none border-l-0",
+        chatOpen
+          ? "max-w-full max-workspace:h-[clamp(48%,22rem,62%)] max-workspace:w-full! max-workspace:border-t max-workspace:border-l-0"
+          : "pointer-events-none h-0 w-0 border-l-0",
       )}
       style={chatOpen ? { width: width ?? dockWidth } : undefined}
     >

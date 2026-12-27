@@ -89,6 +89,10 @@ beforeEach(() => {
     sourceKind: null,
     status: "Paused",
     currentTimeMs: 500,
+    durationMs: 0,
+    replay: null,
+    isSeeking: false,
+    seekOriginMs: null,
   });
   localStorage.clear();
 });
@@ -96,6 +100,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
 });
 
@@ -142,6 +147,12 @@ describe("ChaptersPanel container chapters and AI entry", () => {
 
     renderPanel();
 
+    await screen.findByText("开场");
+    expect(screen.getByText("播放到对应位置后显示画面")).toBeInTheDocument();
+    expect(invokeCmds("chapter_asset_get")).toHaveLength(0);
+    act(() => usePlayerStore.setState({ currentTimeMs: 5_000, isSeeking: true, seekOriginMs: 500 }));
+    expect(invokeCmds("chapter_asset_get")).toHaveLength(0);
+    act(() => usePlayerStore.setState({ currentTimeMs: 1_000, isSeeking: false, seekOriginMs: null }));
     await waitFor(() => {
       expect(screen.getByAltText("章节代表画面")).toBeInTheDocument();
     });
@@ -150,6 +161,64 @@ describe("ChaptersPanel container chapters and AI entry", () => {
     expect(assetCalls[0]?.[1]).toEqual({ resourceRef: "chapter-asset:11" });
     expect(screen.getByRole("heading", { name: "前情提要" })).toBeInTheDocument();
     expect(screen.queryByText(/C:\\v\\a\.mp4|chapter-assets|stderr|JSON-RPC/i)).not.toBeInTheDocument();
+    act(() => usePlayerStore.setState({ currentTimeMs: 200 }));
+    expect(screen.queryByAltText("章节代表画面")).toBeNull();
+    act(() => usePlayerStore.setState({
+      currentTimeMs: 10_000,
+      replay: { id: 1, index: 0, count: 1, returnMs: 200, restoreFailed: false, returning: false, archiveAnchor: false },
+    }));
+    expect(screen.queryByText("开场")).toBeNull();
+    expect(screen.queryByAltText("章节代表画面")).toBeNull();
+  });
+
+  it("only reads a visible thumbnail from the current chapter's eligible evidence and drops it on media change", async () => {
+    const observers = new Map<Element, (visible: boolean) => void>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private notify: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(node: Element) {
+        observers.set(node, (isIntersecting) => this.notify([{ isIntersecting }]));
+      }
+      disconnect() {}
+    });
+    const drafts = [
+      { id: 1, stableId: "opening", startMs: 0, endMs: 10_000, title: "开场", status: "generated" },
+      {
+        id: 2, stableId: "second", startMs: 10_000, endMs: 20_000, title: "山谷", status: "generated",
+        detail: {
+          coverAssetRef: "chapter-asset:1",
+          evidenceAssetRefs: ["chapter-asset:2", "chapter-asset:4", "/raw/secret.jpg"],
+          assets: [
+            { resourceRef: "chapter-asset:1", capturedAtMs: 18_000 },
+            { resourceRef: "chapter-asset:2", capturedAtMs: 9_999 },
+            { resourceRef: "chapter-asset:3", capturedAtMs: 10_000 },
+            { resourceRef: "/raw/secret.jpg", capturedAtMs: 11_000 },
+            { resourceRef: "chapter-asset:4", capturedAtMs: 12_000 },
+          ],
+        },
+      },
+    ];
+    usePlayerStore.setState({ currentTimeMs: 13_000 });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "media_inspect") return { streams: [], chapters: [] };
+      if (cmd === "chapter_segmentation_status") return usePlayerStore.getState().currentFile === "other.mp4"
+        ? null : { ...segmentationSnapshot, status: "succeeded", draftChapters: drafts };
+      if (cmd === "chapter_asset_get") return { mime: "image/png", data: "iVBORw0KGgo=" };
+      return null;
+    });
+    renderPanel();
+    const second = await screen.findByRole("button", { name: /山谷/ });
+    expect(invokeCmds("chapter_asset_get")).toHaveLength(0);
+    const target = [...observers].find(([node]) => second.contains(node));
+    expect(target).toBeDefined();
+    act(() => target?.[1](true));
+    await waitFor(() => expect(second.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo="));
+    expect(invokeCmds("chapter_asset_get")).toHaveLength(1);
+    expect(invokeCmds("chapter_asset_get")[0][1]).toEqual({ resourceRef: "chapter-asset:4" });
+    act(() => usePlayerStore.setState({ currentTimeMs: 11_000 }));
+    expect(second.querySelector("img")).toBeNull();
+    act(() => usePlayerStore.setState({ currentFile: "other.mp4" }));
+    expect(screen.queryByText("山谷")).toBeNull();
+    expect(invokeCmds("chapter_segmentation_start")).toHaveLength(0);
   });
 
   it("keeps a stable placeholder when the representative image is missing", async () => {
@@ -172,7 +241,7 @@ describe("ChaptersPanel container chapters and AI entry", () => {
           draftKey: null,
           evidenceAssetRefs: ["chapter-asset:404"],
           coverAssetRef: "chapter-asset:404",
-          assets: [],
+          assets: [{ resourceRef: "chapter-asset:404", kind: "cover", capturedAtMs: 100 }],
           revisionNumber: 1,
           revisionStatus: "accepted",
           source: "chapter_agent",
@@ -197,6 +266,7 @@ describe("ChaptersPanel container chapters and AI entry", () => {
       expect(screen.getByText("代表画面暂不可用")).toBeInTheDocument();
     });
     expect(screen.getByRole("img", { name: "章节代表画面占位" })).toBeInTheDocument();
+    expect(invokeCmds("chapter_asset_get")).toHaveLength(1);
   });
 
   it("renders the durable outline skeleton while the task is still running", async () => {
@@ -316,6 +386,38 @@ describe("ChaptersPanel container chapters and AI entry", () => {
     await waitFor(() => {
       expect(invokeCmds("player_seek")).toHaveLength(1);
     });
+  });
+
+  it("requests only the local chapter opening and discards a late frame after leaving the row", async () => {
+    chapters = [
+      { id: 7, startMs: 5_890, endMs: 6_000, title: "回声" },
+      { id: 8, startMs: 6_000, endMs: 20_000, title: "长路" },
+    ];
+    usePlayerStore.setState({ sourceKind: "local", durationMs: 20_000, currentTimeMs: 12_000 });
+    const revision = usePlayerStore.getState().revision;
+    let finish: ((value: { ptsMs: number; data: string }) => void) | undefined;
+    const pending = new Promise<{ ptsMs: number; data: string }>((resolve) => { finish = resolve; });
+    const otherCommands = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation((cmd, args) => cmd === "player_preview_frame"
+      ? pending
+      : otherCommands?.(cmd, args) ?? Promise.resolve(null));
+    renderPanel();
+
+    const row = await screen.findByRole("button", { name: /回声/ });
+    expect(invokeCmds("player_preview_frame")).toHaveLength(0);
+    fireEvent.pointerOver(row);
+    await waitFor(() => expect(invokeCmds("player_preview_frame")).toHaveLength(1));
+    expect(invokeCmds("player_preview_frame")[0]?.[1]).toEqual({
+      revision, targetMs: 5_890, maxMs: 5_999, allowFuture: false,
+    });
+    fireEvent.pointerOut(row);
+    await act(async () => {
+      finish?.({ ptsMs: 5_900, data: "/9j/2Q==" });
+      await pending;
+    });
+    expect(row.querySelector("img")).toBeNull();
+    expect(invokeCmds("player_seek")).toHaveLength(0);
+    expect(invokeCmds("chapter_segmentation_start")).toHaveLength(0);
   });
 
   it("toggles between real chapters and resegment drafts without losing the real list", async () => {

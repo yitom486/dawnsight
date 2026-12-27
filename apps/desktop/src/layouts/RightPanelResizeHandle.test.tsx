@@ -17,6 +17,7 @@ function PanelHandle({ fullscreen = false }: { fullscreen?: boolean }) {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("innerWidth", 1280);
   useChatUiStore.setState({ dockWidth: DEFAULT_DOCK_WIDTH, fullscreenDockWidth: null });
 });
 
@@ -28,6 +29,19 @@ afterEach(() => {
 });
 
 describe("RightPanelResizeHandle", () => {
+  it("clamps a wide reading panel on small windows without overwriting its width", () => {
+    useChatUiStore.setState({ dockWidth: 560 });
+    render(<PanelHandle />);
+    const handle = screen.getByRole("separator");
+    vi.stubGlobal("innerWidth", 800);
+    fireEvent(window, new Event("resize"));
+    expect(Number(handle.getAttribute("aria-valuenow"))).toBeLessThanOrEqual(800 - 64 - 6 - 360);
+    expect(useChatUiStore.getState().dockWidth).toBe(560);
+    vi.stubGlobal("innerWidth", 1280);
+    fireEvent(window, new Event("resize"));
+    expect(handle).toHaveAttribute("aria-valuenow", "560");
+  });
+
   it("exposes the current width as a vertical separator", () => {
     render(<PanelHandle />);
 

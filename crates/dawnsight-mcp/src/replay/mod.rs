@@ -5,6 +5,7 @@
 
 mod chat;
 mod watched;
+pub(crate) use chat::DialogueCache;
 pub use chat::{ReplayOffer, ReplayPlan, ReplayPreview};
 pub(crate) use watched::catalog;
 pub use watched::{

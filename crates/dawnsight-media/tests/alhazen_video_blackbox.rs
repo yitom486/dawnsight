@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use dawnsight_media::alhazen_video::{
     extract_frames_at_timestamps, luma_roi_change_score, scan_subtitle_roi, DEFAULT_SUBTITLE_BAND,
@@ -143,6 +144,82 @@ fn native_batch_preserves_order_flushes_eof_and_charges_each_image() {
     assert!(
         extract_frames_at_timestamps(&seek, &times, std::time::Duration::ZERO, || false).is_err()
     );
+}
+
+#[test]
+fn hevc_main10_extracts_rgb_frames_in_request_order() {
+    let path = player_fixture("hevc_10bit.mp4");
+    // At 30 fps the first picture at or after 950 ms is the final one.
+    let frames =
+        extract_frames_at_timestamps(&path, &[950, 0, 500], Duration::from_secs(10), || false)
+            .unwrap();
+    assert_eq!(
+        frames.iter().map(|f| f.pts_ms).collect::<Vec<_>>(),
+        [967, 0, 500]
+    );
+    for frame in &frames {
+        assert_eq!((frame.width, frame.height), (320, 240));
+        assert_eq!(frame.data.len(), 320 * 240 * 3);
+        let (pixels, _) = frame.data.as_chunks::<3>();
+        assert!(pixels.iter().any(|px| px != &pixels[0]));
+    }
+    assert!(frames.windows(2).all(|pair| pair[0].data != pair[1].data));
+}
+
+#[test]
+fn silent_h264_preview_round_trips_through_native_software_decoder() {
+    use alhazen_core::backend::Registry;
+    use alhazen_core::decode::DecodedFrame;
+    use alhazen_core::demux::{Codec, Demuxer, Mp4Demuxer};
+    use alhazen_core::source::MemorySource;
+    use dawnsight_media::frame_capture::{capture_video_clip_with_options, VideoClipOptions};
+
+    let media = player_fixture("dual-audio.mkv");
+    let bytes =
+        capture_video_clip_with_options(&media, 250, 1250, VideoClipOptions::default()).unwrap();
+    let mut demux = Mp4Demuxer::open(Box::new(MemorySource::new(bytes, "clip.mp4"))).unwrap();
+    assert_eq!(demux.streams().len(), 1);
+    let stream = &demux.streams()[0];
+    assert_eq!(stream.codec, Codec::H264);
+    let mut decoder = Registry::empty_with_native()
+        .open_video_decoder_from("native", stream, 1, Default::default())
+        .unwrap();
+    let mut frames = Vec::new();
+    loop {
+        let packet = demux.next_packet().unwrap();
+        if let Some(packet) = &packet {
+            decoder.send_packet(packet).unwrap();
+        } else {
+            decoder.send_eof();
+        }
+        while let Some(picture) = decoder.receive_frame().unwrap() {
+            let DecodedFrame::Yuv(frame) = picture else {
+                panic!("expected software-decoded YUV");
+            };
+            frames.push(frame);
+        }
+        if packet.is_none() {
+            break;
+        }
+    }
+
+    // The preview stores unfiltered I_PCM blocks, so each luma sample must
+    // match the limited-range BT.601 conversion of its source pixel exactly.
+    let times = [300, 500, 800, 1000];
+    let originals =
+        extract_frames_at_timestamps(&media, &times, Duration::from_secs(10), || false).unwrap();
+    assert_eq!(frames.len(), times.len());
+    assert_eq!(originals.len(), times.len());
+    for ((frame, rgb), at) in frames.iter().zip(originals).zip(times) {
+        assert_eq!(frame.pts, Duration::from_millis(at - 250));
+        assert_eq!((frame.width, frame.height, frame.bit_depth), (64, 48, 8));
+        let expected_y = rgb.data.as_chunks::<3>().0.iter().map(|px| {
+            let [r, g, b] = px.map(u32::from);
+            (16 + ((66 * r + 129 * g + 25 * b + 128) >> 8)) as u8
+        });
+        let y = &frame.u8_planes().unwrap()[0];
+        assert!(y.iter().copied().eq(expected_y), "luma mismatch at {at} ms");
+    }
 }
 
 #[test]

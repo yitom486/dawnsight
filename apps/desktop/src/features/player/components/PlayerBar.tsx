@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { FullscreenToggleButton } from "@/layouts/AppShell";
+import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
+import { useCompanion } from "@/features/story/companion";
+import { FullscreenTopChrome } from "@/layouts/FullscreenTopChrome";
 import { cn } from "@dawnsight/ui/utils";
 
 import { usePlaybackChromeReveal } from "../hooks/usePlaybackChromeReveal";
@@ -9,30 +11,46 @@ import { ensureSurfaceBounds } from "../surfaceBridge";
 import { useUiStore } from "../uiStore";
 import { ReplayControls } from "./ReplayControls";
 import { SeekBar } from "./SeekBar";
-import { StatusLine } from "./StatusLine";
 import { TrackControlButtons } from "./TrackControlButtons";
 import { TransportControls } from "./TransportControls";
-import { VolumeControl } from "./VolumeControl";
+import { RateSelect } from "./RateSelect";
 
-/** Demo (osc-leave-bar): nominal HTML bar reserve height, tunable (px). */
-export const OSC_DEMO_BAR_HEIGHT_PX = 56;
-
-/**
- * HTML chrome under the video placeholder.
- * Fullscreen uses popups over the GPU underlay and inline pickers for child windows.
- */
+/** Overlay controls only when the backend exposes an actual GPU underlay. */
 export function PlayerBar() {
   const fullscreen = useUiStore((s) => s.fullscreen);
   const underlay = Boolean(usePlayerStore((s) => s.underlay));
-  const { visible, pin, unpin, scheduleHide } = usePlaybackChromeReveal(fullscreen);
+  const welcomeMessage = usePlayerStore((s) =>
+    s.status === "Idle" && !s.currentFile && !s.error && !s.replay ? s.statusMessage : null,
+  );
+  const sidebarOpen = useUiStore((s) => s.sidebarOpen || s.sidebarTab === "settings");
+  const chatOpen = useChatUiStore((s) => s.chatOpen);
+  const companion = useCompanion((s) => Boolean(s.session));
+  const canFloat = usePlayerStore((s) =>
+    Boolean(s.currentFile) && !s.error && !s.replay &&
+    (s.status === "Playing" || s.status === "Paused" || s.status === "Ready" || s.status === "Ended"),
+  );
+  const floating = !fullscreen && underlay && canFloat && !sidebarOpen && !chatOpen && !companion;
+  const playing = usePlayerStore((s) => s.status === "Playing");
+  const interacting = usePlayerStore((s) => s.busy || s.isSeeking || Boolean(s.resumeToast));
   const [menuPinned, setMenuPinned] = useState(false);
-  const [volumeHover, setVolumeHover] = useState(false);
+  const overlay = floating || (fullscreen && underlay && !companion);
 
   const barRef = useRef<HTMLDivElement>(null);
+  const { visible, interactions } = usePlaybackChromeReveal(fullscreen || floating, {
+    overlayBar: overlay ? barRef : undefined,
+    fullscreen,
+    held: !playing || interacting || menuPinned || (fullscreen && companion),
+  });
+
+  // Switching layouts can unmount an open menu before its close callback.
+  useEffect(() => {
+    setMenuPinned(false);
+  }, [fullscreen, floating]);
+
   useLayoutEffect(() => {
     const bar = barRef.current;
     const area = bar?.parentElement;
-    if (!fullscreen || !underlay || !visible || !bar || !area) return;
+    if (!overlay || !visible || !bar || !area) return;
     const measure = () => {
       area.style.setProperty("--player-bar-clearance", `${bar.offsetHeight + 12}px`);
     };
@@ -43,10 +61,9 @@ export function PlayerBar() {
       observer.disconnect();
       area.style.removeProperty("--player-bar-clearance");
     };
-  }, [fullscreen, underlay, visible]);
+  }, [overlay, fullscreen, visible]);
 
-  // Demo (osc-leave-bar): fullscreen only (child HWND mode) — bar show narrows
-  // the video face. In Underlay mode, the bar floats cleanly over full-bleed video!
+  // In fullscreen child-window mode the bar changes the native video bounds.
   useEffect(() => {
     if (!fullscreen || underlay) return;
     let cancelled = false;
@@ -62,85 +79,85 @@ export function PlayerBar() {
     };
   }, [fullscreen, underlay, visible]);
 
-  const handleMenuOpenChange = (open: boolean) => {
-    setMenuPinned(open);
-    if (open || volumeHover) pin();
-    else unpin();
-  };
-
   if (fullscreen) {
     return (
-      <div
-        ref={barRef}
-        className={cn(
-          "@container z-30 transition-all duration-300 ease-out",
-          underlay
-            ? cn(
-                "absolute inset-x-0 bottom-0",
-                visible
-                  ? "translate-y-0 opacity-100"
-                  : "pointer-events-none translate-y-2 opacity-0",
-              )
-            : cn(
-                "relative shrink-0",
-                visible
-                  ? "max-h-48 overflow-visible opacity-100"
-                  : "max-h-0 overflow-hidden opacity-0 pointer-events-none",
-              ),
-        )}
-        onMouseEnter={pin}
-        onMouseLeave={() => {
-          if (!menuPinned && !volumeHover) unpin();
-          else scheduleHide();
-        }}
-      >
+      <>
+        <FullscreenTopChrome overlay={overlay} visible={visible} {...interactions} />
         <div
+          role="group"
+          aria-label="播放控制"
+          ref={barRef}
+          data-player-bar="fullscreen"
+          data-visible={visible}
+          data-cinema-idle={overlay && !visible || undefined}
           className={cn(
-            underlay
-              ? "border-t border-white/10 bg-gradient-to-t from-black/85 via-black/60 to-black/20 px-4 pb-3 pt-5 text-white backdrop-blur-xl"
-              : "border-t border-player-control/50 bg-gradient-to-t from-player-surface/95 via-player-surface/75 to-player-surface/20 px-3 pb-3 pt-6 text-player-control-foreground",
-            !underlay && (menuPinned || volumeHover) && "pt-8",
+            "@container/player z-30 text-player-control-foreground motion-safe:duration-200",
+            overlay
+              ? "absolute inset-x-0 bottom-0 bg-linear-to-t from-player-surface/95 via-player-surface/65 to-transparent motion-safe:transition-[opacity,translate]"
+              : "relative shrink-0 bg-player-chrome",
+            overlay && !visible && "pointer-events-none translate-y-2 opacity-0",
+            // Retain a thin, interactive edge outside the native child window.
+            !overlay && !visible && "max-h-1 overflow-hidden opacity-0",
           )}
+          {...interactions}
         >
-          <ReplayControls />
-          <div className="flex items-center gap-2 @max-[760px]:flex-wrap @max-[760px]:justify-between">
-            <TransportControls />
-            <div className="min-w-0 flex-1 @max-[760px]:order-first @max-[760px]:flex-[1_0_100%]">
-              <SeekBar />
-            </div>
-            <TrackControlButtons
-              variant="bar"
-              cinema={!underlay}
-              onMenuOpenChange={handleMenuOpenChange}
-            />
-            <VolumeControl
-              variant="hover-vertical"
-              onHoverChange={(hovering) => {
-                setVolumeHover(hovering);
-                if (hovering) pin();
-                else if (!menuPinned) unpin();
-              }}
-            />
-            <FullscreenToggleButton />
+          <div className={cn(
+            "flex min-w-0 flex-col gap-1.5 px-3 pb-3 @[640px]/player:gap-2.5 @[640px]/player:px-6 @[1024px]/player:px-9",
+            overlay ? "pt-7 @[640px]/player:pb-5" : "pt-2",
+          )}>
+            <ReplayControls />
+            <SeekBar />
+            <TransportControls>
+              {underlay && (
+                <div className="hidden @[520px]/player:flex">
+                  <RateSelect compact onOpenChange={setMenuPinned} />
+                </div>
+              )}
+              <TrackControlButtons variant="bar" cinema={!underlay} onMenuOpenChange={setMenuPinned} />
+            </TransportControls>
           </div>
         </div>
-      </div>
+      </>
+    );
+  }
+
+  // The welcome surface owns the open actions. A stopped file, an error or
+  // an active replay still needs its controls and live status.
+  if (welcomeMessage !== null) {
+    if (!welcomeMessage || welcomeMessage === usePlayerStore.getInitialState().statusMessage) {
+      return null;
+    }
+    // Startup and session restoration can fail before a file ever opens.
+    return (
+      <p role="status" className="shrink-0 bg-player-chrome px-4 py-2 text-center text-xs text-player-control-foreground">
+        {welcomeMessage}
+      </p>
     );
   }
 
   return (
-    <div className="relative z-20 shrink-0 border-t border-border/70 bg-player-chrome px-[var(--space-ui-4)] pb-[var(--space-ui-3)] pt-[var(--space-ui-2)]">
-      <div className="flex flex-col gap-2">
+    <div
+      role="group"
+      aria-label="播放控制"
+      ref={barRef}
+      data-player-bar={floating ? "floating" : "fixed"}
+      data-visible={visible}
+      {...interactions}
+      className={cn(
+        "@container/player z-30 text-player-control-foreground",
+        floating
+          ? "absolute inset-x-0 bottom-0 mx-auto max-w-5xl px-2 pb-2 motion-safe:transition-[opacity,translate] motion-safe:duration-200 sm:px-4 sm:pb-4"
+          : "relative shrink-0 border-t border-player-control bg-player-chrome",
+        !visible && "pointer-events-none translate-y-2 opacity-0",
+      )}
+    >
+      <div className={cn(
+        "flex flex-col gap-1 px-2.5 pt-1.5 pb-2 @[520px]/player:px-4 @[780px]/player:px-6",
+        floating && "rounded-2xl border border-player-control-foreground/15 bg-player-chrome/85 shadow-xl backdrop-blur-xl",
+      )}>
         <ReplayControls />
         <SeekBar />
-        <div className="flex items-center justify-between gap-3">
-          <TransportControls />
-          <StatusLine />
-          <VolumeControl className="w-32" />
-        </div>
-        <p className="text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">
-          空格 播放/暂停 · 单击画面 播停 · 双击全屏 · ←→ 5 秒 · ↑↓ 音量 · M 静音 · F / Esc 全屏
-        </p>
+        <TransportControls windowed onMenuOpenChange={setMenuPinned} />
       </div>
     </div>
   );

@@ -58,6 +58,48 @@ impl ReplayTurn {
         Ok(transcript.cues)
     }
 
+    fn window_cues(&self, args: &Value) -> Result<impl DoubleEndedIterator<Item = Cue>, Reason> {
+        let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
+        let (center, before, after) = transcript::current_window(&self.snapshot, anchor, args);
+        Ok(self
+            .cues()?
+            .into_iter()
+            .filter(transcript::in_window(center, before, after)))
+    }
+
+    fn eligible_dialogue(&self, cue: &Cue) -> bool {
+        !cue.text.trim().is_empty() && self.range(cue.start_ms, cue.end_ms).is_ok()
+    }
+
+    /// Limit the prompt before allocating any proof or turn-local handles.
+    /// Keep the source order, including unsorted or overlapping subtitles.
+    pub(super) fn recent_dialogue(
+        &self,
+        track: Option<&transcript::Track>,
+    ) -> Result<Vec<Cue>, Reason> {
+        let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
+        let (center, before, after) =
+            transcript::current_window(&self.snapshot, anchor, &serde_json::json!({"afterSec":0}));
+        let raw;
+        let candidates = if let Some(track) = track {
+            track.window(center, before, after)
+        } else {
+            raw = self.cues()?;
+            &raw
+        };
+        let includes = transcript::in_window(center, before, after);
+        let cues = candidates
+            .iter()
+            .rev()
+            .filter(|cue| {
+                includes(cue) && self.eligible_dialogue(cue) && !evidence::preview(&cue.text).1
+            })
+            .take(32)
+            .cloned()
+            .collect();
+        Ok(cues)
+    }
+
     /// Read only current-episode hits, never neighbouring context, suggested
     /// frames, chapter envelopes or timestamps parsed out of prose.
     pub fn collect(&mut self, tool: &str, args: &Value) -> Result<Vec<Citation>, Reason> {
@@ -65,35 +107,28 @@ impl ReplayTurn {
         let mut hits = Vec::new();
         let tool = match tool {
             TOOL_SEARCH_TRANSCRIPT => {
-                evidence::search_transcript_with_hits(&self.snapshot, args, |cue| {
+                evidence::search_transcript_with_hits(&self.snapshot, args, None, |cue| {
                     hits.push(cue.clone())
                 })
                 .map_err(|_| Reason::Unavailable)?;
                 TOOL_SEARCH_TRANSCRIPT
             }
             TOOL_COLLECT_CHAPTER_EVIDENCE => {
-                evidence::collect_chapter_evidence_with_hits(&self.snapshot, args, |cue| {
+                evidence::collect_chapter_evidence_with_hits(&self.snapshot, args, None, |cue| {
                     hits.push(cue.clone())
                 })
                 .map_err(|_| Reason::Unavailable)?;
                 TOOL_COLLECT_CHAPTER_EVIDENCE
             }
             TOOL_TRANSCRIPT_WINDOW if args.get("subtitleChoiceId").is_none() => {
-                let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
-                let (center, before, after) =
-                    transcript::current_window(&self.snapshot, anchor, args);
-                hits = self
-                    .cues()?
-                    .into_iter()
-                    .filter(transcript::in_window(center, before, after))
-                    .collect();
+                hits = self.window_cues(args)?.collect();
                 TOOL_TRANSCRIPT_WINDOW
             }
             _ => return Err(Reason::Unauthorized),
         };
         let mut citations = Vec::new();
         for cue in hits {
-            if cue.text.trim().is_empty() || self.range(cue.start_ms, cue.end_ms).is_err() {
+            if !self.eligible_dialogue(&cue) {
                 continue;
             }
             citations.push(self.register(tool, cue.start_ms, cue.end_ms, Proof::Dialogue(cue)));

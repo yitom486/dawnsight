@@ -72,7 +72,7 @@ describe("ChatDock", () => {
 
     const dock = screen.getByRole("complementary", { hidden: true });
     expect(dock).toHaveAttribute("aria-hidden", "true");
-    expect(dock).toHaveClass("w-0", "pointer-events-none");
+    expect(dock).toHaveClass("w-0", "h-0", "pointer-events-none");
     expect(
       screen.queryByRole("button", { name: "收起对话" }),
     ).not.toBeInTheDocument();

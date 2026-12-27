@@ -86,6 +86,61 @@ afterEach(() => {
 });
 
 describe("useTrackControls subtitle visibility", () => {
+  it("does not reset the surface while the new file's tracks are pending", async () => {
+    const mockInvoke = vi.mocked(invoke);
+    const base = mockInvoke.getMockImplementation()!;
+    let resolveChoices!: (choices: unknown[]) => void;
+    const pending = new Promise<unknown[]>((resolve) => { resolveChoices = resolve; });
+    mockInvoke.mockImplementation(async (cmd, payload) => {
+      if (cmd === "subtitle_list_choices") return pending;
+      return base(cmd, payload);
+    });
+    renderProbe();
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith(
+      "subtitle_list_choices", { path: "C:\\v\\a.mp4" },
+    ));
+    act(() => usePlayerStore.setState({ status: "Playing" }));
+    expect(subtitleCalls()).toHaveLength(0);
+    resolveChoices([{ id: "embedded:0", source: "Embedded", streamIndex: 0, supported: true }]);
+    await waitFor(() => expect(lastSubtitleCall()).toMatchObject({
+      source: "Embedded", streamIndex: 0,
+    }));
+    expect(subtitleCalls()).toHaveLength(1);
+    mockInvoke.mockClear();
+    act(() => usePlayerStore.setState({ currentFile: "C:\\v\\b.mp4" }));
+    await waitFor(() => expect(lastSubtitleCall()).toMatchObject({
+      source: "Embedded", streamIndex: 0,
+    }));
+    expect(subtitleCalls()).toHaveLength(1);
+  });
+
+  it("ignores a late online subtitle response after changing files", async () => {
+    const oldFile = "https://example.test/video";
+    const mockInvoke = vi.mocked(invoke);
+    const base = mockInvoke.getMockImplementation()!;
+    let finish!: (result: { sourcePath: string }) => void;
+    const pending = new Promise<{ sourcePath: string }>((resolve) => { finish = resolve; });
+    mockInvoke.mockImplementation(async (cmd, payload) => {
+      if (cmd === "subtitle_list_choices" && payload && "path" in payload && payload.path === oldFile) {
+        return [{ id: "online:en", source: "Sidecar", supported: true }];
+      }
+      if (cmd === "subtitle_load_choice") return pending;
+      return base(cmd, payload);
+    });
+    usePlayerStore.setState({ currentFile: oldFile });
+    renderProbe();
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith(
+      "subtitle_load_choice", { path: oldFile, choiceId: "online:en" },
+    ));
+    act(() => usePlayerStore.setState({ currentFile: "C:\\v\\b.mp4" }));
+    await waitFor(() => expect(lastSubtitleCall()).toMatchObject({ source: "Embedded" }));
+    await act(async () => {
+      finish({ sourcePath: "stale.srt" });
+      await pending;
+    });
+    expect(subtitleCalls()).toEqual([expect.objectContaining({ source: "Embedded" })]);
+  });
+
   it("hides the surface without clearing the selected track", async () => {
     renderProbe();
     // 初始化会选中默认轨并上屏。

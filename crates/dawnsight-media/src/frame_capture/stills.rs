@@ -1,5 +1,6 @@
 //! Chat stills share one deadline per request.
 use super::CAPTURE_TIMEOUT;
+pub use crate::alhazen_video::sequence::StillSequence;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

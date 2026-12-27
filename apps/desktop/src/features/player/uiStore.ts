@@ -11,6 +11,7 @@ export type SidebarTab =
   | "transcript"
   | "notes"
   | "chapters"
+  | "timeline"
   | "story"
   | "library"
   | "online"
@@ -19,6 +20,9 @@ export type SidebarTab =
 type UiState = {
   fullscreen: boolean;
   sidebarTab: SidebarTab;
+  sidebarOpen: boolean;
+  paired: boolean;
+  setSidebarOpen: (open: boolean, paired?: boolean) => void;
   aboutOpen: boolean;
   setAboutOpen: (open: boolean) => void;
   setSidebarTab: (tab: SidebarTab) => void;
@@ -48,6 +52,8 @@ export const useUiStore = create<UiState>((set, get) => {
   return {
     fullscreen: false,
     sidebarTab: "transcript",
+    sidebarOpen: false,
+    paired: false,
     aboutOpen: false,
 
     setAboutOpen: (aboutOpen) => {
@@ -55,8 +61,20 @@ export const useUiStore = create<UiState>((set, get) => {
       refreshSurfaceBounds();
     },
 
+    setSidebarOpen: (sidebarOpen, paired = false) => {
+      set((state) => ({
+        sidebarOpen,
+        paired: sidebarOpen && paired,
+        sidebarTab: state.sidebarTab === "settings" ? "transcript" : state.sidebarTab,
+      }));
+    },
+
     setSidebarTab: (sidebarTab) => {
-      set({ sidebarTab });
+      set((state) => ({
+        sidebarTab,
+        sidebarOpen: sidebarTab !== "settings",
+        paired: state.paired && sidebarTab !== "settings",
+      }));
       requestAnimationFrame(() => {
         void ensureSurfaceBounds();
       });

@@ -45,19 +45,42 @@ pub fn embedded_text(
     path: &Path,
     ordinal: usize,
 ) -> Result<Option<alhazen_core::subtitle::SubtitleTrack>, MediaError> {
+    Ok(embedded_subtitle(path, ordinal)?.and_then(|subtitle| subtitle.track))
+}
+
+/// The selected stream and its text come from the same reader. A listed
+/// bitmap track has metadata but no text. An invalid ordinal has neither.
+pub struct EmbeddedSubtitle {
+    pub codec_name: String,
+    pub language: Option<String>,
+    pub track: Option<alhazen_core::subtitle::SubtitleTrack>,
+}
+
+pub fn embedded_subtitle(
+    path: &Path,
+    ordinal: usize,
+) -> Result<Option<EmbeddedSubtitle>, MediaError> {
     let (_, mut reader) = open_file(path)?;
-    let Some(id) = subtitle_slots(reader.as_ref())?
+    let Some(info) = subtitle_slots(reader.as_ref())?
         .get(ordinal)
         .copied()
         .flatten()
-        .filter(|info| info.is_text())
-        .map(|info| info.id)
     else {
         return Ok(None);
     };
-    alhazen_core::subtitle::extract_track(reader.as_mut(), id)
-        .map(|result| result.map(|item| item.track))
-        .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen subtitle: {error}"))))
+    let mut selected = EmbeddedSubtitle {
+        codec_name: subtitle_codec(info).0,
+        language: info.language.clone(),
+        track: None,
+    };
+    if info.is_text() {
+        let id = info.id;
+        let item = alhazen_core::subtitle::extract_track(reader.as_mut(), id)
+            .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen subtitle: {error}"))))?
+            .ok_or_else(|| MediaError::probe_failed(Some("missing selected subtitle")))?;
+        selected.track = Some(item.track);
+    }
+    Ok(Some(selected))
 }
 
 /// Probe a local media file without touching the playback cursor.
@@ -195,18 +218,8 @@ fn with_subtitle_metadata(
     info: Option<&alhazen_core::subtitle::SubtitleTrackInfo>,
     extra: &ContainerExtras,
 ) -> MediaStream {
-    use alhazen_core::subtitle::SubtitleCodec;
     let Some(info) = info else { return stream };
-    let tag = match &info.codec {
-        SubtitleCodec::SubRip => "S_TEXT/UTF8",
-        SubtitleCodec::WebVtt | SubtitleCodec::Mp4WebVtt => "wvtt",
-        SubtitleCodec::Ass => "S_TEXT/ASS",
-        SubtitleCodec::Tx3g => "tx3g",
-        SubtitleCodec::Pgs => "S_HDMV/PGS",
-        SubtitleCodec::Other(raw) => raw.as_str(),
-        _ => "unknown",
-    };
-    let (name, description) = map_other_codec(tag);
+    let (name, description) = subtitle_codec(info);
     stream.kind = StreamKind::Subtitle;
     stream.codec_name = Some(name);
     stream.codec_long_name = Some(description);
@@ -216,6 +229,20 @@ fn with_subtitle_metadata(
     stream.subtitle_text = info.is_text();
     stream.subtitle_packets = extra.packets_by_track_id.get(&info.id).copied();
     stream
+}
+
+fn subtitle_codec(info: &alhazen_core::subtitle::SubtitleTrackInfo) -> (String, String) {
+    use alhazen_core::subtitle::SubtitleCodec;
+    let tag = match &info.codec {
+        SubtitleCodec::SubRip => "S_TEXT/UTF8",
+        SubtitleCodec::WebVtt | SubtitleCodec::Mp4WebVtt => "wvtt",
+        SubtitleCodec::Ass => "S_TEXT/ASS",
+        SubtitleCodec::Tx3g => "tx3g",
+        SubtitleCodec::Pgs => "S_HDMV/PGS",
+        SubtitleCodec::Other(raw) => raw.as_str(),
+        _ => "unknown",
+    };
+    map_other_codec(tag)
 }
 
 fn map_kind(kind: CoreKind) -> StreamKind {

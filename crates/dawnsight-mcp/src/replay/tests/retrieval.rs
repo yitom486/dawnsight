@@ -33,7 +33,7 @@ fn offer(f: &Fixture, question: &str, mode: WatchMode, spans: &[(u64, u64)]) -> 
 }
 
 fn cues(prompt: &str) -> Vec<Value> {
-    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    let input = watched_input(prompt);
     input["cues"].as_array().unwrap().clone()
 }
 
@@ -109,6 +109,41 @@ fn matching_never_bridges_a_watch_gap_or_moves_the_spoiler_cutoff() {
     assert!(strict
         .select(&f.active, &json!({"refs":[future["ref"]]}).to_string())
         .is_err());
+}
+
+#[test]
+fn pronoun_follow_up_needs_a_literal_hit_and_a_continuous_watched_span() {
+    let f = episode("pronoun", 1, 500, |i| match i {
+        20 => "阿月抵达码头。".into(),
+        22 => "他拿着一只箱子。".into(),
+        23 => "她举起一面小旗。".into(),
+        24 => "她又唱了歌。".into(),
+        _ => format!("背景{i}"),
+    });
+    let ask = |q, spans: &[(u64, u64)]| offer(&f, q, WatchMode::Strict, spans);
+    let question = "她在码头做了什么？";
+    let all = &[(0, 500000)];
+    let candidate = ask(question, all);
+    let prompt = candidate.prompt();
+    assert!(prompt.contains("她举起一面小旗"));
+    assert!(!prompt.contains("他拿着") && !prompt.contains("她又唱了歌"));
+    let rows = cues(&prompt);
+    assert_eq!(rows.len(), 96);
+    let key = &rows
+        .iter()
+        .find(|c| c["quote"] == "她举起一面小旗。")
+        .unwrap()["ref"];
+    let (_, plan) = candidate
+        .select(&f.active, &json!({"refs":[key]}).to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.recheck(&f.active, None).unwrap(), [(23000, 23800)]);
+    for unrelated in ["谁在码头？", "她在哪里？", "他在码头做了什么？"] {
+        assert!(!ask(unrelated, all).prompt().contains("她举起一面小旗"));
+    }
+    // Both lines are visible, but even a one-millisecond skip separates them.
+    let split = ask(question, &[(0, 22999), (23000, 500000)]).prompt();
+    assert!(split.contains("码头") && !split.contains("她举起一面小旗"));
 }
 
 #[test]

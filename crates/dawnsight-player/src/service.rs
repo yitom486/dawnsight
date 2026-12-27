@@ -94,6 +94,15 @@ impl PlayerService {
         self.shutdown
     }
 
+    /// Bind external controls to this load, including online URLs with query
+    /// parameters. Replay can project the original file but must retain control.
+    pub fn control_epoch(&self, media_path: &str) -> Option<u64> {
+        (!self.shutdown
+            && !self.replaying()
+            && self.snapshot.current_file.as_deref() == Some(media_path))
+        .then_some(self.media_epoch)
+    }
+
     pub fn snapshot(&self) -> PlayerSnapshot {
         let mut snapshot = self.snapshot.clone();
         self.project_replay(&mut snapshot);
@@ -1098,6 +1107,22 @@ mod tests {
                 .code,
             PlayerErrorCode::InternalError
         );
+    }
+
+    #[test]
+    fn control_epoch_binds_full_url_and_rejects_reopens_and_shutdown() {
+        let mut player = PlayerService::new();
+        let media = "https://example.com/watch?episode=1";
+        player.snapshot.current_file = Some(media.into());
+        let epoch = player.control_epoch(media).unwrap();
+        assert_eq!(
+            player.control_epoch("https://example.com/watch?episode=2"),
+            None
+        );
+        player.change_media();
+        assert_ne!(player.control_epoch(media), Some(epoch));
+        player.shutdown();
+        assert_eq!(player.control_epoch(media), None);
     }
 
     #[test]

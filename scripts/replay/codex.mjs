@@ -2,6 +2,8 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
+import { decodeWatchedPrompt } from "./watched-prompt.mjs";
 
 const threadId = "f53b888e-5359-4273-94b5-a79dd290629a";
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -112,7 +114,7 @@ async function supplement(turnId, initial, evaluation) {
     if (initial) {
       const same = await call(context, { ref: initial.ref, radius: 6 });
       const all = await call(search, {});
-      if (JSON.stringify(same) !== JSON.stringify([initial]) || JSON.stringify(all) !== JSON.stringify(same)) {
+      if (!isDeepStrictEqual(same, [initial]) || !isDeepStrictEqual(all, same)) {
         throw Error("Unexpected chapter lookup");
       }
       return JSON.stringify({ refs: [same[0].ref] });
@@ -339,14 +341,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         JSON.stringify(intervals));
       delta = "收到四张有序画面。";
     }
-    if (input.includes("Dawnsight watched-visual.v1") && isolated && sequence === 1 &&
-        evidence.env.DAWNSIGHT_MCP_TOOL_PROFILE === "watched-visual" &&
+    const profile = evidence?.env.DAWNSIGHT_MCP_TOOL_PROFILE;
+    const prompt = decodeWatchedPrompt(input, profile);
+    if (profile === "watched-visual" && isolated && sequence === 1 &&
+        prompt.current?.join() === "1,2" &&
         !/跳过的秘密|startMs|sidecar:|\.mp4|\.srt|PrivateIntro|PrivateEnding/.test(input)) {
-      const data = JSON.parse(input.trim().split("\n").at(-1));
-      if (data.current.join() === "1,2") lookup = () => supplement(turnId, null, data.question);
+      lookup = () => supplement(turnId, null, prompt.question);
     }
-    const watched = input.includes("Dawnsight watched-dialogue.v3") && evidence?.env.DAWNSIGHT_MCP_TOOL_PROFILE === "watched"
-      ? JSON.parse(input.trim().split("\n").at(-1)) : null;
+    const watched = profile === "watched" ? prompt : null;
     if (watched?.current) {
       const { cues, current, question } = watched;
       const valid = isolated && sequence === 1
@@ -382,7 +384,16 @@ for await (const line of createInterface({ input: process.stdin })) {
         ] });
       }
       if (valid && process.env.DAWNSIGHT_EVAL_PEER === "1" && cues.length === 96) {
-        lookup = () => supplement(turnId, null, question);
+        // Keep the forced search + context path as a control. In the second
+        // run, only answer directly when both original lines were delivered.
+        const anchor = cues.find(c => c.quote.includes("灯塔"));
+        const answer = cues.find(c => c.episode === anchor?.episode && c.quote.includes("铜钥匙"));
+        if (process.env.DAWNSIGHT_EVAL_INITIAL === "1" && question === "她在灯塔发现了什么？"
+            && anchor && answer) {
+          delta = JSON.stringify({ refs: [anchor.ref, answer.ref] });
+        } else {
+          lookup = () => supplement(turnId, null, question);
+        }
       }
       if (valid && clean && question === "请查暗号" && !/车票|抽屉/.test(input)) {
         lookup = () => supplement(turnId);

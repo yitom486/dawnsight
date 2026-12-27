@@ -75,7 +75,7 @@ export function WindowControls() {
 
   return (
     <div
-      className="flex h-full items-stretch shrink-0"
+      className="flex h-full shrink-0 items-stretch max-[480px]:[&_button]:w-8"
       data-tauri-drag-region="none"
       role="group"
       aria-label="窗口控制"

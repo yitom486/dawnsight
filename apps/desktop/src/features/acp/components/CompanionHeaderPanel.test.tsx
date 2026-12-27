@@ -27,12 +27,22 @@ function renderPanel() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
 });
 
 describe("CompanionHeaderPanel", () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it("窄窗口首次打开优先保留输入区，尊重用户之后选择的展开状态", () => {
+    vi.stubGlobal("innerWidth", 540);
+    const first = renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "展开观剧助手" }));
+    first.unmount();
+    renderPanel();
+    expect(screen.getByRole("region", { name: "AI 观剧流" })).toBeInTheDocument();
   });
 
   it("手风琴默认展开，右端为收起按钮，观剧流与快捷操作整体可见", () => {

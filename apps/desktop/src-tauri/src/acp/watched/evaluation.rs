@@ -19,6 +19,26 @@ struct Sample {
     prepare_us: u128,
 }
 
+fn read_input(prompt: &str, case: &Case) -> Vec<Value> {
+    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    assert_eq!(input["question"], case.question);
+    assert_eq!(input["current"], json!([1, 2]));
+    assert_eq!(
+        input["columns"],
+        json!(["ref", "season", "episode", "afterAnchor", "quote"])
+    );
+    assert_eq!(input.as_object().unwrap().len(), 4);
+    let cues: Vec<(String, u32, u32, bool, String)> =
+        serde_json::from_value(input["cues"].clone()).unwrap();
+    cues.into_iter()
+        .map(|(key, season, episode, after, quote)| {
+            json!({
+                "ref":key,"season":season,"episode":episode,"afterAnchor":after,"quote":quote
+            })
+        })
+        .collect()
+}
+
 impl Sample {
     fn prepare(f: &Fixture, case: &Case) -> Self {
         let started = Instant::now();
@@ -50,12 +70,11 @@ impl Sample {
             refs.insert(p, key.to_owned());
         }
         assert!(!prompt.contains("档案可见") && !prompt.contains("经用户修正"));
-        let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
-        assert_eq!(input["question"], case.question);
         let mut initial = Points::new();
-        for cue in input["cues"].as_array().unwrap() {
+        for cue in read_input(&prompt, case) {
             let p = points[cue["ref"].as_str().unwrap()];
-            check_line(cue, p);
+            check_line(&cue, p);
+            assert!(initial.last().is_none_or(|last| *last < p));
             assert!(initial.insert(p));
         }
         assert_eq!(initial.len(), 96);
@@ -71,23 +90,30 @@ impl Sample {
 
     // Probes are predeclared, independent of ranking and expected positions.
     // Keep every match (even the wrong character) and its requested context.
-    fn supplement(&self, case: &Case) -> (Points, usize, u128) {
+    fn supplement(&self, case: &Case, combine: bool) -> (Points, usize, u128) {
+        let inline = combine
+            && (1..=dawnsight_core::tool_contract::WATCHED_SEARCH_MAX_CONTEXT_LINES)
+                .contains(&case.radius);
         let started = Instant::now();
         let mut calls = 0;
         let mut rows = Vec::new();
         let mut offset = 0;
         loop {
-            let page = self
-                .catalog
-                .lookup(
-                    TOOL_SEARCH_WATCHED,
-                    json!({"query":case.probe,"offset":offset,"limit":1}),
-                )
-                .unwrap();
+            let mut args = json!({"query":case.probe,"offset":offset,"limit":1});
+            if inline {
+                args["contextLines"] = json!(case.radius);
+            }
+            let page = self.catalog.lookup(TOOL_SEARCH_WATCHED, args).unwrap();
             calls += 1;
             for hit in page["cues"].as_array().unwrap() {
-                rows.push(hit.clone());
-                if case.radius > 0 {
+                if inline {
+                    let mut center = hit.clone();
+                    for key in ["before", "after"] {
+                        let context = center.as_object_mut().unwrap().remove(key).unwrap();
+                        rows.extend_from_slice(context.as_array().unwrap());
+                    }
+                    rows.push(center);
+                } else if case.radius > 0 {
                     let around = self
                         .catalog
                         .lookup(
@@ -96,7 +122,10 @@ impl Sample {
                         )
                         .unwrap();
                     calls += 1;
+                    assert!(around["cues"].as_array().unwrap().contains(hit));
                     rows.extend_from_slice(around["cues"].as_array().unwrap());
+                } else {
+                    rows.push(hit.clone());
                 }
             }
             let Some(next) = page["nextOffset"].as_u64() else {
@@ -107,7 +136,7 @@ impl Sample {
         }
         let lookup_us = started.elapsed().as_micros();
         let points: HashMap<_, _> = self.refs.iter().map(|(p, k)| (k.as_str(), *p)).collect();
-        let mut result = self.initial.clone();
+        let mut result = Points::new();
         for cue in rows {
             let p = points[cue["ref"].as_str().unwrap()];
             check_line(&cue, p);
@@ -190,6 +219,11 @@ impl Score {
 
 #[test]
 fn watched_evaluation_offline() {
+    use std::io::Write;
+    // Only this synthetic, offline fixture can export prompts for an external
+    // tokenizer. Never export a real question or overwrite an existing file.
+    let mut samples = std::env::var_os("DAWNSIGHT_WATCHED_FIXTURE_PROMPTS")
+        .map(|path| std::fs::File::create_new(path).unwrap());
     let mut first = Score::default();
     let mut supplemented = Score::default();
     let mut f = Fixture::new();
@@ -197,13 +231,26 @@ fn watched_evaluation_offline() {
     let mut audited = 0;
     let mut verified = 0;
     let mut blocked = 0;
+    let (mut separate_calls, mut combined_calls) = (0, 0);
     for case in CASES {
         if case.id == "corrected" {
             f.correct();
         }
         let sample = Sample::prepare(&f, case);
+        if let Some(file) = &mut samples {
+            writeln!(file, "{}", json!({"case":case.id,"prompt":sample.prompt})).unwrap();
+        }
         audited += sample.refs.len();
-        let (expanded, calls, lookup_us) = sample.supplement(case);
+        let (control, separate, _) = sample.supplement(case, false);
+        let (mut expanded, calls, lookup_us) = sample.supplement(case, true);
+        assert_eq!(
+            expanded, control,
+            "different supplemental evidence for {}",
+            case.id
+        );
+        separate_calls += separate;
+        combined_calls += calls;
+        expanded.extend(&sample.initial);
         let before = first.add(case, &sample.initial);
         let after = supplemented.add(case, &expanded);
         let targets = case.required.len();
@@ -211,7 +258,7 @@ fn watched_evaluation_offline() {
             "watched-eval {}",
             json!({"case":case.id,"targets":targets,"initial":before,
             "expanded":after,"new":expanded.len()-sample.initial.len(),"calls":calls,
-            "prepare_us":sample.prepare_us,"lookup_us":lookup_us})
+            "prompt_bytes":sample.prompt.len(),"prepare_us":sample.prepare_us,"lookup_us":lookup_us})
         );
         assert_eq!(after, targets, "{}", case.id);
         assert!(case
@@ -223,6 +270,9 @@ fn watched_evaluation_offline() {
             assert!(expanded
                 .difference(&sample.initial)
                 .all(|p| case.distractors.contains(p)));
+        }
+        if case.id == "pronoun" {
+            assert_eq!(before, targets);
         }
         if case.id == "witness" {
             assert_eq!(before, 1);
@@ -254,11 +304,12 @@ fn watched_evaluation_offline() {
         "watched-summary {}",
         json!({"initial":first,"expanded":supplemented,"verified_ranges":verified,
             "audited_catalog_rows":audited,"excluded":CASES.len()*2*fixture::LENGTH as usize-audited,
-            "blocked_stale_turns":blocked})
+            "blocked_stale_turns":blocked,"separate_calls":separate_calls,"combined_calls":combined_calls})
     );
     assert_eq!(blocked, CASES.len() - 1);
     assert_eq!(verified, supplemented.targets);
-    assert!(first.hits >= 10 && first.complete >= 6);
+    assert!(first.hits >= 11 && first.complete >= 7);
+    assert!(combined_calls < separate_calls);
     assert_eq!(supplemented.complete, supplemented.positive_cases);
     assert_eq!(supplemented.negative_cases, 3);
     assert!(supplemented.hits > first.hits);
@@ -284,11 +335,7 @@ fn seeded_watched_alias_recalls_cross_episode_target_into_initial_offer() {
     let case = CASES.iter().find(|c| c.id == "alias").unwrap();
     let has_target = |offer: &SeriesOffer| {
         let prompt = offer.prompt();
-        let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
-        assert_eq!(input["question"], case.question);
-        input["cues"]
-            .as_array()
-            .unwrap()
+        read_input(&prompt, case)
             .iter()
             .any(|cue| cue["quote"] == line((2, 21)))
     };

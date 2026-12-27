@@ -34,7 +34,7 @@ export function WorkspacePanelFrame({
         className,
       )}
     >
-      <header className="flex min-h-10 shrink-0 items-center justify-between gap-[var(--space-ui-2)] border-b border-border px-[var(--space-ui-3)] py-[var(--space-ui-3)]">
+      <header className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-1.5">
         <div className="flex min-w-0 items-center gap-[var(--space-ui-2)]">
           {icon ? <span className="shrink-0 text-muted-foreground">{icon}</span> : null}
           <div className="min-w-0">

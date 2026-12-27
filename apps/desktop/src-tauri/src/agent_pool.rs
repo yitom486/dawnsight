@@ -210,8 +210,7 @@ impl AgentSession<String, String, PoolBackendError> for InProcessAcpSession {
         if cancellation.is_cancelled() {
             return Err(PoolBackendError::Cancelled);
         }
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
+        let (updates, rx) = self.engine.updates();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let engine = self.engine.clone();
         let session_id = self.session_id.clone();
@@ -219,6 +218,7 @@ impl AgentSession<String, String, PoolBackendError> for InProcessAcpSession {
         let worker = std::thread::Builder::new()
             .name("acp-pool-prompt".into())
             .spawn(move || {
+                let _updates = updates;
                 engine.request_cancellable(
                     "session/prompt",
                     json!({
@@ -234,6 +234,7 @@ impl AgentSession<String, String, PoolBackendError> for InProcessAcpSession {
         let mut text = String::new();
         loop {
             if cancellation.is_cancelled() {
+                drop(rx);
                 cancel_flag.store(true, Ordering::SeqCst);
                 let _ = self.engine.request(
                     "session/cancel",
@@ -260,28 +261,10 @@ impl AgentSession<String, String, PoolBackendError> for InProcessAcpSession {
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if worker.is_finished() {
-                        while let Ok(note) = rx.try_recv() {
-                            if note.get("notification").and_then(Value::as_str)
-                                == Some("session/update")
-                            {
-                                for ev in crate::acp::updates::project_session_update(
-                                    note.get("params").unwrap_or(&Value::Null),
-                                ) {
-                                    if let crate::acp::AcpEvent::AgentMessage { text: chunk } = ev {
-                                        text.push_str(&chunk);
-                                    }
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        self.engine.clear_update_sink();
         let outcome = worker
             .join()
             .map_err(|_| PoolBackendError::Failed("pool prompt worker panicked".to_string()))?;

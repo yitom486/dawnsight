@@ -4,9 +4,24 @@ import {
   getSeekPreviewPercent,
   getSeekPreviewTimeMs,
   getSeekPreviewTooltipPercent,
+  neighboringTimes,
 } from "./seekPreview";
 
 describe("seek preview helpers", () => {
+  it("sizes the strip to the actual track, with conservative intervals for long films", () => {
+    expect(neighboringTimes(40_000, 449, 100_000, 90_000)).toEqual([]);
+    expect(neighboringTimes(40_000, 450, 100_000, 90_000)).toEqual([38_000, 42_000]);
+    expect(neighboringTimes(40_000, 705, 700_000, 90_000)).toEqual([35_000, 45_000]);
+    expect(neighboringTimes(40_000, 706, 7_200_000, 90_000)).toEqual([30_000, 50_000, 20_000, 60_000]);
+  });
+
+  it("never fills a side with future, negative, or end-of-file samples", () => {
+    expect(neighboringTimes(0, 780, 10_000, 1250)).toEqual([1000]);
+    expect(neighboringTimes(0, 780, 10_000, 1249)).toEqual([]);
+    expect(neighboringTimes(9000, 780, 10_000, 9999)).toEqual([8000, 7000]);
+    expect(neighboringTimes(5000, 780, 10_000, 4999)).toEqual([]);
+  });
+
   it("maps pointer positions to clamped media time", () => {
     const track = { left: 100, width: 400 };
 

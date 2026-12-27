@@ -1,31 +1,15 @@
-/**
- * Layout stacking (must keep):
- *
- *   AppShell
- *   ├─ header (+ ChatToggleButton: ★ + chat, parallel chrome)
- *   └─ main
- *      ├─ row
- *      │   ├─ player column (min-w-0 flex-1; hidden, not unmounted, while Settings is active)
- *      │   │   ├─ VideoSurface  ← ONLY this rect maps to libmpv HWND
- *      │   │   └─ PlayerBar     ← HTML only (transport / seek / volume)
- *      │   │   (fullscreen: pt-12 top strip + hover chrome above HWND)
- *      │   ├─ SettingsWorkspaceFrame ← Settings replaces the player workspace when non-fullscreen
- *      │   ├─ aside (sidebar)   ← playlist / transcript / notes / chapters / library
- *      │   └─ ChatDock           ← layout sibling; never overlays the HWND
- *      │   (sidebar 与 ChatDock 互斥出现，共用 RightPanelResizeHandle 调整宽度；
- *      │    宽度变化只引起 flex 重排，VideoSurface 的 ResizeObserver 会重新上报
- *      │    bounds，libmpv HWND 自动跟随，无需 Rust 侧改动)
-  *
- * Never put upward-opening menus or center dialogs on PlayerBar — HWND always
- * paints above WebView. Online media reading lives in the workspace rail;
- * URL open / download / resolve / login configuration stays under Settings.
- */
-
+/** Keep the native bounds reporter and track selection alive across workspace
+ * changes. AI can share a slot with the reader or take an additional column.
+ * URL input and authentication stay in the online settings workspace. */
 import { useEffect, useState } from "react";
+import { Button } from "@dawnsight/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@dawnsight/ui/collapsible";
+import { TrackControlsProvider } from "@/features/player/components/TrackControlButtons";
+import { TimelineMarkersProvider } from "@/features/player/components/TimelineMarkers";
+import { TimelinePanel } from "@/features/player/components/TimelinePanel";
 
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { AppShell } from "@/layouts/AppShell";
-import { FullscreenTopChrome } from "@/layouts/FullscreenTopChrome";
 import { WorkspacePanelFrame } from "@/layouts/WorkspacePanelFrame";
 import { WorkspaceRail, type WorkspaceRailItem } from "@/layouts/WorkspaceRail";
 import {
@@ -33,7 +17,7 @@ import {
 } from "@/layouts/SettingsWorkspaceFrame";
 import { ChatDock } from "@/features/acp/components/ChatDock";
 import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
-import { useRightPanelSize } from "@/layouts/useRightPanelSize";
+import { usePairedWorkspace, useRightPanelSize } from "@/layouts/useRightPanelSize";
 import { RightPanelResizeHandle } from "@/layouts/RightPanelResizeHandle";
 import { ChaptersPanel, useChapterProgressEvents } from "@/features/chapters";
 import { MediaInfoPanel } from "@/features/media";
@@ -49,7 +33,6 @@ import {
   TrackMenus,
   usePlayerEvents,
   usePlayerHotkeys,
-  usePlayerStore,
   useProgressPersistence,
   useSessionPersistence,
   useSessionRestore,
@@ -67,9 +50,12 @@ import {
   BookOpen,
   FileText,
   Globe,
+  Info,
   Layers3,
   Library,
+  ListTree,
   ListVideo,
+  PanelRightClose,
   Settings,
   StickyNote,
 } from "lucide-react";
@@ -79,6 +65,7 @@ export const WORKSPACE_RAIL_ITEMS: readonly WorkspaceRailItem[] = [
   { id: "transcript", label: "文稿", icon: FileText },
   { id: "notes", label: "笔记", icon: StickyNote },
   { id: "chapters", label: "章节", icon: Layers3 },
+  { id: "timeline", label: "时间轴", icon: ListTree },
   { id: "story", label: "剧情档案", icon: BookOpen },
   { id: "library", label: "媒体库", icon: Library },
   { id: "online", label: "在线媒体", icon: Globe },
@@ -113,28 +100,42 @@ function SidebarTabPanel({
       return <PlaylistPanel />;
     case "transcript":
       return (
-        <>
-          <PanelErrorBoundary
-            scope="sidebar:transcript-media"
-            panelLabel="媒体信息"
-            className="relative z-20 shrink-0"
-          >
-            <MediaInfoPanel />
-          </PanelErrorBoundary>
-          <PanelErrorBoundary
-            scope="sidebar:transcript-tracks"
-            panelLabel="音轨/字幕"
-            className="relative z-20 shrink-0"
-          >
-            <TrackMenus />
-          </PanelErrorBoundary>
-          <TranscriptPanel onOpenResearch={onOpenResearch} />
-        </>
+        <TranscriptPanel
+          onOpenResearch={onOpenResearch}
+          trackControls={
+            <Collapsible className="shrink-0">
+              <PanelErrorBoundary scope="sidebar:transcript-tracks" panelLabel="音轨/字幕">
+                <TrackMenus>
+                  <CollapsibleTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="ml-auto size-7 text-muted-foreground aria-expanded:text-ai"
+                        aria-label="媒体信息"
+                        title="媒体信息"
+                      />
+                    }
+                  >
+                    <Info />
+                  </CollapsibleTrigger>
+                </TrackMenus>
+              </PanelErrorBoundary>
+              <CollapsibleContent className="max-h-32 overflow-auto">
+                <PanelErrorBoundary scope="sidebar:transcript-media" panelLabel="媒体信息">
+                  <MediaInfoPanel />
+                </PanelErrorBoundary>
+              </CollapsibleContent>
+            </Collapsible>
+          }
+        />
       );
     case "notes":
       return <NotesPanel />;
     case "chapters":
       return <ChaptersPanel />;
+    case "timeline":
+      return <TimelinePanel />;
     case "story":
       return <StoryArchivePanel />;
     case "library":
@@ -149,6 +150,14 @@ function SidebarTabPanel({
 }
 
 export default function App() {
+  return (
+    <TimelineMarkersProvider>
+      <PlayerWorkspace />
+    </TimelineMarkersProvider>
+  );
+}
+
+function PlayerWorkspace() {
   usePlayerEvents();
   usePlayerHotkeys();
   useProgressPersistence();
@@ -160,16 +169,19 @@ export default function App() {
   useChapterProgressEvents();
 
   const fullscreen = useUiStore((s) => s.fullscreen);
-  const underlay = Boolean(usePlayerStore((s) => s.underlay));
   const sidebarTab = useUiStore((s) => s.sidebarTab);
+  const sidebarOpen = useUiStore((s) => s.sidebarOpen);
+  const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
   const setSidebarTab = useUiStore((s) => s.setSidebarTab);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
   const closeChat = useChatUiStore((s) => s.closeChat);
-  const panelSize = useRightPanelSize(fullscreen);
+  const paired = usePairedWorkspace();
+  const { horizontalRail, chat: pairedChatSize, ...panelSize } = useRightPanelSize(fullscreen, paired);
   const [settingsCategory, setSettingsCategory] =
     useState<SettingsCategoryId>("playback");
   const settingsWorkspace = isSettingsWorkspace(fullscreen, sidebarTab);
-  const showRightPanel = !settingsWorkspace && (!fullscreen || chatOpen);
+  const showSidebar = !settingsWorkspace && !fullscreen && sidebarOpen && (!chatOpen || paired);
+  const showRightPanel = showSidebar || (!settingsWorkspace && chatOpen);
   const playerWorkspace = shouldRenderPlayerWorkspace(fullscreen, sidebarTab);
   const activeTab = WORKSPACE_RAIL_ITEMS.find((tab) => tab.id === sidebarTab);
 
@@ -179,9 +191,16 @@ export default function App() {
     if (settingsWorkspace) closeChat();
   }, [closeChat, settingsWorkspace]);
 
+  // Escape, the fullscreen toggle and other chat entry points all close the
+  // same dock. Once closed, a new chat request should use the ordinary layout.
+  useEffect(() => {
+    if (!chatOpen && useUiStore.getState().paired) setSidebarOpen(true);
+  }, [chatOpen, setSidebarOpen]);
+
   // Composition-layer only: jump to the existing online settings category.
   // Closing the chat follows the existing settings-workspace rule above.
   const openOnlineSettings = () => {
+    if (fullscreen) void useUiStore.getState().setFullscreen(false);
     setSettingsCategory("online");
     setSidebarTab("settings");
   };
@@ -190,92 +209,112 @@ export default function App() {
     <TooltipProvider delay={400}>
       {/* Tooltip delay is configured centrally for the desktop shell. */}
       <AppShell>
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+        <TrackControlsProvider>
+          <div className={cn("relative flex min-h-0 flex-1 overflow-hidden", horizontalRail && "flex-col")}>
             {!fullscreen ? (
               <WorkspaceRail
                 items={WORKSPACE_RAIL_ITEMS}
-                activeTab={sidebarTab}
-                onSelect={setSidebarTab}
+                horizontal={horizontalRail}
+                paired={paired}
+                activeTab={showSidebar || settingsWorkspace ? sidebarTab : null}
+                onSelect={(tab) => {
+                  if (showSidebar && tab === sidebarTab) setSidebarOpen(false);
+                  else setSidebarTab(tab);
+                }}
               />
             ) : null}
-
-            {/* Keep one bounds reporter across workspace switches. A remount
-                creates a second queue whose hide can race an older show. */}
-            <div
-              className={cn(
-                "relative z-0 min-h-0 min-w-0 flex-1 flex-col",
-                playerWorkspace ? "flex" : "hidden",
-              )}
-              aria-hidden={!playerWorkspace || undefined}
-            >
-              <PanelErrorBoundary
-                scope="playback"
-                panelLabel="播放区域"
-                className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-              >
-                <div
-                  className={cn(
-                    "relative flex min-h-0 min-w-0 flex-1 flex-col",
-                    fullscreen && !underlay && "pt-12",
-                  )}
-                >
-                  {fullscreen ? <FullscreenTopChrome /> : null}
-                  <VideoSurface />
-                  <CompanionBar />
-                  <PlayerBar />
-                </div>
-              </PanelErrorBoundary>
-            </div>
-
-            {settingsWorkspace ? (
-              <SettingsWorkspaceFrame
-                activeCategory={settingsCategory}
-                onCategoryChange={setSettingsCategory}
-                renderContent={(category) => (
-                  <SettingsContent category={category} />
+            <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden max-workspace:flex-col">
+              {/* Keep one bounds reporter across workspace switches. A remount
+                  creates a second queue whose hide can race an older show. */}
+              <div
+                className={cn(
+                  "relative z-0 min-h-0 min-w-0 flex-1 flex-col",
+                  playerWorkspace ? "flex" : "hidden",
                 )}
-              />
-            ) : null}
-
-            {showRightPanel ? (
-              <RightPanelResizeHandle {...panelSize} />
-            ) : null}
-
-            {!fullscreen && !chatOpen && !settingsWorkspace ? (
-              <WorkspacePanelFrame
-                title={activeTab?.label ?? "工作区"}
-                subtitle="与播放器并行的阅读面板"
-                icon={ActiveTabIcon ? <ActiveTabIcon className="size-3.5" /> : null}
-                className="max-w-[100vw] shrink-0"
-                style={{ width: panelSize.width }}
+                aria-hidden={!playerWorkspace || undefined}
               >
                 <PanelErrorBoundary
-                  scope={`sidebar:${sidebarTab}`}
-                  resetKey={sidebarTab}
-                  panelLabel={activeTab?.label ?? "面板"}
-                  className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                  scope="playback"
+                  panelLabel="播放区域"
+                  className="relative flex min-h-0 min-w-0 flex-1 flex-col"
                 >
-                  <SidebarTabPanel
-                    tab={sidebarTab}
-                    onOpenOnlineSettings={openOnlineSettings}
-                    onOpenResearch={() => {
-                      setSettingsCategory("subtitle");
-                      setSidebarTab("settings");
-                    }}
-                  />
+                  <div
+                    className={cn(
+                      "group/cinema relative flex min-h-0 min-w-0 flex-1 flex-col",
+                      "has-[[data-seek-preview-placement=above]]:[--preview-clearance:calc(2.5rem+var(--preview-image-height,0px))]",
+                      "has-[[data-seek-frame]]:[--preview-image-height:clamp(4.5rem,14vh,6.75rem)]",
+                    )}
+                  >
+                    <VideoSurface onOpenOnline={openOnlineSettings} />
+                    <CompanionBar />
+                    <PlayerBar />
+                  </div>
                 </PanelErrorBoundary>
-              </WorkspacePanelFrame>
-            ) : null}
+              </div>
 
-            <div
-              className={showRightPanel ? "contents" : "hidden"}
-              aria-hidden={!showRightPanel || undefined}
-            >
-              <ChatDock hidden={!showRightPanel} width={panelSize.width} />
+              {settingsWorkspace ? (
+                <SettingsWorkspaceFrame
+                  activeCategory={settingsCategory}
+                  onCategoryChange={setSettingsCategory}
+                  renderContent={(category) => (
+                    <SettingsContent category={category} />
+                  )}
+                />
+              ) : null}
+
+              {showRightPanel ? (
+                <RightPanelResizeHandle {...panelSize} label={paired ? "调整阅读面板宽度" : undefined} />
+              ) : null}
+
+              {showSidebar ? (
+                <WorkspacePanelFrame
+                  title={activeTab?.label ?? "工作区"}
+                  icon={ActiveTabIcon ? <ActiveTabIcon className="size-4 text-ai" /> : null}
+                  actions={
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="size-7 text-muted-foreground"
+                      aria-label="收起工作区"
+                      onClick={() => setSidebarOpen(false)}
+                    >
+                      <PanelRightClose />
+                    </Button>
+                  }
+                  className="max-w-full shrink-0 max-workspace:h-[48%] max-workspace:w-full! max-workspace:border-t max-workspace:border-l-0"
+                  style={{ width: panelSize.width }}
+                >
+                  <PanelErrorBoundary
+                    scope={`sidebar:${sidebarTab}`}
+                    resetKey={sidebarTab}
+                    panelLabel={activeTab?.label ?? "面板"}
+                    className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                  >
+                    <SidebarTabPanel
+                      tab={sidebarTab}
+                      onOpenOnlineSettings={openOnlineSettings}
+                      onOpenResearch={() => {
+                        setSettingsCategory("subtitle");
+                        setSidebarTab("settings");
+                      }}
+                    />
+                  </PanelErrorBoundary>
+                </WorkspacePanelFrame>
+              ) : null}
+
+              {pairedChatSize && (
+                <RightPanelResizeHandle {...pairedChatSize} label="调整 AI 对话宽度" />
+              )}
+              <div
+                className={showRightPanel ? "contents" : "hidden"}
+                aria-hidden={!showRightPanel || undefined}
+              >
+                <ChatDock hidden={!showRightPanel} width={pairedChatSize?.width ?? panelSize.width} />
+              </div>
             </div>
           </div>
-        </div>
+        </TrackControlsProvider>
       </AppShell>
     </TooltipProvider>
   );

@@ -1,8 +1,10 @@
 //! MCP tool handlers — read snapshot anchor and load heavy context on demand.
 
+mod change;
 mod chapter;
 mod context;
 pub(crate) mod media;
+mod seek;
 pub(crate) mod stills;
 pub(crate) mod story;
 #[cfg(test)]
@@ -17,9 +19,88 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tracing::{info, warn};
 
-use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
+use crate::executor::Cancellation;
+use crate::snapshot::{
+    read_snapshot_bundle, resolve_snapshot_path, ChapterTaskContext, DawnsightMcpSnapshot,
+    PromptAnchor, SessionPolicy,
+};
+use dawnsight_core::media_source::FileRevision;
 use dawnsight_subtitle::model::Transcript;
 use dawnsight_subtitle::SubtitleService;
+
+#[derive(PartialEq)]
+struct ChatTurn {
+    anchor: PromptAnchor,
+    session: Option<SessionPolicy>,
+    updated: u128,
+}
+
+impl ChatTurn {
+    fn local(snapshot: &DawnsightMcpSnapshot) -> Option<Self> {
+        if snapshot.online.is_some() {
+            return None;
+        }
+        Some(Self {
+            anchor: snapshot.anchor.clone()?,
+            session: snapshot.session.clone(),
+            updated: snapshot.updated_at_ms,
+        })
+    }
+
+    fn matches_context(&self, snapshot: &DawnsightMcpSnapshot) -> bool {
+        snapshot.online.is_none()
+            && snapshot.anchor.as_ref() == Some(&self.anchor)
+            && snapshot.session == self.session
+            && snapshot.updated_at_ms == self.updated
+    }
+}
+
+/// Identity shared by local chat caches and media deliveries. Always verify
+/// the live host snapshot before returning evidence, including on a cache hit.
+#[derive(PartialEq)]
+pub(crate) struct ChatScope {
+    turn: ChatTurn,
+    context: FileRevision,
+    media: FileRevision,
+    media_change: Option<(i64, i64)>,
+}
+
+impl ChatScope {
+    pub(crate) fn read(snapshot: &DawnsightMcpSnapshot) -> Option<Self> {
+        let turn = ChatTurn::local(snapshot)?;
+        let media = FileRevision::read(Path::new(&turn.anchor.media_path)).ok()?;
+        Some(Self {
+            context: FileRevision::read(&resolve_snapshot_path()?).ok()?,
+            media_change: change::stamp(&media.canonical),
+            media,
+            turn,
+        })
+    }
+
+    pub(crate) fn is_current(&self, snapshot: &DawnsightMcpSnapshot) -> bool {
+        read_snapshot_bundle(&self.context.canonical)
+            .is_ok_and(|(now, task)| task.is_none() && now == *snapshot)
+            && Self::read(snapshot).as_ref() == Some(self)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ChatHistory {
+    frames: stills::FrameHistory,
+    subtitles: transcript::TranscriptHistory,
+}
+
+impl ChatHistory {
+    /// Reserve the order before reading the file. No lock spans snapshot I/O.
+    pub(crate) fn observer(&self) -> impl FnOnce(Option<&DawnsightMcpSnapshot>) + '_ {
+        let observe = self.subtitles.observer();
+        move |snapshot| {
+            if let Some(order) = observe(snapshot) {
+                self.frames.observe(order, snapshot);
+            }
+        }
+    }
+}
 
 fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) {
@@ -42,7 +123,7 @@ pub fn handle_tool_call_with_context(
         name,
         args,
         media::AudioDeliveryMode::InlineAudio,
-        &AtomicBool::new(false),
+        &Cancellation::new(crate::executor::JobKind::Write),
         None,
     )
 }
@@ -53,11 +134,13 @@ pub(crate) fn handle_tool_call_with_delivery(
     name: &str,
     args: &Value,
     audio_delivery: media::AudioDeliveryMode,
-    cancel: &AtomicBool,
-    history: Option<&stills::FrameHistory>,
+    cancellation: &Cancellation,
+    history: Option<&ChatHistory>,
 ) -> Result<Value, String> {
     use dawnsight_core::tool_contract as contract;
+    let cancel = &cancellation.flag;
     check_cancelled(cancel)?;
+    let subtitles = history.map(|h| h.subtitles.request());
     let result = if name == contract::TOOL_PLAYBACK_CONTEXT {
         context::playback_context(snapshot)
     } else if name == contract::TOOL_LIBRARY_CONTEXT {
@@ -65,11 +148,16 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else if name == contract::TOOL_EPISODE_INDEX {
         context::episode_index(snapshot)
     } else if name == contract::TOOL_TRANSCRIPT_WINDOW {
-        transcript::transcript_window(snapshot, args)
+        transcript::transcript_window_with_cache(snapshot, args, subtitles.as_ref())
     } else if name == contract::TOOL_SEARCH_TRANSCRIPT {
-        crate::evidence::search_transcript(snapshot, args)
+        crate::evidence::search_transcript_with_hits(snapshot, args, subtitles.as_ref(), |_| {})
     } else if name == contract::TOOL_COLLECT_CHAPTER_EVIDENCE {
-        crate::evidence::collect_chapter_evidence(snapshot, args)
+        crate::evidence::collect_chapter_evidence_with_hits(
+            snapshot,
+            args,
+            subtitles.as_ref(),
+            |_| {},
+        )
     } else if name == contract::TOOL_EPISODE_TRANSCRIPT {
         transcript::episode_transcript(snapshot, chapter_task, args)
     } else if name == contract::TOOL_SUBTITLE_CUES || name == contract::TOOL_WRITE_SUBTITLE_TRACK {
@@ -81,7 +169,7 @@ pub(crate) fn handle_tool_call_with_delivery(
             transcript::write_subtitle_track(snapshot, args)
         }
     } else if name == contract::TOOL_CAPTURE_FRAMES {
-        stills::capture(snapshot, args, cancel, history)
+        stills::capture(snapshot, args, cancel, history.map(|h| &h.frames))
     } else if name == contract::TOOL_CAPTURE_VIDEO_CLIP {
         media::capture_video_clip_cancellable(snapshot, args, cancel)
     } else if name == contract::TOOL_CAPTURE_AUDIO_CLIP {
@@ -95,7 +183,7 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else if name == contract::TOOL_RECORD_STORY_MEMORY {
         story::record_story_memory(snapshot, chapter_task, args)
     } else if name == contract::TOOL_SEEK_PLAYBACK {
-        media::seek_playback(snapshot, args, cancel)
+        seek::seek_playback(snapshot, args, cancellation)
     } else if name == contract::TOOL_PROPOSE_ANNOTATION {
         if !video_annotations_enabled(snapshot) {
             Err("该工具未对当前会话开放".to_string())
@@ -121,6 +209,9 @@ pub(crate) fn handle_tool_call_with_delivery(
     } else {
         Err(format!("Unknown tool: {name}"))
     };
+    if let Some(subtitles) = subtitles {
+        subtitles.finish(snapshot, || cancel.load(Ordering::Acquire))?;
+    }
     match result.as_ref() {
         Ok(_) => {
             info!(tool = name, "dawnsight MCP tool executed successfully");
@@ -221,8 +312,17 @@ pub(super) fn resolve_paths(anchor: &PromptAnchor) -> Result<(PathBuf, PathBuf),
     Ok((root, media_path))
 }
 
+// The entire text block enters the Agent's context. Omit JSON formatting
+// whitespace while preserving every character inside the original strings.
+fn json_text<T: Serialize>(payload: &T) -> Result<String, String> {
+    serde_json::to_string(payload).map_err(|error| {
+        warn!(%error, "failed to encode MCP tool result");
+        "无法生成查询结果，请重试".to_owned()
+    })
+}
+
 pub(crate) fn text_result<T: Serialize>(payload: &T) -> Result<Value, String> {
-    let text = serde_json::to_string_pretty(payload).map_err(|error| error.to_string())?;
+    let text = json_text(payload)?;
     Ok(json!({
         "content": [{ "type": "text", "text": text }],
         "isError": false
@@ -241,7 +341,9 @@ use chapter::chapter_evidence_result;
 #[cfg(test)]
 use context::{aggregate_entity_timeline, entity_timeline, playback_context, EpisodeScanInput};
 #[cfg(test)]
-use media::{audio_marks, parse_capture_mode, parse_scene_threshold, seek_playback};
+use media::{audio_marks, parse_capture_mode, parse_scene_threshold};
+#[cfg(test)]
+use seek::seek_playback;
 #[cfg(test)]
 use stills::capture_frame_tool;
 #[cfg(test)]

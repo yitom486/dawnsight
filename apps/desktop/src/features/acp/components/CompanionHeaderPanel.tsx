@@ -16,11 +16,13 @@ import { WatchFeedView } from "./WatchFeedView";
 const STORAGE_KEY = "dawnsight-companion-header-expanded-v2";
 
 function readInitialExpanded(): boolean {
+  // In the stacked layout the composer shares the space below the video.
+  const defaultExpanded = window.innerWidth >= 710 && window.innerHeight >= 540;
   try {
-    // 手风琴默认展开；只有用户明确收起过才保持收起。
-    return localStorage.getItem(STORAGE_KEY) !== "0";
+    const preference = localStorage.getItem(STORAGE_KEY);
+    return preference === null ? defaultExpanded : preference === "1";
   } catch {
-    return true;
+    return defaultExpanded;
   }
 }
 
@@ -32,7 +34,7 @@ type Props = {
 
 /**
  * 置顶的观剧助手手风琴：观剧流上下文 + 快捷操作收进一个
- * 可展开/收缩的块，默认展开为完整面板，右端 - 收起为单行，不属于下方聊天滚动流。
+ * 可展开/收缩的块，小窗口首次打开时收起为单行，不属于下方聊天滚动流。
  * 自由聊天就是直接在输入框提问，不再有单独的模式切换。
  */
 export function CompanionHeaderPanel({

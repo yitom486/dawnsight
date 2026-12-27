@@ -527,10 +527,12 @@ impl Lease {
     ) -> Result<String, AcpError> {
         self.check()?;
         let engine = &self.1.engine;
-        let (tx, rx) = mpsc::channel();
-        engine.set_update_sink(tx);
-        let result = std::thread::scope(|scope| {
-            let worker = scope.spawn(run);
+        let (updates, rx) = engine.updates();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let _updates = updates;
+                run()
+            });
             let catalog_path = evidence
                 .as_ref()
                 .map(|dir| dawnsight_mcp::snapshot_path_for_cwd(dir.path()));
@@ -542,6 +544,7 @@ impl Lease {
                 catalog_path.as_deref().zip(frames),
                 analysis,
             );
+            drop(rx);
             // Revoke new lookups before waiting for cancellation or teardown.
             let cleanup = evidence.map(tempfile::TempDir::close).transpose();
             if output.is_err() {
@@ -575,9 +578,7 @@ impl Lease {
             done?;
             self.check()?;
             Ok(text)
-        });
-        engine.clear_update_sink();
-        result
+        })
     }
 
     fn close_session(&self, session: &Mutex<Option<String>>) -> bool {
@@ -738,10 +739,9 @@ impl Lease {
         let mut advertised = config::response_options(&opened)?;
         if let Some(selection) = settings.model_selection() {
             if !selection.model_id.is_empty() {
-                if !analysis
-                    || advertised.current_model_id.as_deref() != Some(selection.model_id.as_str())
-                {
-                    let params = json!({"sessionId":id,"configId":config::model_config_id(&advertised),"value":selection.model_id});
+                let key = config::model_config_id(&advertised);
+                if !config::confirmed(&opened, key, &selection.model_id) {
+                    let params = json!({"sessionId":id,"configId":key,"value":selection.model_id});
                     model_response = request("session/set_config", params)?;
                     negotiated = &model_response;
                     advertised = config::response_options(negotiated)?;
@@ -755,7 +755,9 @@ impl Lease {
                 }
             }
             if let Some(effort) = selection.reasoning_effort {
-                if let Some(key) = config::effort_config_id(&advertised, &effort) {
+                if let Some(key) = config::effort_config_id(&advertised, &effort)
+                    .filter(|key| !config::confirmed(negotiated, key, &effort))
+                {
                     effort_response = request(
                         "session/set_config",
                         json!({"sessionId":id,"configId":key,"value":effort}),
@@ -976,6 +978,60 @@ mod evaluation;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_questions_only_set_unconfirmed_controls() {
+        use super::super::latency_tests::{fixture_calls, fixture_profiles};
+        for (model, effort, expected) in [
+            ("fixture-model", "high", vec![]),
+            ("fixture-model-2", "medium", vec!["model"]),
+            ("fixture-model-2", "max", vec!["model", "effort"]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("peer.jsonl");
+            let profiles = fixture_profiles(&log);
+            let turns = Arc::new(Turns::default());
+            let lease = turns.begin_question("test".into(), &profiles).unwrap();
+            let session = Mutex::default();
+            let settings = AcpClientSettings {
+                model_id: Some(model.into()),
+                reasoning_effort: Some(effort.into()),
+                ..Default::default()
+            };
+            // The local ACP peer records the advertised server without launching it.
+            let result = lease.exchange(
+                &session,
+                || {
+                    lease.run_prompt(
+                        dir.path(),
+                        &profiles.profiles[0],
+                        &settings,
+                        PrivatePrompt {
+                            text: "fixture".into(),
+                            images: vec![],
+                            sound: None,
+                        },
+                        Some(json!({"name":SERVER, "command":"fixture-mcp", "args":[]})),
+                        &session,
+                        false,
+                    )
+                },
+                None,
+                None,
+                false,
+            );
+            lease.disconnect(&session, false);
+            assert_eq!(result.unwrap(), "ENGINE_OK");
+            let calls = fixture_calls(&log);
+            let writes: Vec<_> = calls
+                .iter()
+                .filter(|c| c["method"] == "session/set_config_option")
+                .map(|c| c["params"]["configId"].as_str().unwrap())
+                .collect();
+            assert_eq!(writes, expected);
+        }
+    }
+
     #[test]
     fn only_interleaved_reads_from_our_server_are_accepted() {
         let mut calls = Calls::default();

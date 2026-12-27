@@ -1413,12 +1413,18 @@ export function AcpPanel() {
     ],
   );
 
+  const welcomeTitle = currentFile ? "想问哪一段？" : "开始对话";
   const welcomeNode = (
-    <ChatEmptyState
-      className="my-auto"
-      title="快捷操作的完整回答会显示在这里"
-      description="也可以直接输入问题。"
-    />
+    <>
+      <ChatEmptyState
+        className="my-auto max-workspace:hidden @max-[340px]/chat-dock:hidden"
+        title={welcomeTitle}
+        description={currentFile ? "可以从文稿选一句提问，也可以直接输入问题。" : "打开视频后，还可以结合字幕提问。"}
+      />
+      <p className="my-auto text-center text-sm text-muted-foreground workspace:@[340px]/chat-dock:hidden">
+        {welcomeTitle}
+      </p>
+    </>
   );
 
   const bannerNode = connection.sessionBanner ? (
@@ -1586,24 +1592,24 @@ export function AcpPanel() {
             onPurgeEmpty={() => void history.purgeEmptyConversations()}
           />
         </ChatColumn>
-
-        <CompanionHeaderPanel
-          onSelectTask={selectCompanionTask}
-          onAssistantAction={onAssistantAction}
-          quickActionsDisabled={
-            !currentFile ||
-            !available ||
-            connection.connectionState !== "connected" ||
-            composerBusy
-          }
-        />
       </div>
+
+      <CompanionHeaderPanel
+        onSelectTask={selectCompanionTask}
+        onAssistantAction={onAssistantAction}
+        quickActionsDisabled={
+          !currentFile ||
+          !available ||
+          connection.connectionState !== "connected" ||
+          composerBusy
+        }
+      />
 
       <div
         id="companion-panel-watch-feed-chat"
         role="region"
         aria-label="观剧流对话"
-        className="flex min-h-0 flex-1 flex-col"
+        className="flex min-h-72 flex-1 flex-col max-workspace:min-h-56"
       >
         <ChatThread
           key={JSON.stringify([activeProfileId, sessionCwd, viewportEpoch])}

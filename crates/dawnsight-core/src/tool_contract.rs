@@ -42,6 +42,9 @@ pub const TOOL_UPDATE_CHAPTER_DRAFT: &str = "dawnsight_update_chapter_draft";
 pub const TOOL_FINALIZE_CHAPTER_TASK: &str = "dawnsight_finalize_chapter_task";
 
 pub const TOOL_SEARCH_WATCHED: &str = "dawnsight_search_watched";
+/// Optional contextLines on a watched keyword search. Defaults to no extra
+/// fields. Positive values add before/after cues in the same watched span.
+pub const WATCHED_SEARCH_MAX_CONTEXT_LINES: usize = 2;
 pub const TOOL_WATCHED_FRAME: &str = "dawnsight_watched_frame";
 pub const TOOL_WATCHED_CONTEXT: &str = "dawnsight_watched_context";
 

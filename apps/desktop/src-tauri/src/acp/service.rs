@@ -178,6 +178,10 @@ impl AcpService {
         self.busy.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn prompt_active(&self) -> bool {
+        self.is_busy() && !self.cancel.load(Ordering::SeqCst)
+    }
+
     fn lock_busy(&self) -> Result<BusyGuard<'_>, AcpError> {
         if self
             .busy
@@ -572,19 +576,15 @@ impl AcpService {
         params: Value,
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<Value, AcpError> {
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
+        let (updates, rx) = self.engine.updates();
         std::thread::scope(|scope| {
-            let worker = scope.spawn(|| self.engine.call(method, params));
-            while !worker.is_finished() {
-                if let Ok(note) = rx.recv_timeout(Duration::from_millis(50)) {
-                    self.route_notification(&note, on_event);
-                }
-            }
-            while let Ok(note) = rx.try_recv() {
+            let worker = scope.spawn(move || {
+                let _updates = updates;
+                self.engine.call(method, params)
+            });
+            for note in rx {
                 self.route_notification(&note, on_event);
             }
-            self.engine.clear_update_sink();
             worker
                 .join()
                 .map_err(|_| AcpError::internal(Some("ACP worker panicked")))?
@@ -598,11 +598,12 @@ impl AcpService {
         profile: &super::model::AgentProfileInput,
         resume_session_id: Option<&str>,
         resumed_prompt_revision: Option<&str>,
-        mcp_servers: Value,
+        mut mcp_servers: Value,
         code_mode: super::settings::CodeModePreference,
         model_selection: Option<super::model::AcpSessionModelSelection>,
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<LiveSession, AcpError> {
+        super::adapter::configure_chat_display(&mut mcp_servers, resume_session_id);
         let result = self.call_with_updates(
             "session/open",
             json!({
@@ -630,62 +631,15 @@ impl AcpService {
             .get("restoreMethod")
             .and_then(Value::as_str)
             .unwrap_or("new");
-        let mut model_options = Some(super::config::response_options(&result)?);
-        // Apply the requested model before the first prompt.
-        if let Some(selection) = model_selection.as_ref() {
-            if !selection.model_id.trim().is_empty() {
-                on_event(AcpEvent::Progress {
-                    message: format!("正在切换模型到 {}…", selection.model_id),
-                });
-                let config_id = model_options
-                    .as_ref()
-                    .map(super::config::model_config_id)
-                    .unwrap_or("model");
-                let response = self.engine.call(
-                    "session/set_config",
-                    json!({
-                        "sessionId": session_id, "configId": config_id, "value": selection.model_id,
-                    }),
-                );
-                match response {
-                    Ok(response) => {
-                        model_options = super::config::response_options(&response)
-                            .ok()
-                            .or(model_options)
-                    }
-                    Err(error) => {
-                        tracing::warn!(details = ?error.details, "model pre-selection failed; continuing")
-                    }
-                }
-            }
-            if let Some(effort) = selection
-                .reasoning_effort
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-                .filter(|value| {
-                    model_options
-                        .as_ref()
-                        .and_then(|options| super::config::effort_config_id(options, value))
-                        .is_some()
-                })
-            {
-                match self.engine.call(
-                    "session/set_config",
-                    json!({
-                        "sessionId": session_id,
-                        "configId": model_options.as_ref().and_then(|options| super::config::effort_config_id(options, effort)),
-                        "value": effort,
-                    }),
-                ) {
-                    Ok(response) => {
-                        model_options = super::config::response_options(&response).ok().or(model_options);
-                    }
-                    Err(error) => {
-                        tracing::warn!(details = ?error.details, "effort pre-selection failed; continuing");
-                    }
-                }
-            }
-        }
+        let selection = model_selection.as_ref();
+        let model_options = Some(super::config::apply_initial_options(
+            &self.engine,
+            &session_id,
+            &result,
+            selection.map(|s| s.model_id.as_str()),
+            selection.and_then(|s| s.reasoning_effort.as_deref()),
+            on_event,
+        )?);
         let resume = session_restore_outcome(&result, resume_session_id);
         let saved_prompt_revision = if resume == Some(ResumeOutcome::Resumed) {
             resumed_prompt_revision.map(str::to_string)
@@ -1173,14 +1127,14 @@ impl AcpService {
             .iter()
             .map(|image| json!({ "mimeType": image.mime_type, "data": image.data }))
             .collect();
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
+        let (updates, rx) = self.engine.updates();
         let engine = self.engine.clone();
         let session_id = session.session_id.clone();
         let cancel_flag = std::sync::Arc::clone(&self.cancel);
         let worker = std::thread::Builder::new()
             .name("acp-engine-prompt".into())
             .spawn(move || {
+                let _updates = updates;
                 engine.request_cancellable(
                     "session/prompt",
                     json!({
@@ -1199,42 +1153,25 @@ impl AcpService {
             && session.engine_gen == self.engine.generation();
         let mut steering_lease = None;
         let mut full_text = super::turn::Reply::new(&session.session_id);
-        let mut finished = false;
-        while !finished {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(note) => {
-                    if can_steer
-                        && steering_lease.is_none()
-                        && !worker.is_finished()
-                        && confirms_live_turn(&note, &session.session_id)
-                    {
-                        steering_lease = self
-                            .steering
-                            .begin(session.session_id.clone(), session.engine_gen);
-                        if let Some(lease) = steering_lease.as_ref() {
-                            on_event(AcpEvent::SteeringReady {
-                                turn_token: lease.token.clone(),
-                            });
-                        }
-                    }
-                    self.route_notification_text(&note, &mut on_event, &mut full_text);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if worker.is_finished() {
-                        while let Ok(note) = rx.try_recv() {
-                            self.route_notification_text(&note, &mut on_event, &mut full_text);
-                        }
-                        finished = true;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    finished = true;
+        for note in rx {
+            if can_steer
+                && steering_lease.is_none()
+                && !worker.is_finished()
+                && confirms_live_turn(&note, &session.session_id)
+            {
+                steering_lease = self
+                    .steering
+                    .begin(session.session_id.clone(), session.engine_gen);
+                if let Some(lease) = steering_lease.as_ref() {
+                    on_event(AcpEvent::SteeringReady {
+                        turn_token: lease.token.clone(),
+                    });
                 }
             }
+            self.route_notification_text(&note, &mut on_event, &mut full_text);
         }
         let full_text = full_text.text;
         drop(steering_lease);
-        self.engine.clear_update_sink();
         let response = worker
             .join()
             .map_err(|_| AcpError::internal(Some("prompt worker thread panicked")))?;
@@ -1784,8 +1721,7 @@ impl AcpService {
                 ..Default::default()
             },
         );
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
+        let (updates, rx) = self.engine.updates();
         let engine = self.engine.clone();
         let params = json!({
             "method": "session/load",
@@ -1797,13 +1733,16 @@ impl AcpService {
         });
         let worker = std::thread::Builder::new()
             .name("acp-engine-load".into())
-            .spawn(move || engine.call("agent/request", params))
+            .spawn(move || {
+                let _updates = updates;
+                engine.call("agent/request", params)
+            })
             .map_err(|_| AcpError::internal(Some("spawn load worker failed")))?;
         let deadline =
             std::time::Instant::now() + Duration::from_secs(LOAD_TRANSCRIPT_TIMEOUT_SECS);
         let mut projector = LoadTranscriptProjector::default();
         let mut load_error: Option<AcpError> = None;
-        while !worker.is_finished() {
+        loop {
             if self.cancel.load(Ordering::SeqCst) {
                 load_error = Some(AcpError::cancelled());
                 break;
@@ -1818,10 +1757,8 @@ impl AcpService {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        while let Ok(note) = rx.try_recv() {
-            projector.push(&note);
-        }
-        self.engine.clear_update_sink();
+        // A cancelled load can still stream history while its RPC winds down.
+        drop(rx);
         let response = worker
             .join()
             .map_err(|_| AcpError::internal(Some("load worker thread panicked")))?;

@@ -3,6 +3,8 @@ use crate::{PromptAnchor, SessionPolicy};
 use serde_json::json;
 use std::{fs, path::PathBuf};
 
+mod followup;
+
 struct Fixture {
     dir: PathBuf,
     snapshot: DawnsightMcpSnapshot,
@@ -505,6 +507,37 @@ fn omission_messages_are_safe_to_display() {
 }
 
 #[test]
+fn chat_offer_limits_only_complete_eligible_cues_and_preserves_source_order() {
+    let mut f = Fixture::new("dense");
+    let anchor = f.snapshot.anchor.as_mut().unwrap();
+    anchor.position_ms = 45_000;
+    anchor.duration_ms = Some(60_000);
+    let mut track = String::new();
+    for i in 1..=46 {
+        let text = if i == 43 {
+            "长".repeat(500)
+        } else {
+            format!("台词{i}")
+        };
+        track.push_str(&format!(
+            "{i}\n00:00:{i:02},000 --> 00:00:{i:02},900\n{text}\n\n"
+        ));
+    }
+    fs::write(f.dir.join("episode.srt"), track).unwrap();
+    let offer = ReplayOffer::prepare(&f.snapshot, &f.active).unwrap();
+    assert!(!offer.hint.contains("台词1"));
+    assert!(!offer.hint.contains("episode.srt"));
+    let starts: Vec<_> = offer
+        .hint
+        .split_whitespace()
+        .skip(1)
+        .map(|pair| pair.split_once('=').unwrap().0.parse::<u64>().unwrap())
+        .collect();
+    let expected: Vec<_> = (12..=44).filter(|i| *i != 43).map(|i| i * 1000).collect();
+    assert_eq!(starts, expected);
+}
+
+#[test]
 fn chat_offer_binds_only_this_turn_and_rechecks_selection() {
     let f = Fixture::new("chat");
     let offer = ReplayOffer::prepare(&f.snapshot, &f.active).unwrap();
@@ -551,6 +584,39 @@ fn no_replay_from_plain_time_unclosed_or_unreachable_card() {
     }
 }
 
+// Decode the public prompt exactly as a reader following its columns would.
+// Preserve the field-level assertions shared by single and multi-episode cases.
+fn watched_input(prompt: &str) -> Value {
+    assert!(
+        prompt.starts_with("Dawnsight watched-dialogue.v4\n")
+            || prompt.starts_with("Dawnsight watched-visual.v2\n")
+    );
+    let mut input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    let series = input.get("current").is_some();
+    let columns = if series {
+        vec!["ref", "season", "episode", "afterAnchor", "quote"]
+    } else {
+        vec!["ref", "afterAnchor", "quote"]
+    };
+    assert_eq!(input["columns"], json!(columns));
+    assert_eq!(input.as_object().unwrap().len(), if series { 4 } else { 3 });
+    for cue in input["cues"].as_array_mut().unwrap() {
+        let row = cue.as_array().unwrap();
+        assert_eq!(row.len(), columns.len());
+        let mut line = serde_json::Map::new();
+        for (name, field) in columns.iter().zip(row) {
+            assert!(match *name {
+                "ref" | "quote" => field.is_string(),
+                "afterAnchor" => field.is_boolean(),
+                _ => field.is_u64(),
+            });
+            line.insert((*name).to_owned(), field.clone());
+        }
+        *cue = Value::Object(line);
+    }
+    input
+}
+
 fn watched_offer(f: &Fixture, mode: WatchMode) -> WatchedOffer {
     let mut db = dawnsight_library::Database::open_in_memory().unwrap();
     db.record_playback([
@@ -593,13 +659,44 @@ fn watched_prompt_filters_before_numbering_and_preserves_anchor_on_rewatch() {
     let rewatch = watched_offer(&f, WatchMode::Rewatch);
     let prompt = rewatch.prompt();
     assert!(!prompt.contains("我没到场"));
-    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    let input: Value = watched_input(&prompt);
     assert_eq!(input["cues"][1]["quote"], "未来台词");
     let answer = json!({"refs":[input["cues"][1]["ref"]]}).to_string();
     assert!(strict.select(&f.active, &answer).is_err());
     let (_, plan) = rewatch.select(&f.active, &answer).unwrap().unwrap();
     assert_eq!(plan.anchor_ms(), 6500);
     assert_eq!(plan.recheck(&f.active, None).unwrap(), [(6900, 7200)]);
+    fs::write(f.dir.join("episode.srt"), "").unwrap();
+    assert!(plan.recheck(&f.active, None).is_err());
+}
+
+#[test]
+fn watched_keyword_neighbors_keep_their_own_proof_and_require_a_live_track() {
+    let f = Fixture::new("combined-search");
+    fs::write(f.dir.join("episode.srt"),
+        "1\n00:00:05,000 --> 00:00:05,400\n第一句\n\n2\n00:00:05,400 --> 00:00:05,900\n暗号\n\n3\n00:00:05,900 --> 00:00:06,500\n第三句\n\n4\n00:00:06,900 --> 00:00:07,200\n未来台词\n").unwrap();
+    let mut offer = watched_offer(&f, WatchMode::Strict);
+    let catalog = offer.catalog().unwrap();
+    let result = catalog
+        .lookup(
+            TOOL_SEARCH_WATCHED,
+            json!({"query":"暗号","contextLines":2}),
+        )
+        .unwrap();
+    assert_eq!(result["total"], 1);
+    let hit = &result["cues"][0];
+    assert_eq!(hit["before"][0]["quote"], "第一句");
+    assert_eq!(hit["after"][0]["quote"], "第三句");
+    assert!(!result.to_string().contains("未来台词"));
+    let selection = json!({"refs":[hit["after"][0]["ref"],hit["before"][0]["ref"]]});
+    let (_, plan) = offer
+        .select(&f.active, &selection.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        plan.recheck(&f.active, None).unwrap(),
+        [(5900, 6500), (5000, 5400)]
+    );
     fs::write(f.dir.join("episode.srt"), "").unwrap();
     assert!(plan.recheck(&f.active, None).is_err());
 }
@@ -642,13 +739,13 @@ fn watched_series_keeps_clocks_separate_and_rechecks_interleaved_refs() {
     for forbidden in ["episode.mkv", "sidecar:", "我没到场", "未来台词", "startMs"] {
         assert!(!prompt.contains(forbidden));
     }
-    let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    let input: Value = watched_input(&prompt);
     let key = &input["cues"][0]["ref"];
     assert!(strict
         .select(&json!({"refs":[key,key]}).to_string())
         .is_err());
     let offer = SeriesOffer::new((1, 1), parts(WatchMode::Rewatch)).unwrap();
-    let input: Value = serde_json::from_str(offer.prompt().lines().last().unwrap()).unwrap();
+    let input: Value = watched_input(&offer.prompt());
     let c = &input["cues"];
     assert_eq!(c[0]["afterAnchor"], false);
     assert_eq!(c[2]["afterAnchor"], true);
@@ -692,10 +789,10 @@ fn watched_series_rejects_swapped_coordinates_and_guessed_refs_outside_the_budge
     let strict = |f: &Fixture| watched_offer(f, WatchMode::Strict);
     assert!(SeriesOffer::new((1, 6), vec![((1, 6), strict(&a)), ((1, 5), strict(&b))]).is_err());
     let first = strict(&a);
-    let original: Value = serde_json::from_str(first.prompt().lines().last().unwrap()).unwrap();
+    let original: Value = watched_input(&first.prompt());
     let guessed = &original["cues"][0]["ref"];
     let offer = SeriesOffer::new((1, 6), vec![((1, 5), first), ((1, 6), strict(&b))]).unwrap();
-    let input: Value = serde_json::from_str(offer.prompt().lines().last().unwrap()).unwrap();
+    let input: Value = watched_input(&offer.prompt());
     let cues = input["cues"].as_array().unwrap();
     assert_eq!(cues.len(), 96);
     assert_eq!(cues[0]["quote"], "第1句");

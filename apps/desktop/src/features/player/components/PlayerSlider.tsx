@@ -11,11 +11,13 @@ const PlayerSlider = React.forwardRef<
   React.ElementRef<typeof SliderPrimitive.Root>,
   SliderPrimitive.Root.Props & {
     orientation?: "horizontal" | "vertical";
+    tone?: "accent" | "neutral";
   }
 >(function PlayerSlider(
   {
     className,
     orientation = "horizontal",
+    tone = "accent",
     "aria-label": ariaLabel,
     "aria-valuetext": ariaValueText,
     ...props
@@ -37,21 +39,23 @@ const PlayerSlider = React.forwardRef<
       <SliderPrimitive.Control
         className={cn(
           "relative flex w-full touch-none select-none items-center data-[disabled]:opacity-50",
+          orientation === "horizontal" && "min-h-5",
           orientation === "vertical" && "h-full w-auto flex-col",
         )}
       >
         <SliderPrimitive.Track
           data-slot="slider-track"
           className={cn(
-            "relative grow overflow-hidden rounded-full bg-muted",
-            orientation === "horizontal" && "h-1.5 w-full",
+            "relative grow rounded-full bg-player-control-foreground/20",
+            orientation === "horizontal" && "h-1 w-full",
             orientation === "vertical" && "h-full w-1.5",
           )}
         >
           <SliderPrimitive.Indicator
             data-slot="slider-range"
             className={cn(
-              "absolute bg-playback-accent",
+              "absolute rounded-full",
+              tone === "accent" ? "bg-playback-accent" : "bg-player-control-foreground/85",
               orientation === "horizontal" && "h-full",
               orientation === "vertical" && "w-full",
             )}
@@ -61,7 +65,10 @@ const PlayerSlider = React.forwardRef<
             index={0}
             aria-label={ariaLabel}
             aria-valuetext={ariaValueText}
-            className="block size-3.5 shrink-0 rounded-full border border-playback-accent/50 bg-playback-accent shadow transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+            className={cn(
+              "block shrink-0 rounded-full shadow transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+              tone === "accent" ? "size-3 bg-playback-accent" : "size-2.5 bg-player-control-foreground",
+            )}
           />
         </SliderPrimitive.Track>
       </SliderPrimitive.Control>

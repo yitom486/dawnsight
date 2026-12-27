@@ -60,6 +60,38 @@ fn issue_ticket(
 }
 
 #[test]
+fn avc_high10_and_hevc_main10_present_frames_across_paused_seeks() {
+    let mut player = PlayerService::new();
+    let frames = player.attach_headless_alhazen_backend().unwrap();
+    for name in ["h264_10bit.mkv", "hevc_10bit.mp4"] {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        player
+            .open_source(
+                MediaSource::parse(&path).unwrap(),
+                None,
+                None,
+                None,
+                Some(0),
+                true,
+            )
+            .unwrap();
+        for ms in [0, 500, 100] {
+            if ms != 0 {
+                player.seek(ms).unwrap();
+            }
+            // A new clock position alone does not prove the sought frame was decoded.
+            poll_until(&mut player, &frames, Duration::from_secs(10), |p, _| {
+                p.snapshot().status == PlayerState::Paused
+                    && frames.current_frame().is_some_and(|frame| {
+                        frame.size() == (320, 240) && frame.pts() == Duration::from_millis(ms)
+                    })
+            });
+        }
+    }
+    player.shutdown();
+}
+
+#[test]
 fn watch_coverage_excludes_seek_skips_and_isolates_replay_spans() {
     let mut player = PlayerService::new();
     let frames = player.attach_headless_alhazen_backend().unwrap();

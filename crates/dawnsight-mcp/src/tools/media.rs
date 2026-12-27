@@ -1,3 +1,4 @@
+#[cfg(feature = "test-support")]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,6 +122,22 @@ pub(crate) fn video_clip(
     ]}))
 }
 
+#[cfg(feature = "test-support")]
+fn wait_for_capture_release(dir: &Path, cancel: &AtomicBool) -> Option<()> {
+    let pause = dir.join("pause-clip");
+    if pause.exists() {
+        fs::write(dir.join("clip-started"), []).ok()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while pause.exists() {
+            if cancel.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    Some(())
+}
+
 fn clip_bytes_with_options(
     media: &std::path::Path,
     start: u64,
@@ -131,16 +148,7 @@ fn clip_bytes_with_options(
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
         let dir = PathBuf::from(dir);
-        if dir.join("pause-clip").exists() {
-            fs::write(dir.join("clip-started"), []).ok()?;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-            while dir.join("pause-clip").exists() {
-                if cancel.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
+        wait_for_capture_release(&dir, cancel)?;
         return fs::read(dir.join("clip.mp4"))
             .ok()
             .filter(|bytes| !bytes.is_empty());
@@ -491,17 +499,15 @@ pub(super) fn audio_marks(
             cancel.load(Ordering::Acquire)
         })
         .map_err(|_| "无法分析当前媒体音频".to_string())?;
-    Ok(json!({
-        "content": [{
-            "type": "text",
-            "text": serde_json::to_string_pretty(&json!({
-                "anchorMs": anchor.position_ms,
-                "centerMs": center_ms,
-                "silences": silences,
-                "peaks": peaks,
-            })).unwrap_or_default(),
-        }],
-        "isError": false
+    #[cfg(feature = "test-support")]
+    if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
+        wait_for_capture_release(Path::new(&dir), cancel).ok_or("请求已取消")?;
+    }
+    text_result(&json!({
+        "anchorMs": anchor.position_ms,
+        "centerMs": center_ms,
+        "silences": silences,
+        "peaks": peaks,
     }))
 }
 
@@ -524,114 +530,4 @@ pub(super) fn parse_scene_threshold(args: &Value) -> f32 {
         args.get("sceneThreshold").and_then(Value::as_f64),
         DEFAULT_SCENE_THRESHOLD,
     )
-}
-
-/// `--dawnsight-mcp` 子进程不持有播放器：seek 请求写入会话目录的控制文件，
-/// 由主 GUI 进程的 watcher 消费并写回执（nonce 匹配 + 限时轮询）。
-const SEEK_CONTROL_FILE: &str = "mcp-control.json";
-const SEEK_RESULT_FILE: &str = "mcp-control-result.json";
-const SEEK_CONFIRM_TIMEOUT_MS: u64 = 8_000;
-const SEEK_POLL_INTERVAL_MS: u64 = 200;
-
-fn seek_nonce() -> String {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default();
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{unix_ms}-{sequence}")
-}
-
-pub(crate) fn seek_control_paths() -> Result<(PathBuf, PathBuf), String> {
-    let snapshot_dir = crate::snapshot::resolve_snapshot_path()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .ok_or_else(|| "无法定位会话目录".to_string())?;
-    Ok((
-        snapshot_dir.join(SEEK_CONTROL_FILE),
-        snapshot_dir.join(SEEK_RESULT_FILE),
-    ))
-}
-
-pub(super) fn seek_playback(
-    snapshot: &DawnsightMcpSnapshot,
-    args: &Value,
-    cancel: &AtomicBool,
-) -> Result<Value, String> {
-    // 播放器在主 GUI 进程：本工具把跳转请求写入会话控制文件，由宿主
-    // watcher 消费并写回执；这里只做参数校验、下发与限时确认。
-    if snapshot
-        .anchor
-        .as_ref()
-        .map(|anchor| anchor.media_path.trim().is_empty())
-        .unwrap_or(true)
-    {
-        return Err("当前没有打开的视频，无法跳转".to_string());
-    }
-
-    let position_ms = args
-        .get("positionMs")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "跳转请求缺少 positionMs".to_string())?;
-    let reason = args
-        .get("reason")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-
-    let (control_path, result_path) = seek_control_paths()?;
-    if let Some(parent) = control_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let nonce = seek_nonce();
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default();
-    let request = json!({
-        "kind": "seek",
-        "positionMs": position_ms,
-        "reason": reason,
-        "nonce": nonce,
-        "requestedAtMs": now_ms,
-    });
-    super::check_cancelled(cancel)?;
-    fs::write(
-        &control_path,
-        serde_json::to_string(&request).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| format!("写入跳转请求失败: {error}"))?;
-
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_millis(SEEK_CONFIRM_TIMEOUT_MS);
-    loop {
-        super::check_cancelled(cancel)?;
-        std::thread::sleep(std::time::Duration::from_millis(SEEK_POLL_INTERVAL_MS));
-        if let Ok(text) = fs::read_to_string(&result_path) {
-            if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                if value.get("nonce").and_then(Value::as_str) == Some(nonce.as_str()) {
-                    let status = value
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("error");
-                    if status != "ok" {
-                        return Err(value
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("播放器未能完成跳转")
-                            .to_string());
-                    }
-                    let landed = value.get("landedPositionMs").and_then(Value::as_u64);
-                    return text_result(&json!({
-                        "requestedPositionMs": position_ms,
-                        "landedPositionMs": landed,
-                    }));
-                }
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err("播放器未确认跳转请求，请稍后重试".to_string());
-        }
-    }
 }

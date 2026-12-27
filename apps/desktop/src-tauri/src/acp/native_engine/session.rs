@@ -33,7 +33,7 @@ pub(super) struct Command {
 }
 
 pub(super) struct WorkerShared {
-    pub update_sink: Mutex<Option<std_mpsc::Sender<Value>>>,
+    pub update_sink: super::super::engine::UpdateSink,
     pub upstream_disconnected: AtomicBool,
     pub connected: AtomicBool,
     pub active_turns: Mutex<HashMap<String, TurnHandle>>,
@@ -46,7 +46,7 @@ pub(super) struct WorkerShared {
 impl WorkerShared {
     pub(super) fn new() -> Self {
         Self {
-            update_sink: Mutex::new(None),
+            update_sink: Default::default(),
             upstream_disconnected: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             active_turns: Mutex::new(HashMap::new()),
@@ -58,11 +58,7 @@ impl WorkerShared {
     }
 
     pub(super) fn emit(&self, notification: Value) {
-        if let Ok(guard) = self.update_sink.lock() {
-            if let Some(tx) = guard.as_ref() {
-                let _ = tx.send(notification);
-            }
-        }
+        self.update_sink.emit(notification);
     }
 
     pub(super) fn respond_permission(&self, params: &Value) -> Result<Value, String> {
@@ -702,6 +698,7 @@ async fn build_builtin_config_options(
                         "name": "Model",
                         "category": "model",
                         "type": "select",
+                        "_dawnsightInferred": snapshot.model.is_none(),
                         "currentValue": snapshot.model.unwrap_or_else(|| choices[0].clone()),
                         "options": choices.into_iter().map(|m| json!({"value": m, "name": m})).collect::<Vec<_>>(),
                     }));

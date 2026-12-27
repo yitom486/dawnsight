@@ -245,6 +245,7 @@ describe("ChaptersPanel list and detail reading", () => {
     });
     const current = screen.getAllByText("（当前章节）");
     expect(current).toHaveLength(1);
+    expect(screen.getByRole("progressbar", { name: "当前章节进度" })).toHaveAttribute("aria-valuenow", "5");
     expect(screen.queryByText(/播放中/)).not.toBeInTheDocument();
     const row = screen.getByRole("button", { name: /超长真实章节标题/ });
     expect(row).toHaveAttribute("aria-current", "true");
@@ -298,7 +299,8 @@ describe("ChaptersPanel list and detail reading", () => {
         detail: {
           recap: "前情提要", watchPoints: [], mainline: null, outlook: null, questions: [],
           draftKey: "draft-1", evidenceAssetRefs: ["chapter-asset:11"], coverAssetRef: "chapter-asset:11",
-          assets: [], revisionNumber: 1, revisionStatus: "accepted", source: "chapter_agent",
+          assets: [{ resourceRef: "chapter-asset:11", kind: "screenshot", capturedAtMs: 400, width: 640, height: 360 }],
+          revisionNumber: 1, revisionStatus: "accepted", source: "chapter_agent",
           promptVersion: "1.0", contentVersion: "v1",
         },
       },
@@ -320,7 +322,7 @@ describe("ChaptersPanel list and detail reading", () => {
     expect(invokeCmds("chapter_asset_get")).toHaveLength(1);
   });
 
-  it("keeps an honest placeholder when the cover cannot load", async () => {
+  it("does not fetch a cover without a chapter timestamp", async () => {
     const drafts = [
       {
         id: 12, stableId: "a", startMs: 0, endMs: 30_000, title: "AI开场", mainline: null,
@@ -346,6 +348,7 @@ describe("ChaptersPanel list and detail reading", () => {
       expect(screen.getByText("代表画面暂不可用")).toBeInTheDocument();
     });
     expect(screen.queryByAltText("章节代表画面")).not.toBeInTheDocument();
+    expect(invokeCmds("chapter_asset_get")).toHaveLength(0);
   });
 
   it("renders long detail values in full without leaking internals", async () => {

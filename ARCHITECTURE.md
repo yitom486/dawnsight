@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-## Current (0.5.5 — Monorepo workspace; player chain unchanged since Phase 1; in-process Rust turnforge ACP engine)
+## 0.6.0 候选版架构
 
 Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
 - `apps/desktop/`：Tauri 2 桌面应用壳（React 前端 + `src-tauri` 原生窗口 / 命令胶水）
@@ -11,16 +11,23 @@ Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
 React
   → Tauri Command / Channel
     → Rust Application Layer
-      → PlayerService
-        → LibMpvPlayer
-          → libmpv
+      → PlayerService → Alhazen → AlhazenFrameSource → UnderlaySurface (wgpu)
+      → MediaInspector / SubtitleService → Alhazen
+      → ACP (turnforge) → Agent → Dawnsight MCP (stdio)
 ```
 
-React 不持有 mpv handle、native window handle、FFI pointer。
+React 负责布局、控制和状态展示。Rust 负责原生窗口、解码器、GPU 资源与 Agent 生命周期。React 不持有原生句柄或 FFI 指针。
 
-Domain API（`apps/desktop/src-tauri/src/player/`）与 libmpv 实现（`apps/desktop/src-tauri/src/player/mpv/`）分离。
+- [PlayerService](crates/dawnsight-player/src/service.rs) 通过 [Alhazen 后端](crates/dawnsight-player/src/alhazen_backend.rs) 播放。H.264 和 H.265 优先使用平台解码器，缺少可用解码器时可回退到 Rust 软件解码。
+- Tauri 的 [AppState](apps/desktop/src-tauri/src/state/app_state.rs) 持有播放服务和桌面显示表面。[原生呈现层](apps/desktop/src-tauri/src/player/underlay/mod.rs) 接收解码画面，按前端提供的视频矩形绘制。支持画面下置的平台允许在画面上显示控制栏，X11 子窗口模式保留独立控制区。
+- [进度条与章节预览](apps/desktop/src-tauri/src/commands/player/preview.rs) 和 [MCP 截图](crates/dawnsight-mcp/src/tools/stills/history.rs) 各自按需读取本地媒体，不移动正片播放位置。两者分别核验媒体版本和请求范围，互不共享缓存。
+- [进程内 ACP 引擎](apps/desktop/src-tauri/src/acp/native_engine/mod.rs) 按需连接助手。主聊天、章节和已看问答分别校验会话与工具权限。详见 [MCP 并行执行与复用边界](docs/tools/02-mcp-parallel-tool-execution.md)。
 
-Player Runtime（`AppState` → `Mutex<PlayerService>` + `VideoSurface`）由 Tauri State 管理。
+构建和验证参见 [Alhazen 播放内核](README.md#alhazen-播放内核) 和 [CI 检查脚本](scripts/test-alhazen.mjs)。候选版安装包不再捆绑 libmpv、FFmpeg 或 ffprobe。
+
+## 历史架构与验收记录
+
+以下内容保留各阶段的实现和验证背景。旧的 libmpv、FFmpeg 和 ACP 边车配置仅适用于对应的历史版本。
 
 ### Domain (M3)
 

@@ -76,6 +76,7 @@ export function useVideoSurface() {
   const underlay = Boolean(usePlayerStore((s) => s.underlay));
   const fullscreen = useUiStore((s) => s.fullscreen);
   const sidebarTab = useUiStore((s) => s.sidebarTab);
+  const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const chatOpen = useChatUiStore((s) => s.chatOpen);
   const aboutOpen = useUiStore((s) => s.aboutOpen);
   const settingsWorkspace = !fullscreen && sidebarTab === "settings";
@@ -142,7 +143,7 @@ export function useVideoSurface() {
 
   useLayoutEffect(() => {
     return scheduleBoundsRefresh(reportBounds);
-  }, [reportBounds, fullscreen, sidebarTab, chatOpen, aboutOpen]);
+  }, [reportBounds, fullscreen, sidebarTab, sidebarOpen, chatOpen, aboutOpen]);
 
   useEffect(() => {
     void reportBounds();

@@ -41,7 +41,7 @@ type Props = {
 export function CompanionQuickActions({ disabled, onSelectTask }: Props) {
   return (
     <div
-      className="flex flex-wrap items-center gap-1.5"
+      className="grid grid-cols-2 gap-1.5 @[14.5rem]/shortcuts:grid-cols-4 @max-[21rem]/shortcuts:[&_svg]:hidden"
       role="group"
       aria-label="快捷 AI 操作"
     >
@@ -51,7 +51,7 @@ export function CompanionQuickActions({ disabled, onSelectTask }: Props) {
           type="button"
           size="sm"
           variant="outline"
-          className="h-8 shrink-0 rounded-full border-border/80 bg-background/40 px-3 text-[11px] text-muted-foreground hover:border-accent hover:bg-accent/10 hover:text-foreground [&_svg]:size-3.5"
+          className="h-8 min-w-0 gap-1 rounded-lg border-border/80 bg-background/40 px-1 text-[11px] text-muted-foreground hover:border-accent hover:bg-accent/10 hover:text-foreground [&_svg]:size-3.5"
           disabled={disabled}
           aria-label={label}
           title={label}

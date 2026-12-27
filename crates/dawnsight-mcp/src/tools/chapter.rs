@@ -413,7 +413,7 @@ pub(super) fn chapter_evidence_result(
     metadata: &Value,
     image_bytes: &[Vec<u8>],
 ) -> Result<Value, String> {
-    let text = serde_json::to_string_pretty(metadata).map_err(|error| error.to_string())?;
+    let text = super::json_text(metadata)?;
     let mut content = vec![json!({ "type": "text", "text": text })];
     for bytes in image_bytes {
         content.push(json!({

@@ -32,10 +32,30 @@ describe("usePlaybackChromeReveal", () => {
     });
     expect(result.current.visible).toBe(true);
 
-    // Demo (osc-leave-bar): 3s idle hides the bar.
+    // Three seconds of idle time hides the bar.
     act(() => {
       vi.advanceTimersByTime(3000);
     });
+    expect(result.current.visible).toBe(false);
+  });
+
+  it("leaves fullscreen chat typing alone and restarts the timer after closing a menu", () => {
+    vi.useFakeTimers();
+    const { result, rerender } = renderHook(
+      (held) => usePlaybackChromeReveal(true, { held }),
+      { initialProps: false },
+    );
+    const input = document.createElement("textarea");
+    document.body.append(input);
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })); });
+    input.remove();
+    expect(result.current.visible).toBe(false);
+    rerender(true);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(result.current.visible).toBe(true);
+    rerender(false);
+    expect(result.current.visible).toBe(true);
+    act(() => { vi.advanceTimersByTime(3000); });
     expect(result.current.visible).toBe(false);
   });
 });

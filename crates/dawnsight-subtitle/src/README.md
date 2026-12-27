@@ -23,8 +23,8 @@
 - **职责**：
   - 汇总视频可用的所有字幕轨道：内嵌字幕流（`Embedded`）与同目录下外挂字幕（`Sidecar`，如 `.srt`、`.vtt`、`.ass`）。
   - 识别图形位图字幕（如 PGS/DVDSub 等不可转文本格式）并进行降级标注。
-  - 使用 Alhazen 读取所选字幕轨，将非空台词及时间区间转成 SRT。当前不转录位图字幕。
-  - 高容错解析 SRT 与 WebVTT 格式，过滤 HTML/样式标签，构建标准化的 `Cue` 序列与 `Transcript`。
+  - Alhazen 用同一个独立读取器取得所选轨道的元数据和台词，直接生成毫秒级字幕。遇到可能改变格式判断或分块的特殊正文时，沿用 SRT 转换路径。位图字幕只提供选轨信息。
+  - 逐段解析 SRT 与 WebVTT，按行提取 ASS 台词。各来源统一清洗标签、按起点稳定排序并从零编号。
   - 提供字幕重命名、格式转换（转 SRT/VTT）与本地落盘写入（`write`）功能。
 - **硬约束**：
   - 不做网络请求，不依赖在线翻译 API。
@@ -70,7 +70,7 @@ for choice in &choices {
 
 // 加载指定选项目标
 if let Some(target) = choices.into_iter().find(|c| c.supported) {
-    let transcript = SubtitleService::load_transcript(video_path, &target.id, None)?;
+    let transcript = SubtitleService::load_choice(video_path, &target.id)?;
     println!("文稿总句数: {}", transcript.cues.len());
     for cue in transcript.cues.iter().take(3) {
         println!("[{:.2}s -> {:.2}s] {}", cue.start_ms as f64 / 1000.0, cue.end_ms as f64 / 1000.0, cue.text);
@@ -101,10 +101,10 @@ write::write_srt_file(Path::new("D:/Movies/export.srt"), &cues)?;
 | 源码文件 | 模块名称 | 核心职责与导出项 |
 | :--- | :--- | :--- |
 | [`lib.rs`](./lib.rs) | 根模块 | 重新导出公开接口；定义字幕领域依赖边界。 |
-| [`service.rs`](./service.rs) | `service` | • `SubtitleService`: 提供 `list_choices`（探测所有内嵌与外挂字幕）和 `load_transcript`（按选项 ID 加载解析）。 |
+| [`service.rs`](./service.rs) | `service` | `list_choices` 列出候选，`load_choice` 按选项 ID 加载解析，`read_choice_text` 提供原文比对入口。 |
 | [`model.rs`](./model.rs) | `model` | • `Cue`: 单句字幕（起止毫秒与文本）。<br>• `Transcript`: 整份文稿容器。<br>• `SubtitleChoice`: 可供用户选择的字幕选项。<br>• `SubtitleSource`: `Embedded` / `Sidecar` / `Asr` / `Ytdl`。 |
-| [`parse.rs`](./parse.rs) | `parse` | • 解析 SRT、VTT 及通用字幕文本。<br>• 时间戳正则匹配与转换。<br>• HTML 标签与特效代码清洗。 |
-| [`extract.rs`](./extract.rs) | `extract` | • 与播放器共用 `dawnsight_media::alhazen_probe::embedded_text`，按完整流索引读取文本字幕。<br>• 判断是否为位图编码（`is_bitmap_codec`，如 `hdmv_pgs_subtitle`）。 |
+| [`parse.rs`](./parse.rs) | `parse` | 解析 SRT、VTT 和 ASS，处理定宽与非定宽时间戳，清洗标签与特效代码。 |
+| [`extract.rs`](./extract.rs) | `extract` | 将原生字幕转换为台词序列，保留独立的 SRT 导出和位图编码判断。 |
 | [`write.rs`](./write.rs) | `write` | 将内存中的 `Vec<Cue>` 格式化并安全原子落盘写入为标准 `.srt` 或 `.vtt` 文件。 |
 | [`error.rs`](./error.rs) | `error` | • `SubtitleError` 与 `SubtitleErrorCode`（`FileNotFound`, `ExtractFailed`, `ParseFailed` 等）。 |
 
@@ -114,17 +114,17 @@ write::write_srt_file(Path::new("D:/Movies/export.srt"), &cues)?;
 
 ```mermaid
 flowchart TD
-    Req[客户端请求: load_transcript] --> Svc[SubtitleService]
+    Req[load_choice] --> Svc[SubtitleService]
     Svc --> ChoiceCheck{选择来源类型}
 
-    ChoiceCheck -- Embedded (内嵌轨) --> Ext[extract::extract_text_subtitle]
-    Ext -->|完整流索引| Native[alhazen_probe::embedded_text]
-    Native -->|文本字幕轨| Ext
-    Ext -->|原始文本| Parse[parse::parse_subtitle_text]
+    ChoiceCheck -->|内嵌轨的完整流索引| Native[alhazen_probe::embedded_subtitle]
+    Native -->|文本字幕轨| Ext[extract::embedded_cues]
+    Ext -->|原生台词和时间| Clean
+    Ext -->|兼容特殊正文| Parse[parse::parse_subtitle_text]
 
-    ChoiceCheck -- Sidecar (外挂文件) --> Read[std::fs::read_to_string]
+    ChoiceCheck -->|核对外挂字幕候选| Read[std::fs::read_to_string]
     Read -->|文件文本| Parse
 
-    Parse --> Clean[标签清洗与时间轴校准]
+    Parse --> Clean[标签清洗与稳定排序]
     Clean --> Output[结构化 Transcript / Vec<Cue>]
 ```

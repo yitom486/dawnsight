@@ -9,7 +9,7 @@ export function ChatShell({
 } & React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" {...rest}>
-      <div className="mx-auto flex h-full w-full max-w-2xl min-h-0 flex-col px-4">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-2xl flex-col overflow-y-auto px-4">
         {children}
       </div>
     </div>

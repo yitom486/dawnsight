@@ -243,6 +243,27 @@ fn alias_hits(
         .collect()
 }
 
+fn nearby(line: &Cue, other: &Cue, coverage: &WatchCoverage) -> bool {
+    let gap = line
+        .start_ms
+        .max(other.start_ms)
+        .saturating_sub(line.end_ms.min(other.end_ms));
+    gap <= CONTEXT_GAP_MS
+        && coverage.covers(
+            line.start_ms.min(other.start_ms),
+            line.end_ms.max(other.end_ms),
+        )
+}
+
+// A pronoun can recur after an intervening exchange. Offer the original
+// line as context, never infer a speaker or a character's identity.
+fn leading_pronoun(text: &str) -> Option<&'static str> {
+    let text = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    ["他们", "她们", "它们", "他", "她", "它"]
+        .into_iter()
+        .find(|word| text.starts_with(word))
+}
+
 pub(super) fn ranked(
     mut cues: Vec<Cue>,
     question: &str,
@@ -254,6 +275,19 @@ pub(super) fn ranked(
     let mut near = (0..cues.len()).collect::<Vec<_>>();
     near.sort_by_key(|&i| cues[i].end_ms.abs_diff(anchor));
     let mut hits = hits(&cues, question, anchor);
+    // Base this small expansion on literal matches only. Archive hints and
+    // related terms below must not create additional pronoun matches.
+    let mut follow_ups = Vec::new();
+    if let Some(pronoun) = leading_pronoun(question) {
+        for &i in hits.iter().take(4) {
+            if let Some(j) = (i + 2..cues.len().min(i + 4)).find(|&j| {
+                leading_pronoun(&cues[j].text) == Some(pronoun)
+                    && nearby(&cues[i], &cues[j], coverage)
+            }) {
+                follow_ups.push(j);
+            }
+        }
+    }
     let expanded = expanded_hits(&cues, question, &near);
     // Keep the top literal hit first. At most one related expression per
     // four direct hits, with room for an expansion even on a busy track.
@@ -302,21 +336,12 @@ pub(super) fn ranked(
     for &i in &hits {
         for j in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {
             let Some(other) = cues.get(j) else { continue };
-            let line = &cues[i];
-            let gap = line
-                .start_ms
-                .max(other.start_ms)
-                .saturating_sub(line.end_ms.min(other.end_ms));
-            if gap <= CONTEXT_GAP_MS
-                && coverage.covers(
-                    line.start_ms.min(other.start_ms),
-                    line.end_ms.max(other.end_ms),
-                )
-            {
+            if nearby(&cues[i], other, coverage) {
                 context.push(j);
             }
         }
     }
+    context.extend(follow_ups);
     // Every prefix also works as a smaller episode quota. Give two slots
     // to direct hits, one to context and one to the playhead per round.
     let mut streams = [hits.into_iter(), context.into_iter(), near.into_iter()];

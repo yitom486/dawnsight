@@ -6,9 +6,18 @@ use dawnsight_subtitle::model::{Cue, Transcript};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 static CONTEXT_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+#[test]
+fn tool_result_encoding_failure_hides_serializer_details() {
+    let invalid_keys = std::collections::BTreeMap::from([((1, 2), "private")]);
+    assert_eq!(
+        text_result(&invalid_keys).unwrap_err(),
+        "无法生成查询结果，请重试"
+    );
+}
 
 fn context_env_lock() -> std::sync::MutexGuard<'static, ()> {
     CONTEXT_ENV_LOCK
@@ -37,13 +46,165 @@ fn seek_snapshot() -> DawnsightMcpSnapshot {
     }
 }
 
+struct RestoreContext(Option<std::ffi::OsString>);
+impl Drop for RestoreContext {
+    fn drop(&mut self) {
+        if let Some(value) = &self.0 {
+            std::env::set_var(CONTEXT_FILE_ENV, value);
+        } else {
+            std::env::remove_var(CONTEXT_FILE_ENV);
+        }
+    }
+}
+
+#[test]
+fn selected_track_is_shared_until_context_or_source_changes() {
+    let _guard = context_env_lock();
+    let _restore = RestoreContext(std::env::var_os(CONTEXT_FILE_ENV));
+    let root = std::env::temp_dir().join(format!(
+        "dawnsight-track-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir(&root).unwrap();
+    let media = root.join("show.mkv");
+    let sidecar = root.join("show.srt");
+    let context = root.join("context.json");
+    let selected = format!("sidecar:{}", sidecar.display());
+    let mut snapshot = seek_snapshot();
+    let anchor = snapshot.anchor.as_mut().unwrap();
+    anchor.media_path = media.to_string_lossy().into_owned();
+    anchor.subtitle_choice_id = Some(selected.clone());
+    fs::write(&media, b"fixture").unwrap();
+    fs::write(&sidecar, "1\n00:00:00,000 --> 00:00:01,000\nFirst\n").unwrap();
+    fs::write(&context, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    std::env::set_var(CONTEXT_FILE_ENV, &context);
+    let history = transcript::TranscriptHistory::default();
+    history.observer()(Some(&snapshot));
+    let load = || {
+        let request = history.request();
+        request.track(&snapshot, &selected).unwrap().unwrap();
+        request
+    };
+    let held = load();
+    let second = load();
+    assert!(std::ptr::eq(
+        held.track(&snapshot, &selected).unwrap().unwrap(),
+        second.track(&snapshot, &selected).unwrap().unwrap(),
+    ));
+    assert!(second.track(&snapshot, "embedded:2").is_none());
+    second.verify(&snapshot).unwrap();
+    fs::write(&sidecar, "1\n00:00:00,000 --> 00:00:01,000\nUpdated\n").unwrap();
+    let current = load();
+    assert!(held.verify(&snapshot).is_err());
+    assert_eq!(
+        current.track(&snapshot, &selected).unwrap().unwrap().cues[0].text,
+        "Updated"
+    );
+    current.verify(&snapshot).unwrap();
+    let revoked = load();
+    history.observer()(None);
+    assert!(revoked.verify(&snapshot).is_err());
+    history.observer()(Some(&snapshot));
+    let replaced = load();
+    fs::write(&media, b"new fixture").unwrap();
+    assert!(replaced.verify(&snapshot).is_err());
+    let deleted = load();
+    fs::remove_file(&sidecar).unwrap();
+    assert!(deleted.verify(&snapshot).is_err());
+    assert!(history.request().track(&snapshot, &selected).is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn only_verified_tracks_follow_new_chat_turns_and_late_readers_cannot_replace_them() {
+    let _guard = context_env_lock();
+    let _restore = RestoreContext(std::env::var_os(CONTEXT_FILE_ENV));
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("show.mkv");
+    let sidecar = root.path().join("show.srt");
+    let context = root.path().join("context.json");
+    fs::write(&media, b"fixture").unwrap();
+    fs::write(&sidecar, "1\n00:00:00,000 --> 00:00:01,000\nFirst\n").unwrap();
+    std::env::set_var(CONTEXT_FILE_ENV, &context);
+    let selected = format!("sidecar:{}", sidecar.display());
+    let history = transcript::TranscriptHistory::default();
+    let publish = |turn: u32| {
+        let mut snapshot = seek_snapshot();
+        let anchor = snapshot.anchor.as_mut().unwrap();
+        anchor.media_path = media.to_string_lossy().into_owned();
+        anchor.subtitle_choice_id = Some(selected.clone());
+        anchor.position_ms += u64::from(turn) * 1000;
+        anchor.sent_at_ms = turn.into();
+        snapshot.session = Some(SessionPolicy {
+            turn,
+            media_path: Some(anchor.media_path.clone()),
+            library_warmed_turn: 1,
+            library_warm_every: 5,
+        });
+        fs::write(&context, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        history.observer()(Some(&snapshot));
+        snapshot
+    };
+    let load = |snapshot: &DawnsightMcpSnapshot| {
+        let request = history.request();
+        // Keep the request alive while comparing the underlying allocations.
+        let address =
+            std::ptr::from_ref(request.track(snapshot, &selected).unwrap().unwrap()).addr();
+        (request, address)
+    };
+    let first = publish(1);
+    let (unverified, original) = load(&first);
+    let cancelled = load(&first).0;
+    assert!(cancelled.finish(&first, || true).is_err());
+    let second = publish(2);
+    let (late, verified) = load(&second);
+    assert_ne!(original, verified);
+    assert!(unverified.verify(&first).is_err());
+    load(&second).0.verify(&second).unwrap();
+
+    let slow_observer = history.observer();
+    let third = publish(3);
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    let (request, address) = load(&third);
+                    request.verify(&third).unwrap();
+                    address
+                })
+            })
+            .collect();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), verified);
+        }
+    });
+    assert!(slow_observer(Some(&second)).is_none());
+    let delayed = history.request();
+    assert!(delayed.track(&second, &selected).unwrap().is_err());
+    assert!(late.verify(&second).is_err());
+    let (current, address) = load(&third);
+    assert_eq!(address, verified);
+    let restarted = publish(1);
+    let (new, fresh) = load(&restarted);
+    assert_ne!(fresh, address);
+    assert!(current.verify(&third).is_err());
+    load(&restarted).0.verify(&restarted).unwrap();
+    history.observer()(None);
+    let next = publish(2);
+    assert_ne!(load(&next).1, fresh);
+    assert!(new.verify(&restarted).is_err());
+}
+
 #[test]
 fn seek_tool_refuses_without_anchor() {
     let snapshot = DawnsightMcpSnapshot::empty();
     let err = seek_playback(
         &snapshot,
         &json!({ "positionMs": 1_000 }),
-        &AtomicBool::new(false),
+        &Cancellation::new(crate::executor::JobKind::Write),
     )
     .expect_err("no anchor must refuse");
     assert!(err.contains("没有打开的视频"));
@@ -282,8 +443,12 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
 
 #[test]
 fn seek_tool_requires_position() {
-    let err = seek_playback(&seek_snapshot(), &json!({}), &AtomicBool::new(false))
-        .expect_err("missing positionMs must refuse");
+    let err = seek_playback(
+        &seek_snapshot(),
+        &json!({}),
+        &Cancellation::new(crate::executor::JobKind::Write),
+    )
+    .expect_err("missing positionMs must refuse");
     assert!(err.contains("positionMs"));
 }
 
@@ -336,7 +501,7 @@ fn seek_tool_round_trips_through_control_file() {
     let result = seek_playback(
         &seek_snapshot(),
         &json!({ "positionMs": 42_000 }),
-        &AtomicBool::new(false),
+        &Cancellation::new(crate::executor::JobKind::Write),
     )
     .expect("seek round trip");
     let _ = fake_host.join();
@@ -363,7 +528,7 @@ fn capture_tool_refuses_without_vision() {
         }),
         ..DawnsightMcpSnapshot::empty()
     };
-    let err = capture_frame_tool(&snapshot, &json!({}), &AtomicBool::new(false))
+    let err = capture_frame_tool(&snapshot, &json!({}), &Arc::new(AtomicBool::new(false)))
         .expect_err("vision gate");
     assert!(err.contains("识图"));
 }
@@ -412,7 +577,7 @@ fn capture_tool_returns_labeled_image_blocks() {
     let result = capture_frame_tool(
         &snapshot,
         &json!({ "beforeSec": 2, "afterSec": 2 }),
-        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
     );
     match previous {
         Some(value) => std::env::set_var(CONTEXT_FILE_ENV, value),
@@ -557,7 +722,7 @@ fn capture_tool_scene_mode_merges_cuts() {
     let result = capture_frame_tool(
         &snapshot,
         &json!({ "beforeSec": 2, "afterSec": 2, "mode": "scene" }),
-        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
     );
     match previous {
         Some(value) => std::env::set_var(CONTEXT_FILE_ENV, value),
@@ -1077,7 +1242,7 @@ fn online_capture_returns_stable_error_without_file_access() {
         subtitle_workshop_enabled: false,
         video_annotations_enabled: true,
     });
-    let err = capture_frame_tool(&snapshot, &json!({}), &AtomicBool::new(false))
+    let err = capture_frame_tool(&snapshot, &json!({}), &Arc::new(AtomicBool::new(false)))
         .expect_err("online capture");
     assert_eq!(err, "无法获取当前画面");
 }
@@ -1091,7 +1256,7 @@ fn vision_gate_stays_closed_for_online_snapshot() {
         video_annotations_enabled: true,
     });
     assert!(!vision_capable(&snapshot));
-    let err = capture_frame_tool(&snapshot, &json!({}), &AtomicBool::new(false))
+    let err = capture_frame_tool(&snapshot, &json!({}), &Arc::new(AtomicBool::new(false)))
         .expect_err("vision gate");
     assert!(err.contains("识图"));
 }
@@ -1206,6 +1371,7 @@ fn chapter_evidence_result_exposes_mcp_images_without_local_paths() {
         .and_then(Value::as_array)
         .expect("content blocks");
     assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["text"], metadata.to_string());
     assert_eq!(blocks[1].get("type").and_then(Value::as_str), Some("image"));
     assert_eq!(
         blocks[1].get("mimeType").and_then(Value::as_str),

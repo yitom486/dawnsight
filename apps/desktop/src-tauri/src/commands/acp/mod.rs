@@ -367,7 +367,8 @@ pub async fn acp_prompt(
                 "ACP 提问锚点已写入 snapshot"
             );
         }
-        adapter::write_prompt_snapshot(&session_cwd, &snapshot)?;
+        let path = adapter::write_prompt_snapshot(&session_cwd, &snapshot)?;
+        let _control = crate::acp::mcp_control::watch_prompt(&app, &path, &snapshot);
         let context = enrich_prompt_context(context, &snapshot, media_changed);
         let images = images.unwrap_or_default();
         if let Some(task_id) = task_id.as_deref() {
@@ -430,6 +431,10 @@ pub async fn acp_prompt(
                 crate::acp::model::validate_prompt_images(&images)?;
                 prompt
             };
+            let chat_profile =
+                crate::acp::AcpService::resolve_profile(&profiles, profile_id.as_deref())?
+                    .id
+                    .clone();
             acp.prompt_prepared(
                 cwd,
                 profile_id,
@@ -443,15 +448,26 @@ pub async fn acp_prompt(
                             visual::prepare(&host, &snapshot, revision, settings, recall, cancel)?;
                         (Some((epoch, prepared)), frames)
                     } else {
-                        let dialogue = host
-                            .with_player(|p| Ok(p.local_media()))
+                        let local_media =
+                            || host.with_player(|p| Ok(p.local_media())).ok().flatten();
+                        let dialogue = local_media().and_then(|(epoch, media)| {
+                            crate::mcp::replay::ReplayOffer::prepare_for_chat(
+                                &snapshots,
+                                &snapshot,
+                                &media,
+                                epoch,
+                                &chat_profile,
+                                &session_cwd,
+                                || {
+                                    !cancel.load(std::sync::atomic::Ordering::Acquire)
+                                        && local_media().is_some_and(|(now, active)| {
+                                            now == epoch && active == media
+                                        })
+                                },
+                            )
                             .ok()
-                            .flatten()
-                            .and_then(|(epoch, media)| {
-                                crate::mcp::replay::ReplayOffer::prepare(&snapshot, &media)
-                                    .ok()
-                                    .map(|offer| (epoch, offer))
-                            });
+                            .map(|offer| (epoch, offer))
+                        });
                         (dialogue, images)
                     };
                     if let Some((_, source)) = &prepared {

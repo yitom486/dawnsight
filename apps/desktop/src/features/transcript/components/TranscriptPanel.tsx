@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   useQuery,
@@ -74,8 +74,10 @@ export type TranscriptPanelView = "reading" | "workshop";
 
 export function TranscriptPanel({
   view = "reading",
+  trackControls,
   onOpenResearch,
 }: {
+  trackControls?: ReactNode;
   onOpenResearch?: () => void;
   view?: TranscriptPanelView;
 }) {
@@ -662,7 +664,7 @@ export function TranscriptPanel({
     return (
       <section className="flex min-h-0 flex-1 flex-col px-3 py-3 text-sm text-muted-foreground">
         <p className="mt-1 text-xs leading-relaxed">
-          打开视频后，可在右侧切换音轨/字幕，并在此浏览文稿、按需 ASR 或翻译字幕。
+          打开视频后，这里会显示字幕。点选一句可以跳转到原片，也可以提问或引用到笔记。
         </p>
       </section>
     );
@@ -728,84 +730,78 @@ export function TranscriptPanel({
       <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2">
         {!workshopOnly ? (
           <>
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-sm font-medium">文稿</p>
-          <div className="flex items-center gap-1">
-            {mode === "browsing" ? (
+            {trackControls ?? (
+              <>
+                <h2 className="text-sm font-medium">文稿</h2>
+                <p className="text-xs text-muted-foreground">音轨/字幕请用右侧边栏切换</p>
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">文稿对应字幕轨</span>
+                  <NativeSelect
+                    size="sm"
+                    className="w-full"
+                    value={choiceId ?? ""}
+                    disabled={choices.length === 0 || busy}
+                    onChange={(e) => {
+                      setAsrError(null);
+                      setTranslateError(null);
+                      const next = e.target.value || null;
+                      setSubtitleChoiceId(next);
+                      // 显式选轨即展示；隐藏只能走播放条的显示开关。
+                      if (next) setSubtitleVisible(true);
+                    }}
+                    aria-label="Subtitle track for transcript"
+                  >
+                    {choices.length === 0 ? (
+                      <NativeSelectOption value="">无可用字幕</NativeSelectOption>
+                    ) : (
+                      choices.map((choice: SubtitleChoice) => (
+                        <NativeSelectOption key={choice.id} value={choice.id}>
+                          {choice.label}
+                        </NativeSelectOption>
+                      ))
+                    )}
+                  </NativeSelect>
+                </label>
+              </>
+            )}
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
-                onClick={resumeFollow}
+                className="h-7 px-2 text-xs aria-pressed:bg-ai/15 aria-pressed:text-ai"
+                variant="ghost"
+                aria-pressed={followEnabled}
+                title={followEnabled ? "跟随播放位置（开）" : "跟随播放位置（关）"}
+                onClick={() => setFollowEnabled(!followEnabled)}
               >
-                回到当前播放位置
+                跟随
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant={followEnabled ? "secondary" : "ghost"}
-              aria-pressed={followEnabled}
-              title={followEnabled ? "跟随播放位置（开）" : "跟随播放位置（关）"}
-              onClick={() => setFollowEnabled(!followEnabled)}
-            >
-              跟随
-            </Button>
-            {transcriptQuery.isFetching || choicesQuery.isFetching ? (
-              <span className="text-xs text-muted-foreground">加载中…</span>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              aria-expanded={!listCollapsed}
-              aria-label={listCollapsed ? "展开文稿列表" : "收起文稿列表"}
-              title={listCollapsed ? "展开文稿列表" : "收起文稿列表"}
-              onClick={() => setListCollapsed((collapsed) => !collapsed)}
-            >
-              {listCollapsed ? "展开文稿" : "收起文稿"}
-            </Button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-1">
-          <p className="text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">
-            音轨/字幕请用右侧边栏切换
-          </p>
-          {onOpenResearch && !isRemotePath && (
-            <Button size="sm" variant="outline" onClick={onOpenResearch}>字幕与 AI 报告</Button>
-          )}
-        </div>
-
-        <label className="flex flex-col gap-1 text-xs">
-          <span className="text-muted-foreground">文稿对应字幕轨</span>
-          <NativeSelect
-            size="sm"
-            className="w-full"
-            value={choiceId ?? ""}
-            disabled={choices.length === 0 || busy}
-            onChange={(e) => {
-              setAsrError(null);
-              setTranslateError(null);
-              const next = e.target.value || null;
-              setSubtitleChoiceId(next);
-              // 显式选轨即展示；隐藏只能走播放条的显示开关。
-              if (next) setSubtitleVisible(true);
-            }}
-            aria-label="Subtitle track for transcript"
-          >
-            {choices.length === 0 ? (
-              <NativeSelectOption value="">无可用字幕</NativeSelectOption>
-            ) : (
-              choices.map((choice: SubtitleChoice) => (
-                <NativeSelectOption key={choice.id} value={choice.id}>
-                  {choice.label}
-                </NativeSelectOption>
-              ))
-            )}
-          </NativeSelect>
-        </label>
-
+              {mode === "browsing" ? (
+                <Button type="button" size="sm" className="h-7 px-2 text-xs" variant="outline" onClick={resumeFollow}>
+                  回到当前播放位置
+                </Button>
+              ) : null}
+              {transcriptQuery.isFetching || choicesQuery.isFetching ? (
+                <span className="text-xs text-muted-foreground">加载中…</span>
+              ) : null}
+              {onOpenResearch && !isRemotePath && (
+                <Button type="button" className="h-7 px-2 text-xs" size="sm" variant="ghost" onClick={onOpenResearch}>
+                  字幕与 AI 报告
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="ml-auto h-7 px-2 text-xs text-muted-foreground"
+                aria-expanded={!listCollapsed}
+                aria-label={listCollapsed ? "展开文稿列表" : "收起文稿列表"}
+                title={listCollapsed ? "展开文稿列表" : "收起文稿列表"}
+                onClick={() => setListCollapsed((collapsed) => !collapsed)}
+              >
+                {listCollapsed ? "展开文稿" : "收起文稿"}
+              </Button>
+            </div>
           </>
         ) : null}
 
@@ -1238,7 +1234,7 @@ export function TranscriptPanel({
           !choicesQuery.isLoading &&
           !asrTranscript ? (
             <p className="px-2 text-sm text-muted-foreground">
-              无文本字幕时，可按需使用 ASR 生成外挂字幕。
+              暂时没有文本字幕。
             </p>
           ) : null}
 
@@ -1247,11 +1243,18 @@ export function TranscriptPanel({
               {transcript.cues.map((cue, i) => {
                 const active = !showStale && i === activeIndex;
                 const quoted = noteQuoteIndices.includes(cue.index);
+                const actionClass = cn(
+                  "h-auto shrink-0 px-2 py-1 text-xs text-muted-foreground transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
+                  active || quoted ? "text-ai" : "[@media(hover:hover)]:opacity-0",
+                );
                 return (
                   <li
                     key={`${transcript.choiceId}-${cue.index}`}
                     id={`cue-${i}`}
-                    className="group flex items-stretch gap-1"
+                    className={cn(
+                      "group flex items-stretch gap-0.5 rounded-lg",
+                      active && "bg-ai/15",
+                    )}
                   >
                     <Button
                       type="button"
@@ -1259,9 +1262,9 @@ export function TranscriptPanel({
                       variant="ghost"
                       aria-current={active && !showStale ? "true" : undefined}
                       className={cn(
-                        "h-auto min-w-0 flex-1 whitespace-normal rounded-md px-2 py-1.5 text-left text-sm font-normal transition-colors",
+                        "h-auto min-w-0 flex-1 items-baseline gap-2 whitespace-normal rounded-lg px-2.5 py-2.5 text-left text-sm leading-relaxed font-normal transition-colors",
                         active
-                          ? "bg-accent font-medium text-accent-foreground"
+                          ? "font-medium text-foreground hover:bg-ai/10"
                           : "text-muted-foreground hover:bg-muted hover:text-foreground",
                         quoted && !active && "ring-1 ring-primary/30",
                       )}
@@ -1271,13 +1274,13 @@ export function TranscriptPanel({
                         void seek(cue.startMs);
                       }}
                     >
-                      <span className="mr-2 shrink-0 tabular-nums text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] opacity-70">
+                      <span className={cn("shrink-0 text-xs tabular-nums", active ? "text-ai" : "text-muted-foreground/85")}>
                         {formatTime(cue.startMs)}
                       </span>
                       {active && !showStale ? (
                         <span
                           aria-hidden="true"
-                          className="mr-2 shrink-0 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] font-medium"
+                          className="sr-only"
                         >
                           当前
                         </span>
@@ -1290,7 +1293,8 @@ export function TranscriptPanel({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      className="h-auto shrink-0 px-2 py-1 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] opacity-70 group-hover:opacity-100"
+                      className={actionClass}
+                      aria-label={`就 ${formatTime(cue.startMs)} 这句提问`}
                       title={`就这句提问（锚定 ${formatTime(cue.startMs)}）`}
                       disabled={!path}
                       onClick={(event) => {
@@ -1312,7 +1316,8 @@ export function TranscriptPanel({
                       type="button"
                       size="sm"
                       variant={quoted ? "secondary" : "ghost"}
-                      className="h-auto shrink-0 px-2 py-1 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] opacity-70 group-hover:opacity-100"
+                      className={actionClass}
+                      aria-label={`引用 ${formatTime(cue.startMs)} 这句到笔记`}
                       title="加入批注引用（Shift 连选一段）"
                       disabled={!path || !choiceId}
                       onClick={(event) => {

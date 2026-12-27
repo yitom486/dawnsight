@@ -12,7 +12,7 @@ import { errorMessage } from "@/lib/format";
 
 import * as api from "../api";
 import { ensureSurfaceBounds } from "../surfaceBridge";
-import { usePlayerStore } from "../store";
+import { fileName, usePlayerStore } from "../store";
 import { useUiStore } from "../uiStore";
 import type { PlayerEvent } from "@dawnsight/contracts";
 
@@ -54,8 +54,7 @@ export function usePlayerEvents(): void {
         usePlayerStore.getState().setRuntimeSynced(true);
         if (snapshot.currentFile) {
           usePlayerStore.setState({
-            statusMessage:
-              snapshot.currentFile.split(/[/\\]/).pop() ?? snapshot.currentFile,
+            statusMessage: fileName(snapshot.currentFile) ?? "",
           });
           void usePlayerStore.getState().syncPlaylistForPath(snapshot.currentFile);
         }

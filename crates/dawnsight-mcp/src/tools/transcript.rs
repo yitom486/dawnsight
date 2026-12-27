@@ -13,6 +13,11 @@ use super::{
     load_tool_transcript, require_anchor, resolve_paths, snapshot_duration_ms, text_result,
 };
 
+mod history;
+mod track;
+pub(crate) use history::{TranscriptHistory, TranscriptRequest};
+pub(crate) use track::{Track, TrackSource};
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TranscriptWindowResult {
@@ -60,9 +65,18 @@ pub(crate) fn current_window(
     (center_ms, before_sec, after_sec)
 }
 
+#[cfg(test)]
 pub(super) fn transcript_window(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+) -> Result<Value, String> {
+    transcript_window_with_cache(snapshot, args, None)
+}
+
+pub(super) fn transcript_window_with_cache(
+    snapshot: &DawnsightMcpSnapshot,
+    args: &Value,
+    request: Option<&TranscriptRequest<'_>>,
 ) -> Result<Value, String> {
     let anchor = require_anchor(snapshot)?;
     let (center_ms, before_sec, after_sec) = current_window(snapshot, anchor, args);
@@ -74,6 +88,9 @@ pub(super) fn transcript_window(
             .filter(|transcript| transcript.choice_id == choice_id)
             .ok_or_else(|| "当前在线字幕尚未缓存，请先在文稿面板选择字幕后重试".to_string())?;
         transcript_lines_from_cues(&transcript.cues, center_ms, before_sec, after_sec)
+    } else if let Some(track) = request.and_then(|r| r.track(snapshot, &choice_id)) {
+        let candidates = track?.window(center_ms, before_sec, after_sec);
+        transcript_lines_from_cues(candidates, center_ms, before_sec, after_sec)
     } else {
         let media_path = PathBuf::from(&anchor.media_path);
         fetch_transcript_lines(&media_path, &choice_id, center_ms, before_sec, after_sec)?
@@ -277,9 +294,14 @@ fn parse_write_cues(args: &Value) -> Result<Vec<Cue>, String> {
     Ok(cues)
 }
 
-pub(crate) fn in_window(center_ms: u64, before_sec: u32, after_sec: u32) -> impl Fn(&Cue) -> bool {
+fn window_bounds(center_ms: u64, before_sec: u32, after_sec: u32) -> (u64, u64) {
     let start_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
     let end_ms = center_ms.saturating_add(u64::from(after_sec) * 1000);
+    (start_ms, end_ms)
+}
+
+pub(crate) fn in_window(center_ms: u64, before_sec: u32, after_sec: u32) -> impl Fn(&Cue) -> bool {
+    let (start_ms, end_ms) = window_bounds(center_ms, before_sec, after_sec);
     move |cue| cue.end_ms > start_ms && cue.start_ms < end_ms
 }
 

@@ -99,14 +99,14 @@ export function canSwitchPlaybackFormat(state: PlayerStore): boolean {
     !state.busy && !state.switchingQuality;
 }
 
-function fileName(path: string | null): string | null {
+export function fileName(path: string | null): string | null {
   if (!path) return null;
   if (isRemotePath(path)) {
     try {
       const host = new URL(path).hostname;
-      return host || path;
+      return host || "在线视频";
     } catch {
-      return path;
+      return "在线视频";
     }
   }
   const parts = path.split(/[/\\]/);
@@ -432,8 +432,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         useSessionStore.getState().lastDirectory,
       );
       if (!path) return;
+      // Rebuild the episode list without switching away from the chosen workspace.
       await get().openPath(path, { rebuildPlaylist: true });
-      useUiStore.getState().setSidebarTab("playlist");
     } finally {
       set({ busy: false });
     }

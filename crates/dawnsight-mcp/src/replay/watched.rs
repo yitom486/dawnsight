@@ -138,14 +138,14 @@ impl WatchedOffer {
             .into_iter()
             .map(|key| {
                 let source = &self.turn.entries[key].citation;
-                json!({
-                    "ref": key,
-                    "quote":source.quote,
-                    "afterAnchor":source.end_ms > self.turn.anchor_ms
-                })
+                json!([key, source.end_ms > self.turn.anchor_ms, source.quote])
             })
             .collect();
-        let input = json!({"question":self.query.question,"cues":cues});
+        let input = json!({
+            "question": self.query.question,
+            "columns": ["ref", "afterAnchor", "quote"],
+            "cues": cues
+        });
         response::prompt(input, frames)
     }
 

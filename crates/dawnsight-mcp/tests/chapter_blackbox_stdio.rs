@@ -477,12 +477,24 @@ impl McpDriver {
         video: bool,
         use_recorded_frames: bool,
     ) -> Self {
+        Self::spawn_configured(fixture, log, profile, video, use_recorded_frames, None)
+    }
+
+    fn spawn_configured(
+        fixture: &Fixture,
+        log: &mut JsonlLog,
+        profile: &str,
+        video: bool,
+        use_recorded_frames: bool,
+        host_display: Option<&str>,
+    ) -> Self {
         let diagnostic_path = fixture.root.join("dawnsight-mcp-diagnostic.log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_dawnsight-mcp-stdio-test-server"));
         command
             .arg("--dawnsight-mcp")
             .env("DAWNSIGHT_MCP_CONTEXT_FILE", &fixture.snapshot_path)
             .env("DAWNSIGHT_MCP_TOOL_PROFILE", profile)
+            .env_remove(dawnsight_mcp::HOST_CHAT_DISPLAY_ENV)
             .env(dawnsight_mcp::DATABASE_PATH_ENV, &fixture.database_path)
             .env(
                 dawnsight_mcp::VIDEO_CLIPS_ENV,
@@ -492,6 +504,9 @@ impl McpDriver {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(value) = host_display {
+            command.env(dawnsight_mcp::HOST_CHAT_DISPLAY_ENV, value);
+        }
         if use_recorded_frames {
             command.env(CAPTURE_FIXTURE_ENV, &fixture.capture_dir);
         } else {
@@ -711,6 +726,10 @@ fn text_payload(result: &Value) -> Value {
         .and_then(|blocks| blocks.first())
         .and_then(|block| block["text"].as_str())
         .unwrap_or_else(|| panic!("missing MCP text payload: {result}"));
+    assert!(
+        !text.contains('\n'),
+        "MCP JSON text includes formatting lines"
+    );
     serde_json::from_str(text).unwrap_or_else(|error| panic!("decode MCP text payload: {error}"))
 }
 
@@ -1258,10 +1277,19 @@ fn native_stdio_encodes_silent_video_and_analyzes_real_audio() {
 
 #[test]
 fn in_flight_video_drops_results_after_revocation_or_media_replacement() {
-    let fixture = fixture("revoke-video");
+    check_in_flight_capture("revoke-video", "dawnsight_capture_video_clip");
+}
+
+#[test]
+fn in_flight_audio_marks_drop_results_after_turn_or_media_replacement() {
+    check_in_flight_capture("revoke-marks", "dawnsight_get_audio_marks");
+}
+
+fn check_in_flight_capture(scenario: &str, tool: &str) {
+    let fixture = fixture(scenario);
     let mut log = JsonlLog::new(
         &fixture.root,
-        "revoke_video",
+        scenario,
         fixture.context.task_id,
         fixture.context.attempt_id,
     );
@@ -1270,27 +1298,50 @@ fn in_flight_video_drops_results_after_revocation_or_media_replacement() {
     dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
     let mut driver = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
     let listed = driver.initialize(&mut log);
-    assert!(listed.to_string().contains("dawnsight_capture_video_clip"));
+    assert!(listed.to_string().contains(tool));
     let pause = fixture.capture_dir.join("pause-clip");
     let started = fixture.capture_dir.join("clip-started");
     fs::write(fixture.capture_dir.join("clip.mp4"), b"private video").unwrap();
     for id in ["replace", "revoke"] {
+        let analysis = tool == "dawnsight_get_audio_marks";
+        if analysis {
+            // The pause is after actual decoding, before the final scope check.
+            let media = fixture.root.join("analysis.mkv");
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../dawnsight-player/tests/fixtures/dual-audio.mkv"),
+                &media,
+            )
+            .unwrap();
+            let anchor = snapshot.anchor.as_mut().unwrap();
+            anchor.media_path = media.to_string_lossy().into_owned();
+            anchor.duration_ms = Some(12_000);
+            anchor.position_ms = 5_000;
+            dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
+        }
         fs::write(&pause, []).unwrap();
         let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
             "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
-            "name":"dawnsight_capture_video_clip","arguments":{"beforeSec":1}
+            "name":tool,"arguments":{"beforeSec":1}
         }});
         writeln!(driver.stdin, "{request}").unwrap();
         driver.stdin.flush().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !started.is_file() {
-            assert!(Instant::now() < deadline, "video capture never started");
+            assert!(
+                Instant::now() < deadline,
+                "capture did not reach the test barrier"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         if id == "replace" {
-            fs::write(&fixture.context.media_path, b"changed").unwrap();
+            fs::write(&snapshot.anchor.as_ref().unwrap().media_path, b"changed").unwrap();
         } else {
-            snapshot.capabilities.as_mut().unwrap().vision_capable = false;
+            if analysis {
+                snapshot.anchor.as_mut().unwrap().position_ms += 1_000;
+            } else {
+                snapshot.capabilities.as_mut().unwrap().vision_capable = false;
+            }
             dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &snapshot).unwrap();
         }
         fs::remove_file(&started).unwrap();
@@ -1302,6 +1353,9 @@ fn in_flight_video_drops_results_after_revocation_or_media_replacement() {
         assert!(is_tool_error(&reply["result"]));
         assert!(reply["result"]["content"][1].is_null());
         assert!(!line.contains("Fixture.Show"));
+        assert!(
+            !line.contains("analysis.mkv") && !line.contains("silences") && !line.contains("peaks")
+        );
     }
     log.final_status(driver.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
@@ -1349,6 +1403,7 @@ fn discovery_instructions_match_the_actual_catalog_and_refresh_with_scope() {
         );
         assert_eq!(names.contains(&"dawnsight_capture_audio_clip"), local);
         assert_eq!(names.contains(&"dawnsight_capture_frames"), vision);
+        assert_eq!(text.contains("timestampsMs"), vision);
         assert!(text.chars().count() < 4000);
     }
     let mut legacy = McpDriver::spawn_profile_with_video(&fixture, &mut log, "chat", true);
@@ -1811,6 +1866,74 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
 }
 
 #[test]
+fn tool_json_preserves_verbatim_text_and_library_scope_on_both_protocols() {
+    let f = fixture("compact-text");
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    let quote = "她说：\"别  动。\"\n\t门上写着 A\\B。🎬";
+    let transcript = snapshot
+        .online
+        .as_mut()
+        .unwrap()
+        .transcript
+        .as_mut()
+        .unwrap();
+    transcript.cues.truncate(1);
+    transcript.cues[0].text = quote.into();
+    let expected = json!({
+        "anchorMs": 2000, "centerMs": 2000, "beforeSec": 3, "afterSec": 3,
+        "lines": [{"startMs": 500, "text": quote}]
+    });
+    let window = "dawnsight_get_transcript_window";
+    let library = "dawnsight_get_library_context";
+    for modern in [true, false] {
+        let scenario = if modern {
+            "compact_modern"
+        } else {
+            "compact_legacy"
+        };
+        let mut log = JsonlLog::new(&f.root, scenario, f.context.task_id, f.context.attempt_id);
+        snapshot.library = None;
+        dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+        let mut driver = McpDriver::spawn(&f, &mut log);
+        driver.modern = modern;
+        let catalog = driver.initialize(&mut log);
+        for name in [window, library] {
+            assert!(catalog["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name));
+        }
+        let reply = driver.call(window, json!({}), "verbatim", &mut log);
+        assert_eq!(reply["isError"], false);
+        assert_eq!(reply["content"][0]["type"], "text");
+        assert_eq!(text_payload(&reply), expected);
+        // Object key order can differ for typed structs and serde_json::Value.
+        assert_eq!(
+            reply["content"][0]["text"].as_str().unwrap().len(),
+            expected.to_string().len()
+        );
+
+        let cold = text_payload(&driver.call(library, json!({}), "cold", &mut log));
+        assert_eq!(cold["seriesFromCache"], false);
+        assert_eq!(cold["series"]["title"], "Fixture series");
+        assert_eq!(cold["episode"]["episode"], 1);
+        let mut cached = cold["series"].clone();
+        cached["title"] = json!("已缓存的剧名");
+        snapshot.library = Some(serde_json::from_value(cached.clone()).unwrap());
+        dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+        let warm = text_payload(&driver.call(library, json!({}), "warm", &mut log));
+        assert_eq!(warm["seriesFromCache"], true);
+        assert_eq!(warm["series"], cached);
+        assert_eq!(warm["episode"], cold["episode"]);
+        assert_eq!(warm["merged"], cold["merged"]);
+        log.final_status(driver.turn, "completed", None);
+        assert_jsonl_contract(&log, "completed");
+        assert!(!fs::read_to_string(&log.path).unwrap().contains("门上写着"));
+    }
+}
+
+#[test]
 fn modern_requests_validate_metadata_without_discovery_and_preserve_legacy_access() {
     let fixture = fixture("protocol");
     let mut log = JsonlLog::new(
@@ -1901,15 +2024,16 @@ fn video_window_prefers_negotiated_mp4_and_falls_back_to_frames() {
             None,
             log,
         );
-        res["result"]["tools"]
+        let description = res["result"]["tools"]
             .as_array()
             .expect("catalog")
             .iter()
             .find(|item| item["name"] == "dawnsight_capture_frames")
             .expect("capture")["description"]
             .as_str()
-            .expect("description")
-            .contains("video/mp4")
+            .expect("description");
+        assert!(description.contains("timestampsMs"));
+        description.contains("video/mp4")
     };
     let mp4 = json!({"io.github.yitom486/video-clip":{"mimeType":"video/mp4"}});
     assert!(catalog(&mut chat, &mut log, mp4.clone()));
@@ -2045,6 +2169,82 @@ fn cancelled_chapter_capture_leaves_no_files_or_database_assets() {
     assert_jsonl_contract(&log, "completed");
 }
 
+fn wait_for_seek(control: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(raw) = fs::read(control) {
+            if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
+                assert_eq!(value["kind"], "seek");
+                assert!(value["nonce"].as_str().is_some_and(|s| !s.is_empty()));
+                return value;
+            }
+        }
+        assert!(Instant::now() < deadline, "seek did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn publish_seek_reply(dir: &Path, response: Value) {
+    let staging = dir.join("reply.tmp");
+    fs::write(&staging, response.to_string()).expect("stage reply");
+    fs::rename(staging, dir.join("mcp-control-result.json")).expect("publish reply");
+}
+
+#[test]
+fn seek_rejects_invalid_inputs_and_does_not_forward_untrusted_host_errors() {
+    let f = fixture("seek-errors");
+    use_chat_snapshot(&f);
+    let mut log = JsonlLog::new(
+        &f.root,
+        "seek_errors",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let mut driver = McpDriver::spawn(&f, &mut log);
+    driver.modern = false;
+    let name = "dawnsight_seek_playback";
+    let catalog = driver.initialize(&mut log);
+    assert!(catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == name && tool["annotations"]["readOnlyHint"] == false));
+    let dir = f.root.join(".dawnsight");
+    let control = dir.join("mcp-control.json");
+    for args in [json!({}), json!({"positionMs": -1})] {
+        assert!(is_tool_error(&driver.call(
+            name,
+            args,
+            "invalid_seek",
+            &mut log
+        )));
+        assert!(!control.exists());
+    }
+    let host = std::thread::spawn(move || {
+        let request = wait_for_seek(&control);
+        assert_eq!(request["positionMs"], 1500);
+        publish_seek_reply(
+            &dir,
+            json!({
+                "nonce":request["nonce"], "status":"error",
+                "message":"stderr: /private/untrusted.mp4", "details":"serde diagnostics"
+            }),
+        );
+    });
+    let failure = driver.call(name, json!({"positionMs":1500}), "failed_seek", &mut log);
+    host.join().unwrap();
+    assert!(is_tool_error(&failure));
+    assert_eq!(failure["content"][0]["text"], "播放器未能完成跳转");
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+    let response = failure.to_string();
+    let events = fs::read_to_string(&log.path).expect("read seek events");
+    for marker in ["stderr", "untrusted.mp4", "serde diagnostics"] {
+        assert!(!response.contains(marker));
+        assert!(!events.contains(marker));
+    }
+}
+
 #[test]
 fn cancelled_call_cannot_emit_a_late_response() {
     let fixture = fixture("cancel");
@@ -2065,16 +2265,8 @@ fn cancelled_call_cannot_emit_a_late_response() {
     writeln!(driver.stdin, "{seek}").expect("seek");
     let dir = fixture.root.join(".dawnsight");
     let control = dir.join("mcp-control.json");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let request = loop {
-        if let Ok(raw) = fs::read(&control) {
-            if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
-                break value;
-            }
-        }
-        assert!(Instant::now() < deadline, "seek did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let request = wait_for_seek(&control);
+    assert_eq!(request["positionMs"], 1000);
     let cancel =
         json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"seek"}});
     writeln!(driver.stdin, "{cancel}").expect("cancel");
@@ -2096,6 +2288,32 @@ fn cancelled_call_cannot_emit_a_late_response() {
         &mut log,
     );
     assert!(!is_tool_error(&context));
+    assert!(!control.exists(), "cancelled seek left a live control file");
+
+    // Keep the late success in place until the next seek has published a
+    // different nonce. The old receipt must not satisfy the new request.
+    let host = std::thread::spawn(move || {
+        let next = wait_for_seek(&control);
+        assert_ne!(next["nonce"], request["nonce"]);
+        assert_eq!(next["positionMs"], 2600);
+        publish_seek_reply(
+            &dir,
+            json!({
+                "nonce":next["nonce"], "status":"ok", "landedPositionMs":2590
+            }),
+        );
+    });
+    let recovered = driver.call(
+        "dawnsight_seek_playback",
+        json!({"positionMs":2600}),
+        "seek_after_cancel",
+        &mut log,
+    );
+    host.join().unwrap();
+    assert!(!is_tool_error(&recovered));
+    let payload = text_payload(&recovered);
+    assert_eq!(payload["requestedPositionMs"], 2600);
+    assert_eq!(payload["landedPositionMs"], 2590);
     log.final_status(driver.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
@@ -2384,6 +2602,476 @@ fn native_video_and_audio_clip_tools_enforce_consent_bounds_and_policy() {
         "audio/wav"
     );
 
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn queued_captures_leave_room_for_reads_and_share_duplicate_frames() {
+    let f = fixture("queued-captures");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "queued_captures",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+    let claims = f.capture_dir.join("decode-once");
+    fs::create_dir(&claims).unwrap();
+    fs::write(claims.join("pause"), []).unwrap();
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    chat.modern = false;
+    let listed = chat.initialize(&mut log);
+    let name = "dawnsight_capture_frames";
+    assert!(listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == name));
+
+    // Hold the first decode until a later context query completes. No timing
+    // threshold: returning a frame first fails the request ID check.
+    let queued_id = chat.turn + 2;
+    for (id, ms) in [(101, 100), (102, 100), (queued_id, 200), (103, 300)] {
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":{"timestampsMs":[ms]}}});
+        writeln!(chat.stdin, "{call}").unwrap();
+    }
+    let context = "dawnsight_get_playback_context";
+    let first = chat.call(context, json!({}), "while_busy", &mut log);
+    assert_eq!(text_payload(&first)["anchor"]["positionMs"], 2_000);
+    chat.notify(
+        "notifications/cancelled",
+        json!({"requestId":queued_id}),
+        "cancel_queued",
+        &mut log,
+    );
+    // Immediately reuse the cancelled request ID. Its old job must be gone.
+    let second = chat.call(context, json!({}), "reuse_id", &mut log);
+    assert_eq!(text_payload(&second), text_payload(&first));
+    fs::remove_file(claims.join("pause")).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let mut line = String::new();
+        chat.stdout.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["result"]["content"][1]["type"], "image");
+        ids.push(response["id"].as_u64().unwrap());
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, [101, 102, 103]);
+    assert!(claims.join("100").exists() && claims.join("300").exists());
+    assert!(!claims.join("200").exists());
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn local_chat_transcript_reads_refresh_the_selected_track_and_respect_cutoffs() {
+    let f = fixture("track-refresh");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "track_refresh",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let media = Path::new(&f.context.media_path);
+    let sidecar = media.with_extension("srt");
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    snapshot.anchor.as_mut().unwrap().subtitle_choice_id =
+        Some(format!("sidecar:{}", sidecar.display()));
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let list = chat.initialize(&mut log);
+    let window = "dawnsight_get_transcript_window";
+    let search = "dawnsight_search_transcript";
+    let collect = "dawnsight_collect_chapter_evidence";
+    for name in [window, search, collect] {
+        assert!(list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == name));
+    }
+    let initial = chat.call(window, json!({}), "initial", &mut log);
+    assert!(text_payload(&initial)["lines"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("雨夜"));
+    let query = json!({"query":"雨夜"});
+    let hit = chat.call(search, query.clone(), "search", &mut log);
+    assert_eq!(text_payload(&hit)["totalMatches"], 1);
+    let interval = json!({"startMs":0, "endMs":4000, "throughMs":2500});
+    let evidence = chat.call(collect, interval.clone(), "cutoff", &mut log);
+    assert_eq!(text_payload(&evidence)["totalCues"], 1);
+    assert!(!evidence.to_string().contains("调查"));
+
+    write_subtitle_fixture(media, "换轨后的台词", "越界台词");
+    let updated = chat.call(search, query, "replace", &mut log);
+    assert_eq!(text_payload(&updated)["totalMatches"], 0);
+    let refreshed = chat.call(collect, interval, "refresh", &mut log);
+    assert_eq!(
+        text_payload(&refreshed)["evidence"][0]["text"],
+        "换轨后的台词"
+    );
+    assert!(!refreshed.to_string().contains("越界台词"));
+    fs::remove_file(&sidecar).unwrap();
+    let deleted = chat.call(window, json!({}), "delete", &mut log);
+    assert!(is_tool_error(&deleted));
+    assert!(!deleted.to_string().contains("换轨后的台词"));
+    assert!(!deleted.to_string().contains("Fixture.Show"));
+    write_subtitle_fixture(media, "恢复后的台词", "下一句");
+    let restored = chat.call(window, json!({}), "recover", &mut log);
+    assert_eq!(text_payload(&restored)["lines"][0]["text"], "恢复后的台词");
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+fn publish_chat_turn(f: &Fixture, turn: u32, update: impl FnOnce(&mut PromptAnchor)) {
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    let anchor = snapshot.anchor.as_mut().unwrap();
+    update(anchor);
+    anchor.sent_at_ms = u128::from(turn);
+    snapshot.updated_at_ms = anchor.sent_at_ms;
+    snapshot.session = Some(dawnsight_mcp::SessionPolicy {
+        turn,
+        media_path: Some(anchor.media_path.clone()),
+        library_warmed_turn: 1,
+        library_warm_every: 5,
+    });
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+}
+
+#[test]
+fn chat_followups_reapply_windows_search_pages_and_evidence_cutoffs() {
+    for modern in [true, false] {
+        let scenario = if modern {
+            "followup-modern"
+        } else {
+            "followup-legacy"
+        };
+        let f = fixture(scenario);
+        let mut log = JsonlLog::new(&f.root, scenario, f.context.task_id, f.context.attempt_id);
+        let media = Path::new(&f.context.media_path);
+        write_subtitle_fixture(media, "ÉTÉ 第一句", "été 第二句");
+        let publish = |turn, position, radius, duration| {
+            publish_chat_turn(&f, turn, |anchor| {
+                anchor.subtitle_choice_id =
+                    Some(format!("sidecar:{}", media.with_extension("srt").display()));
+                anchor.position_ms = position;
+                anchor.duration_ms = Some(duration);
+                anchor.transcript_window_radius_sec = Some(radius);
+            });
+        };
+        publish(1, 1000, 3, 12000);
+        let mut chat = McpDriver::spawn(&f, &mut log);
+        chat.modern = modern;
+        let list = chat.initialize(&mut log);
+        let window = "dawnsight_get_transcript_window";
+        let search = "dawnsight_search_transcript";
+        let collect = "dawnsight_collect_chapter_evidence";
+        for name in [window, search, collect] {
+            assert!(list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name));
+        }
+        let mut read = |name, args| text_payload(&chat.call(name, args, "followup", &mut log));
+        let first = read(window, json!({}));
+        assert_eq!(first["lines"].as_array().unwrap().len(), 2);
+        let query = json!({"query":"Été","limit":1});
+        let page = read(search, query.clone());
+        assert_eq!(page["totalMatches"], 2);
+        assert_eq!(page["nextOffset"], 1);
+        assert_eq!(page["matches"][0]["hit"]["text"], "ÉTÉ 第一句");
+        let mut range = json!({"startMs":0,"endMs":4000,"throughMs":3000});
+        assert_eq!(read(collect, range.clone())["totalCues"], 2);
+
+        publish(2, 3000, 1, 12000);
+        let next = read(window, json!({}));
+        assert_eq!(next["anchorMs"], 3000);
+        assert_eq!(next["centerMs"], 3000);
+        assert_eq!(next["lines"], json!([{"startMs":2000,"text":"été 第二句"}]));
+        let last = read(
+            search,
+            json!({"query":"Été","offset":page["nextOffset"],"limit":1}),
+        );
+        assert_eq!(last["totalMatches"], 2);
+        assert!(last["nextOffset"].is_null());
+        assert_eq!(last["matches"][0]["hit"]["text"], "été 第二句");
+        assert_eq!(last["matches"][0]["before"][0], page["matches"][0]["hit"]);
+        range["throughMs"] = json!(2999);
+        let cut = read(collect, range);
+        assert_eq!(cut["totalCues"], 1);
+        assert!(!cut.to_string().contains("第二句"));
+
+        publish(3, 1000, 1, 2000);
+        let short = read(search, query);
+        assert_eq!(short["totalMatches"], 1);
+        assert!(short["nextOffset"].is_null());
+        assert!(!short.to_string().contains("第二句"));
+        log.final_status(chat.turn, "completed", None);
+        assert_jsonl_contract(&log, "completed");
+    }
+}
+
+#[test]
+fn chat_followups_never_deliver_prior_subtitles_after_replacement_or_revocation() {
+    let f = fixture("followup-source");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "followup-source",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let media = Path::new(&f.context.media_path);
+    let track = media.with_extension("srt");
+    let second = f.root.join("Fixture.Show.S01E02.mp4");
+    let other = media.with_extension("en.srt");
+    write_subtitle_fixture(media, "旧字幕", "第二句");
+    fs::write(
+        &other,
+        "1\n00:00:00,500 --> 00:00:01,500\nAlternate track\n",
+    )
+    .unwrap();
+    let original = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    let publish = |turn, path: &Path, choice: Option<&Path>| {
+        publish_chat_turn(&f, turn, |anchor| {
+            anchor.media_path = path.to_string_lossy().into_owned();
+            anchor.episode = Some(if path == media { 1 } else { 2 });
+            anchor.subtitle_choice_id = choice.map(|p| format!("sidecar:{}", p.display()));
+        });
+    };
+    publish(1, media, Some(&track));
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    chat.initialize(&mut log);
+    let window = "dawnsight_get_transcript_window";
+    let mut read = |phase| chat.call(window, json!({}), phase, &mut log);
+    assert_eq!(text_payload(&read("prime"))["lines"][0]["text"], "旧字幕");
+
+    // In-place edits can preserve both length and mtime, including on Unix.
+    let old = fs::metadata(&track).unwrap();
+    write_subtitle_fixture(media, "新字幕", "第二句");
+    File::options()
+        .write(true)
+        .open(&track)
+        .unwrap()
+        .set_modified(old.modified().unwrap())
+        .unwrap();
+    let now = fs::metadata(&track).unwrap();
+    assert_eq!(old.modified().unwrap(), now.modified().unwrap());
+    assert_eq!(old.len(), now.len());
+    publish(2, media, Some(&track));
+    assert_eq!(text_payload(&read("edited"))["lines"][0]["text"], "新字幕");
+    publish(3, media, Some(&other));
+    assert_eq!(
+        text_payload(&read("switch"))["lines"][0]["text"],
+        "Alternate track"
+    );
+    fs::remove_file(&other).unwrap();
+    publish(4, media, Some(&other));
+    assert!(is_tool_error(&read("deleted")));
+    publish(5, media, Some(&track));
+    assert_eq!(
+        text_payload(&read("restored"))["lines"][0]["text"],
+        "新字幕"
+    );
+    publish(6, media, None);
+    assert!(is_tool_error(&read("unselected")));
+    publish(7, media, Some(&track));
+    assert_eq!(
+        text_payload(&read("reselected"))["lines"][0]["text"],
+        "新字幕"
+    );
+    // The previously selected file is not a valid choice for the next episode.
+    publish(8, &second, Some(&track));
+    assert!(is_tool_error(&read("foreign")));
+    publish(9, &second, Some(&second.with_extension("srt")));
+    assert!(text_payload(&read("episode"))["lines"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("图书馆"));
+
+    // A legacy chapter host can replace a chat snapshot in this same process.
+    write_chapter_task_snapshot(&f.snapshot_path, &original, &f.context).unwrap();
+    let scoped = chat.request("tools/list", json!({}), "chapter", None, &mut log);
+    let seek = "dawnsight_seek_playback";
+    assert!(!scoped["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == seek));
+    assert!(is_tool_error(&chat.call(
+        seek,
+        json!({"positionMs":0}),
+        "denied",
+        &mut log
+    )));
+    let chapter = chat.call(window, json!({}), "chapter_window", &mut log);
+    assert_eq!(
+        text_payload(&chapter)["lines"][1]["text"],
+        "固定字幕：两人决定继续调查。"
+    );
+
+    // No session fields on an older chat snapshot. A missing online transcript
+    // must not fall back to the previously selected local file.
+    let mut online = original;
+    online.online.as_mut().unwrap().transcript = None;
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &online).unwrap();
+    let missing = chat.call(window, json!({}), "online", &mut log);
+    assert!(is_tool_error(&missing));
+    assert!(!missing.to_string().contains("图书馆"));
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+    assert!(!fs::read_to_string(&log.path).unwrap().contains("新字幕"));
+}
+
+#[cfg(target_os = "linux")]
+fn corrupt_media_in_place_preserving_mtime(media: &Path) {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut file = File::options().write(true).open(media).unwrap();
+    let before = file.metadata().unwrap();
+    let modified = before.modified().unwrap();
+    file.write_all(&vec![0; before.len() as usize]).unwrap();
+    // A fast run can still be in the same filesystem clock tick as the copy.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        file.set_modified(modified).unwrap();
+        let after = file.metadata().unwrap();
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after.modified().unwrap(), modified);
+        if (after.ctime(), after.ctime_nsec()) != (before.ctime(), before.ctime_nsec()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "file ctime did not advance");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn native_chat_stills_match_fresh_batches_across_seeks_and_file_replacement() {
+    let f = fixture("native-still-session");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "native_still_session",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let mut snapshot = dawnsight_mcp::read_snapshot(&f.snapshot_path).unwrap();
+    snapshot.online = None;
+    let anchor = snapshot.anchor.as_mut().unwrap();
+    anchor.position_ms = 999;
+    anchor.duration_ms = Some(1_000);
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+
+    let media = Path::new(&f.context.media_path);
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dawnsight-player/tests/fixtures");
+    let name = "dawnsight_capture_frames";
+    let mut chat = McpDriver::spawn_with_capture(&f, &mut log, "chat", false, false);
+    chat.modern = false;
+    let visible = |list: &Value| {
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == name)
+    };
+    assert!(visible(&chat.initialize(&mut log)));
+    for (file, first) in [("h264_10bit.mkv", 100), ("hevc_10bit.mp4", 200)] {
+        // Replace the file without changing the anchor or the chat process.
+        // Start at a new point, then request points cached for the previous file.
+        fs::rename(media, f.root.join(format!("retired-{first}"))).unwrap();
+        fs::copy(samples.join(file), media).unwrap();
+        let times = [0, first, 301, 302, 701, 950, 999];
+        let mut fresh = McpDriver::spawn_with_capture(&f, &mut log, "chat", false, false);
+        assert!(visible(&fresh.initialize(&mut log)));
+        let batch = fresh.call(name, json!({"timestampsMs":times}), "reference", &mut log);
+        assert!(!is_tool_error(&batch));
+        drop(fresh);
+        let frames: Vec<_> = batch["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|block| block["type"] == "image")
+            .collect();
+        assert_eq!(frames.len(), times.len());
+        assert!(frames[0] != frames[4]);
+        // 301 and 302 ms share a presentation. 999 ms must use the last frame.
+        assert!(frames[2] == frames[3] && frames[5] == frames[6]);
+
+        let mut batches = McpDriver::spawn_with_capture(&f, &mut log, "chat", false, false);
+        assert!(visible(&batches.initialize(&mut log)));
+        for (phase, indices) in [
+            ("first_batch", &[0, 1][..]),
+            ("adjacent", &[2, 4]),
+            ("overlap", &[4, 5, 6]),
+            ("backward", &[3, 5, 6]),
+            ("all_cached", &[3, 5, 6]),
+        ] {
+            let points: Vec<_> = indices.iter().map(|&i| times[i]).collect();
+            let result = batches.call(name, json!({"timestampsMs":points}), phase, &mut log);
+            assert!(!is_tool_error(&result), "{file} {phase}");
+            let images = result["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|block| block["type"] == "image");
+            assert!(
+                images.eq(indices.iter().map(|&i| frames[i])),
+                "unexpected frames for {file} {phase} at {points:?} ms"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            corrupt_media_in_place_preserving_mtime(media);
+            let stale = batches.call(
+                name,
+                json!({"timestampsMs":[302, 950, 999]}),
+                "in_place_replacement",
+                &mut log,
+            );
+            assert!(is_tool_error(&stale));
+            assert_eq!(stale["content"].as_array().unwrap().len(), 1);
+            assert_eq!(stale["content"][0]["type"], "text");
+            assert!(!stale.to_string().contains("Fixture.Show"));
+            fs::copy(samples.join(file), media).unwrap();
+        }
+        drop(batches);
+
+        // Leave 0 uncached for a backward seek after draining delayed pictures.
+        for i in [1, 2, 3, 4, 5, 6, 0] {
+            let at = times[i];
+            let one = chat.call(name, json!({"timestampsMs":[at]}), "single", &mut log);
+            assert_eq!(one["content"][1]["mimeType"], "image/jpeg");
+            assert!(
+                &one["content"][1] == frames[i],
+                "unexpected frame at {at} ms"
+            );
+        }
+    }
+
+    let outside = chat.call(name, json!({"timestampsMs":[1000]}), "outside", &mut log);
+    assert!(is_tool_error(&outside));
+    snapshot.capabilities.as_mut().unwrap().vision_capable = false;
+    dawnsight_mcp::write_snapshot(&f.snapshot_path, &snapshot).unwrap();
+    let denied = chat.call(name, json!({"timestampsMs":[0]}), "revoked", &mut log);
+    assert!(is_tool_error(&denied));
+    assert_eq!(denied["content"].as_array().unwrap().len(), 1);
+    assert_eq!(denied["content"][0]["type"], "text");
+    assert!(!visible(&chat.request(
+        "tools/list",
+        json!({}),
+        "revoked_list",
+        None,
+        &mut log
+    )));
     log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
@@ -3364,12 +4052,32 @@ fn watched_tools_are_turn_scoped_read_only_and_revocable() {
         )));
     }
     drop(chat);
+    // The default fixture constrains chat to a chapter task. Plain chat must
+    // reject even a well-formed request with the new search option.
+    use_chat_snapshot(&f);
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let normal = chat.initialize(&mut log);
+    assert!(!normal.to_string().contains(SEARCH));
+    let denied = chat.call(
+        SEARCH,
+        json!({"query":"ticket","contextLines":2}),
+        "outside",
+        &mut log,
+    );
+    assert!(is_tool_error(&denied));
+    assert_eq!(denied["content"][0]["text"], "该工具未对当前任务开放");
+    drop(chat);
     let mut driver = McpDriver::spawn_with_profile(&f, &mut log, "watched");
     let list = driver.initialize(&mut log);
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[0]["name"], SEARCH);
     assert_eq!(tools[1]["name"], CONTEXT);
+    let schema = &tools[0]["inputSchema"]["properties"]["contextLines"];
+    assert_eq!(schema["type"], "integer");
+    assert_eq!(schema["minimum"], 0);
+    assert_eq!(schema["maximum"], 2);
+    assert_eq!(schema["default"], 0);
     assert!(tools
         .iter()
         .all(|t| t["annotations"]["readOnlyHint"] == true));
@@ -3382,11 +4090,21 @@ fn watched_tools_are_turn_scoped_read_only_and_revocable() {
     let line = |episode, span, key: &str, quote: &str| json!({"span":span,"cue":{"season":1,"episode":episode,"ref":key,"quote":quote,"afterAnchor":false}});
     let data=json!({"lines":[line(1,1,"a","Ticket"),line(1,2,"b","Ticket B"),line(1,2,"c","Drawer"),line(2,2,"d","Ticket D")]}).to_string();
     fs::write(&f.snapshot_path, &data).unwrap();
+    let database = fs::read(&f.database_path).unwrap();
     let mut call = |tool: &str, args| driver.call(tool, args, "lookup", &mut log);
     let page = text_payload(&call(SEARCH, json!({"query":"ticket","limit":1})));
     assert_eq!(page["cues"][0]["ref"], "a");
     assert_eq!(page["total"], 3);
     assert_eq!(page["nextOffset"], 1);
+    assert!(page["cues"][0].get("before").is_none());
+    assert!(page["cues"][0].get("after").is_none());
+    assert_eq!(
+        text_payload(&call(
+            SEARCH,
+            json!({"query":"ticket","limit":1,"contextLines":0})
+        )),
+        page
+    );
     let next = text_payload(&call(
         SEARCH,
         json!({"query":"ticket","season":1,"episode":1,"offset":page["nextOffset"]}),
@@ -3401,6 +4119,16 @@ fn watched_tools_are_turn_scoped_read_only_and_revocable() {
     assert_eq!(around["cues"].as_array().unwrap().len(), 2);
     assert_eq!(around["cues"][1]["quote"], "Drawer");
     assert!(!around.to_string().contains("span"));
+    // A is in a different watched interval. D is in another episode with
+    // the same span number. Neither may appear beside B, even without filters.
+    let expanded = text_payload(&call(
+        SEARCH,
+        json!({"query":"ticket","limit":1,"offset":1,"contextLines":2}),
+    ));
+    let mut hit = next["cues"][0].clone();
+    hit["before"] = json!([]);
+    hit["after"] = json!([around["cues"][1]]);
+    assert_eq!(expanded, json!({"cues":[hit],"total":3,"nextOffset":2}));
     for (tool, args) in [
         (TOOL_EPISODE_TRANSCRIPT, json!({})),
         (CONTEXT, json!({"ref":"foreign"})),
@@ -3408,16 +4136,113 @@ fn watched_tools_are_turn_scoped_read_only_and_revocable() {
         (SEARCH, json!({"limit":25})),
         (SEARCH, json!({"mediaPath":"/private"})),
         (SEARCH, json!({"query":"x".repeat(121)})),
+        (SEARCH, json!({"contextLines":1})),
+        (SEARCH, json!({"query":"  ","contextLines":2})),
+        (SEARCH, json!({"query":"ticket","contextLines":-1})),
+        (SEARCH, json!({"query":"ticket","contextLines":3})),
+        (SEARCH, json!({"query":"ticket","contextLines":1.5})),
+        (SEARCH, json!({"query":"ticket","contextLines":"1"})),
+        (SEARCH, json!({"query":"ticket","contextLines":null})),
     ] {
         let error = call(tool, args);
         assert!(is_tool_error(&error));
         assert!(!error.to_string().contains("/private"));
+        if tool == SEARCH {
+            assert_eq!(error["content"][0]["text"], "已看台词查询参数无效");
+        }
     }
     assert_eq!(fs::read_to_string(&f.snapshot_path).unwrap(), data);
+    assert_eq!(fs::read(&f.database_path).unwrap(), database);
     fs::remove_file(&f.snapshot_path).unwrap();
     for name in [SEARCH, CONTEXT] {
         assert!(is_tool_error(&call(name, json!({"ref":"a"}))));
     }
+    let expired = call(SEARCH, json!({"query":"ticket","contextLines":1}));
+    assert!(is_tool_error(&expired));
+    assert_eq!(expired["content"][0]["text"], "本次已看台词查询已失效");
+    assert!(!f.snapshot_path.exists());
+    log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+    for path in [log.path, f.root.join("dawnsight-mcp-diagnostic.log")] {
+        let events = fs::read_to_string(path).unwrap();
+        for marker in [
+            "ticket",
+            "Ticket B",
+            "Drawer",
+            "/private",
+            "Fixture.Show",
+            "stderr",
+        ] {
+            assert!(!events.contains(marker));
+        }
+        assert!(!events.contains(f.root.to_string_lossy().as_ref()));
+    }
+}
+
+#[test]
+fn watched_search_includes_the_same_usable_neighbors_as_a_second_context_call() {
+    use dawnsight_core::tool_contract::{
+        TOOL_SEARCH_WATCHED as SEARCH, TOOL_WATCHED_CONTEXT as CONTEXT,
+    };
+    let f = fixture("watched-neighbors");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "watched-neighbors",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let lines: Vec<_> = ["One", "Two", "Target", "Four", "Five"]
+        .iter()
+        .enumerate()
+        .map(|(i, quote)| {
+            json!({"span":1,"cue":{
+                "season":1,"episode":2,"ref":format!("cue-{i}"),"quote":quote,"afterAnchor":i>2
+            }})
+        })
+        .collect();
+    let data = json!({"lines":lines}).to_string();
+    fs::write(&f.snapshot_path, &data).unwrap();
+    let mut driver = McpDriver::spawn_with_profile(&f, &mut log, "watched-visual");
+    driver.modern = false;
+    let list = driver.initialize(&mut log);
+    assert!(list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| {
+            tool["name"] == SEARCH
+                && tool["inputSchema"]["properties"]["contextLines"]["maximum"] == 2
+        }));
+    let mut lookup = |tool, args| text_payload(&driver.call(tool, args, "lookup", &mut log));
+    let mut expected = lookup(SEARCH, json!({"query":"target","season":1,"episode":2}));
+    let around = lookup(
+        CONTEXT,
+        json!({"ref":expected["cues"][0]["ref"],"radius":2}),
+    );
+    let cues = around["cues"].as_array().unwrap();
+    assert_eq!(cues.len(), 5);
+    assert_eq!(expected["cues"][0], cues[2]);
+    assert_eq!(
+        lookup(
+            SEARCH,
+            json!({"query":"target","contextLines":2,"offset":1})
+        ),
+        json!({"cues":[],"total":1,"nextOffset":null})
+    );
+    for radius in [1, 2] {
+        expected["cues"][0]["before"] = json!(&cues[2 - radius..2]);
+        expected["cues"][0]["after"] = json!(&cues[3..3 + radius]);
+        let combined = lookup(
+            SEARCH,
+            json!({"query":"target","season":1,"episode":2,"contextLines":radius}),
+        );
+        assert_eq!(combined, expected);
+        let neighbor = &combined["cues"][0]["after"][0];
+        assert_eq!(neighbor["afterAnchor"], true);
+        let by_ref = lookup(CONTEXT, json!({"ref":neighbor["ref"],"radius":0}));
+        assert_eq!(by_ref, json!({"cues":[neighbor]}));
+    }
+    assert_eq!(fs::read_to_string(&f.snapshot_path).unwrap(), data);
     log.final_status(driver.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }
@@ -3665,5 +4490,73 @@ fn watched_frame_requires_visual_scope_live_reference_and_host_response() {
         &mut log
     )));
     log.final_status(driver.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn host_display_flag_only_omits_duplicate_chat_guidance() {
+    let fixture = fixture("host-display");
+    let mut log = JsonlLog::new(
+        &fixture.root,
+        "host_display",
+        fixture.context.task_id,
+        fixture.context.attempt_id,
+    );
+    let mut requests = 0;
+    let mut probe = |modern, flag: Option<&str>| {
+        let mut driver = McpDriver::spawn_configured(&fixture, &mut log, "chat", false, true, flag);
+        driver.modern = modern;
+        let info = if modern {
+            driver.request("server/discover", json!({}), "discover", None, &mut log)
+        } else {
+            let init = driver.request(
+                "initialize",
+                json!({"protocolVersion":"2025-11-25","capabilities":{},
+                    "clientInfo":{"name":"fixture","version":"1"}}),
+                "initialize",
+                None,
+                &mut log,
+            );
+            driver.notify(
+                "notifications/initialized",
+                json!({}),
+                "initialized",
+                &mut log,
+            );
+            init
+        };
+        let instructions = info["result"]["instructions"]
+            .as_str()
+            .expect("instructions");
+        let listed = driver.request("tools/list", json!({}), "tools_list", None, &mut log);
+        let transcript = driver.call(
+            "dawnsight_get_transcript_window",
+            json!({}),
+            "read",
+            &mut log,
+        );
+        assert!(!is_tool_error(&transcript));
+        requests += driver.turn;
+        (
+            instructions.to_owned(),
+            listed["result"]["tools"].clone(),
+            text_payload(&transcript),
+        )
+    };
+
+    // A legacy launcher can still designate a scoped chapter job as "chat".
+    let chapter = probe(true, None);
+    assert!(chapter.0.contains("dawnsight_finalize_chapter_task"));
+    assert_eq!(probe(true, Some("1")), chapter);
+    use_chat_snapshot(&fixture);
+    let mut chat = probe(false, None);
+    assert_eq!(probe(true, Some("0")), chat);
+    let hint = dawnsight_mcp::CHAT_GENUI_GUIDANCE;
+    assert_eq!(chat.0.matches(hint).count(), 1);
+    chat.0 = chat.0.replace(hint, "");
+    for modern in [true, false] {
+        assert_eq!(probe(modern, Some("1")), chat);
+    }
+    log.final_status(requests, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }

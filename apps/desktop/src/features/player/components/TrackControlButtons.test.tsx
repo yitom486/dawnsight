@@ -26,25 +26,31 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { invoke } from "@tauri-apps/api/core";
 
 import { RateSelect } from "./RateSelect";
-import { TrackControlButtons } from "./TrackControlButtons";
+import { TrackControlButtons, TrackControlsProvider } from "./TrackControlButtons";
 
 function PlayerHotkeys() {
   usePlayerHotkeys();
   return null;
 }
 
-function renderMenus(fullscreen = false) {
+type Menu = "sidebar" | "bar" | "hidden";
+
+function renderMenus(initial: Menu = "sidebar") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const tree = (menu: Menu) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <PlayerHotkeys />
-        <TrackControlButtons variant={fullscreen ? "bar" : "sidebar"} />
+        <TrackControlsProvider>
+          {menu !== "hidden" ? <TrackControlButtons variant={menu} /> : null}
+        </TrackControlsProvider>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(tree(initial));
+  return (next: Menu) => rerender(tree(next));
 }
 
 beforeEach(() => {
@@ -95,6 +101,46 @@ afterEach(() => {
 });
 
 describe("TrackControlButtons subtitle menu", () => {
+  it("syncs tracks without an open menu and keeps them when panels change", async () => {
+    const user = userEvent.setup();
+    const mockInvoke = vi.mocked(invoke);
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd, payload) => {
+      if (cmd === "media_inspect") {
+        return { streams: [
+          { kind: "Audio", index: 2, language: "en" },
+          { kind: "Audio", index: 4, language: "zh" },
+        ] };
+      }
+      return base(cmd, payload);
+    });
+    const trackCalls = () => mockInvoke.mock.calls.filter(
+      ([cmd]) => cmd === "player_set_subtitle" || cmd === "player_set_audio",
+    );
+    const switchMenu = renderMenus("hidden");
+    await waitFor(() => {
+      expect(trackCalls()).toContainEqual(["player_set_audio", { streamIndex: 2 }]);
+      expect(trackCalls()).toContainEqual([
+        "player_set_subtitle",
+        expect.objectContaining({ choiceId: "cache:subdl:en" }),
+      ]);
+    });
+    switchMenu("sidebar");
+    expect(screen.getByText("subdl · en")).toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "选择音轨" }));
+    await user.click(await screen.findByRole("option", { name: /zh/ }));
+    const selected = trackCalls();
+    expect(selected.filter(([cmd]) => cmd === "player_set_audio")).toEqual([
+      ["player_set_audio", { streamIndex: 2 }],
+      ["player_set_audio", { streamIndex: 4 }],
+    ]);
+    switchMenu("hidden");
+    switchMenu("bar");
+    expect(screen.getByText("subdl · en")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "选择音轨" })).toHaveTextContent("zh");
+    expect(trackCalls()).toEqual(selected);
+  });
+
   it("filters a 34-track popup and keeps the selected Chinese variant", async () => {
     const user = userEvent.setup();
     const choices = Array.from({ length: 34 }, (_, i) => ({
@@ -112,7 +158,7 @@ describe("TrackControlButtons subtitle menu", () => {
       return null;
     });
     usePlayerStore.setState({ underlay: true, currentFile: "/shows/movie.mkv" });
-    renderMenus(true);
+    renderMenus("bar");
     expect(await screen.findByText("简体中文")).toBeInTheDocument();
     expect(screen.queryByText(/繁体/)).not.toBeInTheDocument();
     const trigger = screen.getByRole("combobox", { name: "选择字幕" });
@@ -141,7 +187,7 @@ describe("TrackControlButtons subtitle menu", () => {
       return base(cmd, payload);
     });
     usePlayerStore.setState({ underlay: true });
-    renderMenus(true);
+    renderMenus("bar");
     await user.click(await screen.findByRole("button", { name: "字幕设置" }));
     await user.click(await screen.findByText("大"));
     await user.click(screen.getByText("靠上"));
