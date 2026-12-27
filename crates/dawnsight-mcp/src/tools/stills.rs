@@ -7,9 +7,10 @@ use dawnsight_media::frame_capture::stills::{self, Encoding, StillError, StillOp
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 mod history;
-pub(crate) use history::{FrameHistory, Scope as CaptureScope};
+pub(crate) use history::FrameHistory;
 
 const INVALID: &str = "截图参数无效，请检查画质、时间或裁剪范围";
 const FAILED: &str = "无法获取当前画面";
@@ -219,11 +220,29 @@ fn images(
     times: &[u64],
     opts: &StillOptions,
     budget: usize,
-    cancel: &AtomicBool,
+    sequence: Option<&mut stills::StillSequence>,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<Vec<u8>>, StillError> {
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
         let dir = Path::new(&dir);
+        // Optional stdio test barrier. Reject a second decode for any claimed
+        // timestamp, even if the two callers finish in a different order.
+        let claims = dir.join("decode-once");
+        if claims.is_dir() {
+            for time in times {
+                std::fs::File::create_new(claims.join(time.to_string()))
+                    .map_err(|_| StillError::Capture)?;
+            }
+            let pause = claims.join("pause");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while pause.exists() {
+                if cancel.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
+                    return Err(StillError::Capture);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
         let mut remaining = budget;
         return times
             .iter()
@@ -244,6 +263,9 @@ fn images(
             })
             .collect();
     }
+    if let Some(sequence) = sequence {
+        return sequence.capture(times, opts, budget, cancel);
+    }
     stills::capture_cancellable(media, times, opts, budget, || {
         cancel.load(Ordering::Acquire)
     })
@@ -253,7 +275,7 @@ fn images(
 pub(super) fn capture_frame_tool(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
     capture(snapshot, args, cancel, None)
 }
@@ -261,7 +283,7 @@ pub(super) fn capture_frame_tool(
 pub(super) fn capture(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     history: Option<&FrameHistory>,
 ) -> Result<Value, String> {
     if !vision_capable(snapshot) {
@@ -295,9 +317,13 @@ pub(super) fn capture(
         window.as_mut(),
     )?;
     super::check_cancelled(cancel)?;
-    let frames = history::load(window.as_ref(), &times, opts, |missing, budget| {
-        images(media, missing, &opts, budget, cancel)
-    })
+    let frames = history::load(
+        window.as_mut(),
+        &times,
+        opts,
+        cancel,
+        |missing, budget, sequence| images(media, missing, &opts, budget, sequence, cancel),
+    )
     .map_err(|err| match err {
         StillError::Capture => FAILED,
         StillError::Budget => TOO_LARGE,

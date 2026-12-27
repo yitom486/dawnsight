@@ -10,9 +10,14 @@ use serde_json::{json, Value};
 use crate::{
     snapshot::{DawnsightMcpSnapshot, PromptAnchor},
     tools::{
-        load_tool_transcript, require_anchor, snapshot_duration_ms, text_result, vision_capable,
+        load_tool_transcript, require_anchor, snapshot_duration_ms, text_result,
+        transcript::{Track, TranscriptRequest},
+        vision_capable,
     },
 };
+
+mod search;
+pub(crate) use search::SearchIndex;
 
 const MAX_QUERY_CHARS: usize = 120;
 const MAX_CONTEXT: usize = 2;
@@ -74,10 +79,32 @@ struct ChapterArgs {
     limit: Option<usize>,
 }
 
+enum CurrentCues<'a> {
+    Track(&'a Track),
+    Raw(Cow<'a, [Cue]>),
+}
+
+impl CurrentCues<'_> {
+    fn as_slice(&self) -> &[Cue] {
+        match self {
+            Self::Track(track) => &track.cues,
+            Self::Raw(cues) => cues,
+        }
+    }
+
+    fn track(&self) -> Option<&Track> {
+        match self {
+            Self::Track(track) => Some(track),
+            Self::Raw(_) => None,
+        }
+    }
+}
+
 fn current_cues<'a>(
     snapshot: &'a DawnsightMcpSnapshot,
     anchor: &PromptAnchor,
-) -> Result<Cow<'a, [Cue]>, &'static str> {
+    request: Option<&'a TranscriptRequest<'_>>,
+) -> Result<CurrentCues<'a>, &'static str> {
     let choice_id = anchor
         .subtitle_choice_id
         .as_deref()
@@ -88,22 +115,26 @@ fn current_cues<'a>(
             .transcript
             .as_ref()
             .filter(|transcript| transcript.choice_id == choice_id)
-            .map(|transcript| Cow::Borrowed(transcript.cues.as_slice()))
+            .map(|transcript| CurrentCues::Raw(Cow::Borrowed(&transcript.cues)))
             .ok_or("当前在线字幕尚未缓存，请先在文稿面板选择字幕后重试");
     }
+    const FAILED: &str = "无法读取当前字幕轨，请在文稿面板确认字幕可用";
+    if let Some(track) = request.and_then(|r| r.track(snapshot, choice_id)) {
+        return track.map(CurrentCues::Track).map_err(|_| FAILED);
+    }
     load_tool_transcript(Path::new(&anchor.media_path), choice_id)
-        .map(|transcript| Cow::Owned(transcript.cues))
-        .map_err(|_| "无法读取当前字幕轨，请在文稿面板确认字幕可用")
+        .map(|transcript| CurrentCues::Raw(Cow::Owned(transcript.cues)))
+        .map_err(|_| FAILED)
+}
+
+fn valid_cue(cue: &Cue) -> bool {
+    cue.end_ms >= cue.start_ms && !cue.text.trim().is_empty()
 }
 
 fn ordered_cues(cues: &[Cue], duration: Option<u64>) -> Vec<&Cue> {
     let mut cues: Vec<_> = cues
         .iter()
-        .filter(|cue| {
-            cue.end_ms >= cue.start_ms
-                && duration.is_none_or(|duration| cue.start_ms < duration)
-                && !cue.text.trim().is_empty()
-        })
+        .filter(|cue| duration.is_none_or(|end| cue.start_ms < end) && valid_cue(cue))
         .collect();
     cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
     cues
@@ -136,17 +167,19 @@ fn cited_cue(cue: &Cue) -> Value {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn search_transcript(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
 ) -> Result<Value, String> {
-    search_transcript_with_hits(snapshot, args, |_| {})
+    search_transcript_with_hits(snapshot, args, None, |_| {})
 }
 
 pub(crate) fn search_transcript_with_hits(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
-    mut hit: impl FnMut(&Cue),
+    request: Option<&TranscriptRequest<'_>>,
+    hit: impl FnMut(&Cue),
 ) -> Result<Value, String> {
     let args: SearchArgs =
         serde_json::from_value(args.clone()).map_err(|_| "无效的字幕搜索参数")?;
@@ -154,34 +187,21 @@ pub(crate) fn search_transcript_with_hits(
     if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
         return Err("query 必须是 1 至 120 个字符的搜索词".to_string());
     }
-    let offset = args.offset.unwrap_or(0);
-    let limit = args.limit.unwrap_or(6).clamp(1, MAX_SEARCH_PAGE);
-    let context = args.context_lines.unwrap_or(1).min(MAX_CONTEXT);
     let anchor = require_anchor(snapshot)?;
-    let cues = current_cues(snapshot, anchor)?;
-    let cues = ordered_cues(&cues, snapshot_duration_ms(snapshot));
-    let needle = query.to_lowercase();
-    let mut total = 0;
-    let mut matches = Vec::new();
-    for (i, cue) in cues.iter().enumerate() {
-        if !cue.text.to_lowercase().contains(&needle) {
-            continue;
-        }
-        if total >= offset && matches.len() < limit {
-            hit(cue);
-            matches.push(json!({
-                "hit": cited_cue(cue),
-                "before": cues[i.saturating_sub(context)..i].iter().map(|cue| cited_cue(cue)).collect::<Vec<_>>(),
-                "after": cues[i + 1..(i + 1 + context).min(cues.len())].iter().map(|cue| cited_cue(cue)).collect::<Vec<_>>(),
-            }));
-        }
-        total += 1;
-    }
-    let next = offset.saturating_add(matches.len());
-    text_result(&json!({
-        "query": query, "totalMatches": total, "matches": matches,
-        "nextOffset": (next < total).then_some(next),
-    }))
+    let cues = current_cues(snapshot, anchor, request)?;
+    let index = cues.track().and_then(|track| {
+        track
+            .search
+            .get_or_init(|| SearchIndex::build(&track.cues, track.index_budget))
+            .as_ref()
+    });
+    search::run(
+        cues.as_slice(),
+        index,
+        snapshot_duration_ms(snapshot),
+        &args,
+        hit,
+    )
 }
 
 struct ChapterRange {
@@ -248,16 +268,18 @@ fn chapter_range(
     Err("当前视频未找到可用章节边界，请提供 startMs 和 endMs")
 }
 
+#[cfg(test)]
 pub(crate) fn collect_chapter_evidence(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
 ) -> Result<Value, String> {
-    collect_chapter_evidence_with_hits(snapshot, args, |_| {})
+    collect_chapter_evidence_with_hits(snapshot, args, None, |_| {})
 }
 
 pub(crate) fn collect_chapter_evidence_with_hits(
     snapshot: &DawnsightMcpSnapshot,
     args: &Value,
+    request: Option<&TranscriptRequest<'_>>,
     mut hit: impl FnMut(&Cue),
 ) -> Result<Value, String> {
     let args: ChapterArgs =
@@ -290,12 +312,20 @@ pub(crate) fn collect_chapter_evidence_with_hits(
         .clamp(range.start_ms, range.end_ms);
     let offset = args.offset.unwrap_or(0);
     let limit = args.limit.unwrap_or(12).clamp(1, MAX_EVIDENCE_PAGE);
-    let (status, reason, cues) = match current_cues(snapshot, anchor) {
+    let (status, reason, cues) = match current_cues(snapshot, anchor, request) {
         Ok(cues) => ("available", None, cues),
-        Err(message) => ("unavailable", Some(message), Cow::Borrowed(&[][..])),
+        Err(message) => (
+            "unavailable",
+            Some(message),
+            CurrentCues::Raw(Cow::Borrowed(&[][..])),
+        ),
     };
     // Never quote future words from a cue that straddles the cutoff.
-    let scoped: Vec<_> = ordered_cues(&cues, duration)
+    let candidates = cues.track().map_or_else(
+        || cues.as_slice(),
+        |track| track.starts_in(range.start_ms, end),
+    );
+    let scoped: Vec<_> = ordered_cues(candidates, duration)
         .into_iter()
         .filter(|cue| cue.start_ms >= range.start_ms && cue.start_ms < end && cue.end_ms <= end)
         .collect();

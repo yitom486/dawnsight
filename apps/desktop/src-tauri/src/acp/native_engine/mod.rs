@@ -65,16 +65,8 @@ impl NativeEngine {
         self.inner.gen.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn set_update_sink(&self, tx: std_mpsc::Sender<Value>) {
-        if let Ok(mut sink) = self.inner.shared.update_sink.lock() {
-            *sink = Some(tx);
-        }
-    }
-
-    pub(crate) fn clear_update_sink(&self) {
-        if let Ok(mut sink) = self.inner.shared.update_sink.lock() {
-            *sink = None;
-        }
+    pub(super) fn update_sink(&self) -> &super::engine::UpdateSink {
+        &self.inner.shared.update_sink
     }
 
     pub(crate) fn ensure_running(&self) -> Result<(), AcpError> {
@@ -301,6 +293,6 @@ impl NativeEngine {
                 let _ = thread.join();
             }
         }
-        self.clear_update_sink();
+        self.update_sink().clear();
     }
 }

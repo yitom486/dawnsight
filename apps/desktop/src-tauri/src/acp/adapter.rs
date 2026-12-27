@@ -41,11 +41,6 @@ impl SessionEnvironment for AppSessionEnvironment {
     }
 
     fn sync_snapshot(&self, snapshot_path: &Path, vision_capable: bool) -> Result<(), String> {
-        // MCP 反向控制（seek）按会话工作区登记：snapshot 在
-        // `<workspace>/.dawnsight/agent-context.json`，工作区是其祖父目录。
-        if let Some(workspace) = snapshot_path.parent().and_then(|parent| parent.parent()) {
-            crate::acp::mcp_control::register_workspace(workspace);
-        }
         sync_snapshot_capabilities(snapshot_path, vision_capable)
     }
 
@@ -125,6 +120,30 @@ fn mcp_profile_for_session(kind: SessionKind) -> crate::mcp::McpToolProfile {
         SessionKind::Workshop => crate::mcp::McpToolProfile::NoTools,
         SessionKind::Chat => crate::mcp::McpToolProfile::Chat,
         SessionKind::Chapter => crate::mcp::McpToolProfile::Chapter,
+    }
+}
+
+/// FreeChat supplies the versioned hint on the first ordinary prompt. Keep the
+/// MCP fallback when resuming, since an agent may have compacted its history.
+pub(super) fn configure_chat_display(servers: &mut serde_json::Value, resume_id: Option<&str>) {
+    if resume_id.is_some() {
+        return;
+    }
+    let Some(env) = servers
+        .as_array_mut()
+        .and_then(|list| list.iter_mut().find(|server| server["name"] == "dawnsight"))
+        .and_then(|server| server.get_mut("env"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    if env.iter().any(|entry| {
+        entry["name"] == crate::mcp::TOOL_PROFILE_ENV
+            && entry["value"] == crate::mcp::McpToolProfile::Chat.env_value()
+    }) {
+        env.push(serde_json::json!({
+            "name": crate::mcp::HOST_CHAT_DISPLAY_ENV, "value": "1"
+        }));
     }
 }
 
@@ -254,8 +273,31 @@ pub fn reset_prompt_snapshot_state(snapshots: &Mutex<PromptSnapshotState>) {
 }
 
 #[cfg(test)]
-mod video_consent_tests {
+mod server_env_tests {
     use super::*;
+
+    #[test]
+    fn only_new_chat_promises_to_deliver_display_guidance() {
+        for (kind, resume) in [
+            (SessionKind::Chat, None),
+            (SessionKind::Chat, Some("existing")),
+            (SessionKind::Chapter, None),
+            (SessionKind::Workshop, None),
+        ] {
+            let mut servers =
+                AppSessionEnvironment.mcp_servers(Path::new("fixture.json"), kind, None);
+            configure_chat_display(&mut servers, resume);
+            let mut flags = servers[0]["env"]
+                .as_array()
+                .expect("env")
+                .iter()
+                .filter(|entry| entry["name"] == crate::mcp::HOST_CHAT_DISPLAY_ENV);
+            if kind == SessionKind::Chat && resume.is_none() {
+                assert_eq!(flags.next().expect("host display flag")["value"], "1");
+            }
+            assert!(flags.next().is_none());
+        }
+    }
 
     #[test]
     fn only_chat_can_grant_clip_access() {

@@ -1,51 +1,15 @@
-//! Encoded stills for one local chat turn. No decoder, device or file handles survive a call.
+//! Encoded stills and at most one short-lived decode sequence per local chat turn.
 use super::{
     vision_capable, DawnsightMcpSnapshot, StillError, StillOptions, MAX_BYTES, MAX_FRAMES,
 };
-use crate::snapshot::{read_snapshot_bundle, resolve_snapshot_path, PromptAnchor, SessionPolicy};
-use dawnsight_core::media_source::FileRevision;
+use crate::tools::{ChatScope, ChatTurn};
+use dawnsight_media::frame_capture::stills::StillSequence;
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 type Image = Arc<[u8]>;
-
-#[derive(PartialEq)]
-pub(crate) struct Scope {
-    anchor: PromptAnchor,
-    session: Option<SessionPolicy>,
-    updated: u128,
-    context: FileRevision,
-    media: FileRevision,
-}
-
-impl Scope {
-    pub(crate) fn read(snapshot: &DawnsightMcpSnapshot) -> Option<Self> {
-        let anchor = snapshot.anchor.as_ref()?;
-        Some(Self {
-            context: FileRevision::read(&resolve_snapshot_path()?).ok()?,
-            media: FileRevision::read(Path::new(&anchor.media_path)).ok()?,
-            anchor: anchor.clone(),
-            session: snapshot.session.clone(),
-            updated: snapshot.updated_at_ms,
-        })
-    }
-
-    pub(crate) fn is_current(&self, snapshot: &DawnsightMcpSnapshot) -> bool {
-        read_snapshot_bundle(&self.context.canonical)
-            .is_ok_and(|(now, task)| task.is_none() && now == *snapshot)
-            && Self::read(snapshot).as_ref() == Some(self)
-    }
-
-    fn matches(&self, snapshot: &DawnsightMcpSnapshot) -> bool {
-        vision_capable(snapshot)
-            && snapshot.online.is_none()
-            && snapshot.anchor.as_ref() == Some(&self.anchor)
-            && snapshot.session == self.session
-            && snapshot.updated_at_ms == self.updated
-    }
-}
 
 struct Entry {
     at: u64,
@@ -53,55 +17,117 @@ struct Entry {
     image: Image,
 }
 
+struct Batch {
+    missing: Vec<u64>,
+    options: StillOptions,
+    ready: Condvar,
+}
+
 struct Cache {
-    scope: Arc<Scope>,
+    scope: Arc<ChatScope>,
     entries: VecDeque<Entry>,
     scene: Option<(super::Scene, Vec<u64>)>,
+    pending: Vec<Arc<Batch>>,
+    sequence: Option<StillSequence>,
 }
 
 #[derive(Default)]
-pub(crate) struct FrameHistory(Mutex<Option<Cache>>);
+struct State {
+    observed: u64,
+    turn: Option<ChatTurn>,
+    cache: Option<Cache>,
+}
+
+#[derive(Default)]
+pub(crate) struct FrameHistory(Mutex<State>);
 
 pub(super) struct Window<'a> {
     history: &'a FrameHistory,
     pub(super) pending_scene: Option<(super::Scene, Vec<u64>)>,
-    scope: Arc<Scope>,
+    scope: Arc<ChatScope>,
+    batch: Option<Arc<Batch>>,
+    sequence: Option<StillSequence>,
 }
 
 impl FrameHistory {
-    fn lock(&self) -> MutexGuard<'_, Option<Cache>> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn observe(&self, snapshot: Option<&DawnsightMcpSnapshot>) {
+    pub(crate) fn observe(&self, order: u64, snapshot: Option<&DawnsightMcpSnapshot>) {
         let mut state = self.lock();
-        if state
-            .as_ref()
-            .is_some_and(|cache| !snapshot.is_some_and(|s| cache.scope.matches(s)))
-        {
-            *state = None;
+        // A worker can pause between updating the subtitle and frame caches.
+        if order < state.observed {
+            return;
         }
+        state.observed = order;
+        let snapshot = snapshot.filter(|s| vision_capable(s));
+        if state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| snapshot.is_some_and(|s| turn.matches_context(s)))
+        {
+            return;
+        }
+        state.turn = snapshot.and_then(ChatTurn::local);
+        state.cache = None;
     }
 
     pub(super) fn start(&self, snapshot: &DawnsightMcpSnapshot) -> Result<Window<'_>, StillError> {
-        let Some(scope) = Scope::read(snapshot) else {
-            self.observe(None);
+        let Some(scope) = ChatScope::read(snapshot) else {
+            let mut state = self.lock();
+            if state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.matches_context(snapshot))
+            {
+                state.cache = None;
+            }
             return Err(StillError::Capture);
         };
+        self.open(scope)
+    }
+
+    fn open(&self, scope: ChatScope) -> Result<Window<'_>, StillError> {
         let mut state = self.lock();
-        if state.as_ref().is_some_and(|cache| *cache.scope != scope) {
-            *state = None;
+        // Reject a delayed request before it can evict a newer turn's work.
+        if state.turn.as_ref() != Some(&scope.turn) {
+            return Err(StillError::Capture);
         }
-        let cache = state.get_or_insert_with(|| Cache {
+        if state
+            .cache
+            .as_ref()
+            .is_some_and(|cache| *cache.scope != scope)
+        {
+            state.cache = None;
+        }
+        let cache = state.cache.get_or_insert_with(|| Cache {
             scope: Arc::new(scope),
             entries: VecDeque::new(),
             scene: None,
+            pending: Vec::new(),
+            sequence: None,
         });
         Ok(Window {
             history: self,
             pending_scene: None,
             scope: cache.scope.clone(),
+            batch: None,
+            sequence: None,
         })
+    }
+}
+
+// Hold the reservation until finish publishes a fully validated batch. Errors
+// and cancellation also wake waiters, who can retry under their own request.
+impl Drop for Window<'_> {
+    fn drop(&mut self) {
+        if let Some(batch) = &self.batch {
+            if let Some(cache) = self.history.lock().cache.as_mut() {
+                cache.pending.retain(|b| !Arc::ptr_eq(b, batch));
+            }
+            batch.ready.notify_all();
+        }
     }
 }
 
@@ -110,6 +136,7 @@ impl Window<'_> {
     pub(super) fn selection(&self, request: super::Scene) -> Option<Vec<u64>> {
         let state = self.history.lock();
         let cache = state
+            .cache
             .as_ref()
             .filter(|c| Arc::ptr_eq(&c.scope, &self.scope))?;
         let (scene, times) = cache.scene.as_ref()?;
@@ -117,29 +144,82 @@ impl Window<'_> {
     }
 
     fn lookup(
-        &self,
+        &mut self,
         times: &[u64],
         options: StillOptions,
+        cancel: &AtomicBool,
     ) -> Result<Vec<Option<Image>>, StillError> {
-        let state = self.history.lock();
-        let cache = state
-            .as_ref()
-            .filter(|c| Arc::ptr_eq(&c.scope, &self.scope))
-            .ok_or(StillError::Capture)?;
-        Ok(times
+        // One window owns at most one batch. Never wait on its own points.
+        if self.batch.is_some() {
+            return Err(StillError::Capture);
+        }
+        let mut state = self.history.lock();
+        let cache = loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(StillError::Capture);
+            }
+            let cache = state
+                .cache
+                .as_mut()
+                .filter(|c| Arc::ptr_eq(&c.scope, &self.scope))
+                .ok_or(StillError::Capture)?;
+            // Claim all missing points together so overlapping batches cannot
+            // wait on each other. Recheck the cache and scope after each wake.
+            let Some(batch) = cache
+                .pending
+                .iter()
+                .find(|b| b.options == options && b.missing.iter().any(|t| times.contains(t)))
+                .cloned()
+            else {
+                break cache;
+            };
+            // Cancellation is an atomic flag and does not notify this condition.
+            state = batch
+                .ready
+                .wait_timeout(state, Duration::from_millis(20))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        };
+        let mut missing = Vec::new();
+        let hits = times
             .iter()
-            .map(|at| {
-                cache
+            .map(|&at| {
+                let hit = cache
                     .entries
                     .iter()
-                    .find(|e| e.at == *at && e.options == options)
-                    .map(|e| e.image.clone())
+                    .find(|e| e.at == at && e.options == options)
+                    .map(|e| e.image.clone());
+                if hit.is_none() {
+                    missing.push(at);
+                }
+                hit
             })
-            .collect())
+            .collect();
+        if missing.is_empty() {
+            return Ok(hits);
+        }
+        let batch = Arc::new(Batch {
+            missing,
+            options,
+            ready: Condvar::new(),
+        });
+        // Don't make readers wait for an uncacheable result. Disjoint batches
+        // also decode inline while another worker owns the only sequence.
+        if self.scope.media_change.is_some() {
+            self.sequence = cache.sequence.take().or_else(|| {
+                cache
+                    .pending
+                    .is_empty()
+                    .then(|| StillSequence::new(&self.scope.media.canonical))
+            });
+            cache.pending.push(batch.clone());
+        }
+        self.batch = Some(batch);
+        Ok(hits)
     }
 
     pub(super) fn finish(
-        self,
+        mut self,
         snapshot: &DawnsightMcpSnapshot,
         times: &[u64],
         options: StillOptions,
@@ -151,18 +231,29 @@ impl Window<'_> {
         let current = self.scope.is_current(snapshot);
         let mut state = self.history.lock();
         let cache = state
+            .cache
             .as_mut()
             .filter(|c| Arc::ptr_eq(&c.scope, &self.scope))
             .ok_or(StillError::Capture)?;
         if !current {
-            *state = None;
+            state.cache = None;
             return Err(StillError::Capture);
         }
         if cancel.load(Ordering::Acquire) {
             return Err(StillError::Capture);
         }
+        // Without a change stamp an in-place edit can look like a full hit.
+        // Deliver the validated result, but don't retain images or scene cuts.
+        if self.scope.media_change.is_none() {
+            return Ok(());
+        }
+        // Commit the cursor together with the frames, never on a failed,
+        // cancelled or revoked request. Dropping the sender wakes its owner.
+        if self.sequence.is_some() {
+            cache.sequence = self.sequence.take();
+        }
         if self.pending_scene.is_some() {
-            cache.scene = self.pending_scene;
+            cache.scene = self.pending_scene.take();
         }
         // Move every returned entry to the back only after the complete batch succeeds.
         let entries = &mut cache.entries;
@@ -182,32 +273,31 @@ impl Window<'_> {
 }
 
 pub(super) fn load(
-    window: Option<&Window<'_>>,
+    window: Option<&mut Window<'_>>,
     times: &[u64],
     options: StillOptions,
-    decode: impl FnOnce(&[u64], usize) -> Result<Vec<Vec<u8>>, StillError>,
+    cancel: &AtomicBool,
+    decode: impl FnOnce(&[u64], usize, Option<&mut StillSequence>) -> Result<Vec<Vec<u8>>, StillError>,
 ) -> Result<Vec<Image>, StillError> {
-    let hits = match window {
-        Some(window) => window.lookup(times, options)?,
-        None => vec![None; times.len()],
-    };
-    let mut remaining = MAX_BYTES;
-    let mut missing = Vec::new();
-    for (&at, hit) in times.iter().zip(&hits) {
-        match hit {
-            Some(image) => {
-                remaining = remaining
-                    .checked_sub(image.len())
-                    .ok_or(StillError::Budget)?
-            }
-            None => missing.push(at),
+    let (hits, missing, sequence) = match window {
+        Some(window) => {
+            let hits = window.lookup(times, options, cancel)?;
+            let missing = window
+                .batch
+                .as_ref()
+                .map_or(&[][..], |batch| batch.missing.as_slice());
+            (hits, missing, window.sequence.as_mut())
         }
-    }
+        None => (vec![None; times.len()], times, None),
+    };
+    let remaining = hits.iter().flatten().try_fold(MAX_BYTES, |bytes, image| {
+        bytes.checked_sub(image.len()).ok_or(StillError::Budget)
+    })?;
     // Never hold the cache lock across I/O, decoding or encoding.
     let mut fresh = if missing.is_empty() {
         Vec::new()
     } else {
-        decode(&missing, remaining)?
+        decode(missing, remaining, sequence)?
     }
     .into_iter();
     hits.into_iter()
@@ -217,3 +307,6 @@ pub(super) fn load(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

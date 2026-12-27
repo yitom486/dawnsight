@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { useMediaInfoQuery } from "@/features/media";
@@ -7,6 +7,7 @@ import {
   loadSubtitleChoice,
 } from "@/features/transcript/api";
 import { subtitleChoicesKey } from "@dawnsight/query-keys";
+import { errorMessage } from "@/lib/format";
 
 import { usePlayerStore } from "../store";
 import {
@@ -58,10 +59,11 @@ export function useTrackControls() {
   });
 
   const mediaQuery = useMediaInfoQuery();
-  const audioTracks =
-    mediaQuery.data?.streams.filter((s) => s.kind === "Audio") ?? [];
-
-  const choices = choicesQuery.data ?? [];
+  const audioTracks = useMemo(
+    () => mediaQuery.data?.streams.filter((s) => s.kind === "Audio") ?? [],
+    [mediaQuery.data],
+  );
+  const choices = useMemo(() => choicesQuery.data ?? [], [choicesQuery.data]);
 
   useEffect(() => {
     initRef.current = null;
@@ -99,7 +101,10 @@ export function useTrackControls() {
   ]);
 
   useEffect(() => {
-    if (!mediaReady) return;
+    // A pending query has no tracks yet. The selection effect above can also
+    // change the store before React commits the next render for this file.
+    if (!mediaReady || !path || !choicesQuery.isFetched) return;
+    if (subtitleChoiceId !== useTrackStore.getState().subtitleChoiceId) return;
     // 显示开关只管 overlay：隐藏时清画面，但不碰选中轨（文稿/AI 照常可用）。
     if (subtitleChoiceId === null || !subtitleVisible) {
       void setSubtitle({ source: "None" });
@@ -113,10 +118,24 @@ export function useTrackControls() {
       }
       return;
     }
-    void applySubtitleChoice(choice, setSubtitle, path ?? undefined, loadSubtitleChoice);
+    // Online subtitles can finish loading after a seek to a different episode.
+    let cancelled = false;
+    void applySubtitleChoice(
+      choice,
+      async (args) => {
+        if (!cancelled) await setSubtitle(args);
+      },
+      path,
+      loadSubtitleChoice,
+    ).catch((error) => {
+      if (!cancelled) usePlayerStore.getState().setStatusMessage(errorMessage(error));
+    });
+    return () => { cancelled = true; };
   }, [
     choices,
+    choicesQuery.isFetched,
     mediaReady,
+    path,
     setSubtitle,
     setSubtitleChoiceId,
     subtitleChoiceId,
@@ -124,9 +143,10 @@ export function useTrackControls() {
   ]);
 
   useEffect(() => {
-    if (!mediaReady || audioStreamIndex == null) return;
+    if (!mediaReady || !mediaQuery.isFetched || audioStreamIndex == null) return;
+    if (audioStreamIndex !== useTrackStore.getState().audioStreamIndex) return;
     void setAudio(audioStreamIndex);
-  }, [audioStreamIndex, mediaReady, setAudio]);
+  }, [audioStreamIndex, mediaQuery.isFetched, mediaReady, path, setAudio]);
 
   const selectSubtitleChoiceId = (id: string | null) => {
     if (!path) {
@@ -150,7 +170,6 @@ export function useTrackControls() {
     const track = audioTracks.find((t) => t.index === index);
     setAudioStreamIndex(index);
     if (track) rememberAudioForMedia(path, track);
-    void setAudio(index);
   };
 
   const selectedSub = choices.find((c) => c.id === subtitleChoiceId);

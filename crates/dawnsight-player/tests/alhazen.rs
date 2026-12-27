@@ -169,6 +169,7 @@ fn service_publishes_only_verified_subtitle_changes_during_replay() {
         .any(|event| matches!(event, PlayerEvent::SubtitlesChanged { .. })));
 
     let (epoch, _) = service.local_media().unwrap();
+    assert_eq!(service.control_epoch(VIDEO), Some(epoch));
     let mut ticket = None;
     wait_until(|| {
         let _ = frames.current_frame();
@@ -178,6 +179,7 @@ fn service_publishes_only_verified_subtitle_changes_during_replay() {
     service
         .start_replay(ticket.unwrap().0, 1300, vec![(0, 500)])
         .unwrap();
+    assert_eq!(service.control_epoch(VIDEO), None);
     assert!(service.active_subtitle_lines().is_empty());
     wait_until(|| {
         let _ = frames.current_frame();
@@ -192,6 +194,7 @@ fn service_publishes_only_verified_subtitle_changes_during_replay() {
         })
     });
     assert!(!service.replaying());
+    assert_eq!(service.control_epoch(VIDEO), Some(epoch));
     service.set_subtitle("None", None, None).unwrap();
     assert!(service
         .poll_tick()

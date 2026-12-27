@@ -290,5 +290,3 @@ describe("AppShell AI entry", () => {
     );
   });
 });
-
-it.todo("switches between WorkspacePanelFrame and ChatDock siblings with inert focus isolation");

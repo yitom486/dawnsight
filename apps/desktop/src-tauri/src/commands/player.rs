@@ -3,6 +3,8 @@
 //! Sync commands run on the UI/main thread in Tauri 2 — anything that may
 //! block (media loading, etc.) must use async + spawn_blocking.
 
+pub mod preview;
+
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 

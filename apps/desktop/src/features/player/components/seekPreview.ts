@@ -51,3 +51,16 @@ export function getSeekPreviewTooltipPercent(
   const padding = Math.min(49, Math.max(0, edgePaddingPercent));
   return Math.min(100 - padding, Math.max(padding, percent));
 }
+
+// Widths reserve a full 192px centre frame, 128px per neighbour and a border.
+// Request near frames first. Leave the full decode window inside the permitted
+// range, so a ticking playhead does not cause a fresh query every 200ms.
+export function neighboringTimes(center: number, width: number, duration: number, max: number) {
+  if (width < 450 || !Number.isFinite(width) || !Number.isSafeInteger(center) ||
+      !Number.isSafeInteger(max) || center < 0 || center > max || !(duration > center)) return [];
+  const step = duration < 60_000 ? 1_000 : duration < 600_000 ? 2_000 :
+    duration < 3_600_000 ? 5_000 : 10_000;
+  const offsets = width >= 706 ? [-1, 1, -2, 2] : [-1, 1];
+  return offsets.map((offset) => center + offset * step)
+    .filter((time) => time >= 0 && time + 250 <= max && time + 250 < duration);
+}

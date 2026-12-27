@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { Captions, Languages } from "lucide-react";
 
 import { Button } from "@dawnsight/ui/button";
@@ -13,6 +13,18 @@ import { audioTrackLabel, useTrackControls } from "../hooks/useTrackControls";
 import { usePlayerStore } from "../store";
 import { SelectionCombobox } from "./SelectionCombobox";
 import { SubtitleAppearanceMenu } from "./SubtitleAppearanceMenu";
+
+const TrackControlsContext = createContext<ReturnType<typeof useTrackControls> | null>(null);
+
+/** Track selection follows the open media even while both menus are absent. */
+export function TrackControlsProvider({ children }: { children: ReactNode }) {
+  const controls = useTrackControls();
+  return (
+    <TrackControlsContext.Provider value={controls}>
+      {children}
+    </TrackControlsContext.Provider>
+  );
+}
 
 function subtitleName(label: string) {
   return label.startsWith("内嵌 · ")
@@ -42,6 +54,8 @@ export function TrackControlButtons({
   cinema = false,
   onMenuOpenChange,
 }: Props) {
+  const controls = useContext(TrackControlsContext);
+  if (!controls) throw new Error("TrackControlButtons requires TrackControlsProvider");
   const {
     mediaReady,
     choices,
@@ -54,7 +68,7 @@ export function TrackControlButtons({
     setAudioStreamIndex,
     selectedSub,
     selectedAudio,
-  } = useTrackControls();
+  } = controls;
 
   const [audioInlineOpen, setAudioInlineOpen] = useState(false);
   const [subtitleInlineOpen, setSubtitleInlineOpen] = useState(false);
@@ -75,7 +89,7 @@ export function TrackControlButtons({
   const compact = variant === "bar";
   const btnClass = cn(
     compact && "h-8 gap-1 border-player-control/50 bg-player-surface/40 px-2 text-xs text-player-control-foreground hover:bg-player-control-hover/60",
-    compact ? "max-w-[7rem]" : "max-w-[9rem] gap-1.5",
+    compact ? "max-w-[7rem]" : "h-8 max-w-[9rem] shrink gap-1 px-2 text-xs",
   );
 
   const notifyPin = (open: boolean) => {
@@ -146,7 +160,7 @@ export function TrackControlButtons({
 
   return (
     <>
-      <div className={cn("flex items-center gap-1", compact && "shrink-0")}>
+      <div className={cn("flex items-center gap-1", compact ? "shrink-0" : "min-w-0 flex-[1_1_13rem]")}>
         {cinema ? (
           <>
             <Tooltip>

@@ -31,6 +31,7 @@ pub struct PromptSnapshotState {
     pub turn: u32,
     pub library_warmed_turn: u32,
     pub last_media_path: Option<String>,
+    pub(crate) dialogue: crate::replay::DialogueCache,
 }
 
 /// Snapshot plus whether the media path changed this turn (episode switch).
@@ -142,6 +143,13 @@ impl PromptSnapshotState {
             transcript_window_radius_sec: context.and_then(|ctx| ctx.transcript_window_radius_sec),
             max_spoiler_scope: context.and_then(|ctx| ctx.max_spoiler_scope.clone()),
         });
+        if media_changed
+            || anchor
+                .as_ref()
+                .is_none_or(|a| a.subtitle_choice_id.is_none())
+        {
+            self.dialogue = Default::default();
+        }
 
         Ok(SnapshotBuildResult {
             snapshot: DawnsightMcpSnapshot {

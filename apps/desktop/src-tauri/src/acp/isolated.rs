@@ -10,8 +10,6 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -61,16 +59,16 @@ impl IsolatedSession {
             }
         })?;
         Self::connect_runtime(&engine, spec.workspace, profile, on_event)?;
-        let (session_id, advertised) =
+        let (session_id, opened) =
             Self::open_task_session(&engine, &spec.mcp_servers, spec.code_mode)?;
-        Self::apply_model_selection(
+        super::config::apply_initial_options(
             &engine,
             &session_id,
+            &opened,
             spec.model_id,
             spec.reasoning_effort,
-            advertised,
             on_event,
-        );
+        )?;
         tracing::debug!(session_id = %session_id, profile_id = %profile.id, "isolated chapter session opened");
         Ok(Self { engine, session_id })
     }
@@ -82,14 +80,14 @@ impl IsolatedSession {
         text: String,
         on_event: &mut dyn FnMut(AcpEvent),
     ) -> Result<String, AcpError> {
-        let (tx, rx) = mpsc::channel();
-        self.engine.set_update_sink(tx);
+        let (updates, rx) = self.engine.updates();
         let engine = self.engine.clone();
         let session_id = self.session_id.clone();
         let cancel_flag = AtomicBool::new(false);
         let worker = std::thread::Builder::new()
             .name("acp-isolated-prompt".into())
             .spawn(move || {
+                let _updates = updates;
                 engine.request_cancellable(
                     "session/prompt",
                     json!({
@@ -103,24 +101,9 @@ impl IsolatedSession {
             .map_err(|_| AcpError::internal(Some("spawn isolated prompt worker failed")))?;
 
         let mut full_text = super::turn::Reply::new(&self.session_id);
-        let mut finished = false;
-        while !finished {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(note) => Self::route_notification(&self.engine, &note, on_event, &mut full_text),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if worker.is_finished() {
-                        while let Ok(note) = rx.try_recv() {
-                            Self::route_notification(&self.engine, &note, on_event, &mut full_text);
-                        }
-                        finished = true;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    finished = true;
-                }
-            }
+        for note in rx {
+            Self::route_notification(&self.engine, &note, on_event, &mut full_text);
         }
-        self.engine.clear_update_sink();
         let response = worker
             .join()
             .map_err(|_| AcpError::internal(Some("isolated prompt worker thread panicked")))?;
@@ -250,7 +233,7 @@ impl IsolatedSession {
         engine: &SidecarEngine,
         mcp_servers: &Value,
         code_mode: Option<bool>,
-    ) -> Result<(String, super::AcpSessionModelOptions), AcpError> {
+    ) -> Result<(String, Value), AcpError> {
         let mut params = json!({
             "resumeSessionId": Value::Null,
             "mcpServers": mcp_servers,
@@ -268,50 +251,7 @@ impl IsolatedSession {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| AcpError::protocol(Some("engine session/open without sessionId")))?;
-        Ok((session_id, super::config::response_options(&result)?))
-    }
-
-    /// Apply model + effort before the first prompt. Failures only warn and
-    /// continue, mirroring the chat `open_session` behavior: an unlisted value
-    /// must not kill the whole task.
-    fn apply_model_selection(
-        engine: &SidecarEngine,
-        session_id: &str,
-        model_id: Option<&str>,
-        reasoning_effort: Option<&str>,
-        advertised: super::AcpSessionModelOptions,
-        on_event: &mut dyn FnMut(AcpEvent),
-    ) {
-        let mut options = Some(advertised);
-        if let Some(model) = model_id.map(str::trim).filter(|value| !value.is_empty()) {
-            on_event(AcpEvent::Progress {
-                message: format!("正在切换模型到 {model}…"),
-            });
-            match engine.call(
-                "session/set_config",
-                json!({ "sessionId": session_id, "configId": options.as_ref().map(super::config::model_config_id).unwrap_or("model"), "value": model }),
-            ) {
-                Ok(response) => options = super::config::response_options(&response).ok(),
-                Err(error) => tracing::warn!(details = ?error.details, "isolated model pre-selection failed; continuing"),
-            }
-        }
-        if let Some(effort) = reasoning_effort
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            let Some(config_id) = options
-                .as_ref()
-                .and_then(|options| super::config::effort_config_id(options, effort))
-            else {
-                return;
-            };
-            if let Err(error) = engine.call(
-                "session/set_config",
-                json!({ "sessionId": session_id, "configId": config_id, "value": effort }),
-            ) {
-                tracing::warn!(details = ?error.details, "isolated effort pre-selection failed; continuing");
-            }
-        }
+        Ok((session_id, result))
     }
 
     fn route_notification(

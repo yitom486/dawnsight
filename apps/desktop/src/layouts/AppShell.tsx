@@ -29,7 +29,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@dawnsight/ui/tooltip";
-import { ChatToggleButton } from "@dawnsight/chat-ui/components/ChatToggleButton";
+import { fileName } from "@/features/player/store";
+import { WorkspaceModes } from "./WorkspaceModes";
 import { usePlayerStore, useUiStore } from "@/features/player";
 import { formatBytes, useUpdaterStore, type UpdaterPhase } from "@/features/updater";
 import { errorMessage } from "@/lib/format";
@@ -103,7 +104,7 @@ function HeaderUpdatePill() {
         className="mr-1 h-7 gap-1.5 rounded-full border border-ai/30 bg-ai/10 px-2.5 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] font-medium text-ai hover:bg-ai/15"
       >
         <ArrowUpCircle className="size-3.5 shrink-0" />
-        <span>新版本 {phase.info.version}</span>
+        <span className="max-[860px]:sr-only">新版本 {phase.info.version}</span>
       </Button>
     );
   }
@@ -119,7 +120,7 @@ function HeaderUpdatePill() {
         className="mr-1 h-7 gap-1.5 rounded-full border border-ai/30 bg-ai/10 px-2.5 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] font-medium text-ai hover:bg-ai/15 tabular-nums"
       >
         <Loader2 className="size-3.5 shrink-0 animate-spin" />
-        <span>{pct !== null ? `更新中 ${pct}%` : "更新中…"}</span>
+        <span className="max-[860px]:sr-only">{pct !== null ? `更新中 ${pct}%` : "更新中…"}</span>
       </Button>
     );
   }
@@ -134,7 +135,7 @@ function HeaderUpdatePill() {
         className="mr-1 h-7 gap-1.5 rounded-full border border-ai/40 bg-ai/15 px-2.5 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] font-medium text-ai hover:bg-ai/20"
       >
         <RotateCcw className="size-3.5 shrink-0" />
-        <span>重启以更新</span>
+        <span className="max-[860px]:sr-only">重启以更新</span>
       </Button>
     );
   }
@@ -574,12 +575,9 @@ function AboutDialog() {
 export function AppShell({ children }: AppShellProps) {
   const [startupNotice, setStartupNotice] = useState<SystemStartupNotice | null>(null);
   const fullscreen = useUiStore((s) => s.fullscreen);
-  const fileLabel = usePlayerStore((s) => {
-    if (!s.currentFile) return null;
-    const parts = s.currentFile.split(/[/\\]/);
-    return parts[parts.length - 1] || s.currentFile;
-  });
-  const fileFormat = fileLabel?.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? null;
+  const fileLabel = usePlayerStore((s) => fileName(s.currentFile));
+  const remote = usePlayerStore((s) => s.sourceKind === "remote");
+  const fileFormat = remote ? null : fileLabel?.match(/\.(\w{2,5})$/)?.[1]?.toUpperCase() ?? null;
   const playlist = usePlayerStore((s) => s.playlist);
   const playlistIndex = usePlayerStore((s) => s.playlistIndex);
   const underlayActive = usePlayerStore(
@@ -645,10 +643,10 @@ export function AppShell({ children }: AppShellProps) {
               // Ignored in non-Tauri / test environments
             }
           }}
-          className="flex h-11 shrink-0 select-none items-center justify-between border-b border-border bg-surface-elevated pl-3 pr-0 shadow-sm"
+          className="flex h-12 shrink-0 select-none items-center justify-between border-b border-border bg-sidebar pl-4 max-[520px]:pl-2"
         >
           <div
-            className="flex min-w-0 shrink-0 items-center gap-2.5 cursor-default"
+            className="flex min-w-0 shrink-0 items-center gap-2.5 cursor-default max-[380px]:hidden"
             data-tauri-drag-region
           >
             <img
@@ -656,40 +654,39 @@ export function AppShell({ children }: AppShellProps) {
               alt="Dawnsight"
               className="size-7 rounded-lg border border-ai/40 object-cover shadow-sm pointer-events-none"
             />
-            <div className="flex min-w-0 items-baseline gap-2" data-tauri-drag-region>
+            <div className="flex min-w-0 items-baseline gap-2 max-[560px]:hidden" data-tauri-drag-region>
               <p className="text-sm font-semibold tracking-tight text-surface-foreground">
                 Dawnsight
               </p>
-              <p className="hidden text-xs text-muted-foreground sm:inline">
+              <p className="sr-only">
                 AI Video Reader
               </p>
             </div>
           </div>
-          <div aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border/80 min-[1100px]:block" />
           <div
-            className="flex min-w-0 flex-1 items-center justify-center gap-[var(--space-ui-2)] px-3 cursor-default"
+            className="flex min-w-0 flex-1 cursor-default items-center gap-2 px-4 max-[560px]:px-1"
             data-tauri-drag-region
           >
-            <span className="truncate text-[length:var(--text-ui-body)] leading-[var(--text-ui-body--line-height)] font-medium text-foreground" title={fileLabel ?? undefined} data-tauri-drag-region>
-              {fileLabel ?? "未打开文件"}
+            <span className="truncate text-xs text-muted-foreground max-[640px]:hidden" title={fileLabel ?? undefined} data-tauri-drag-region>
+              {fileLabel}
             </span>
             {fileFormat ? (
-              <span className="shrink-0 rounded border border-border/80 bg-muted px-1.5 py-0.5 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] font-medium tracking-wide text-muted-foreground">
+              <span className="hidden shrink-0 rounded border border-border/80 bg-muted px-1.5 py-0.5 text-[11px] font-medium tracking-wide text-muted-foreground min-[940px]:inline">
                 {fileFormat}
               </span>
             ) : null}
             {playlist.length > 1 && playlistIndex >= 0 ? (
-              <span className="shrink-0 text-[length:var(--text-ui-meta)] leading-[var(--text-ui-meta--line-height)] text-muted-foreground tabular-nums">
+              <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums min-[940px]:inline">
                 {playlistIndex + 1}/{playlist.length}
               </span>
             ) : null}
           </div>
           <div className="flex h-full shrink-0 items-center gap-0.5" data-tauri-drag-region="none">
             <HeaderUpdatePill />
-            <ChatToggleButton />
+            <WorkspaceModes />
             <FullscreenToggleButton />
             <AppMenu />
-            <div aria-hidden="true" className="mx-1 h-4 w-px bg-border/80" />
+            <div aria-hidden="true" className="mx-1 h-4 w-px bg-border/80 max-[420px]:hidden" />
             <WindowControls />
           </div>
         </header>

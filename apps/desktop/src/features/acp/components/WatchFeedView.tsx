@@ -78,7 +78,7 @@ export function WatchFeedView({
   const hasVisibleSlot = SLOT_ORDER.some((slot) => slots[slot] !== null);
 
   return (
-    <ChatColumn className="space-y-2 py-2">
+    <ChatColumn className="pb-1">
       <div id="companion-panel-watch-feed" role="region" aria-label="AI 观剧流">
         <WatchFeedQueryStatus
           isLoading={watchFeedQuery.isLoading}
@@ -118,7 +118,7 @@ export function WatchFeedView({
           <EmptyWatchFeed />
         ) : null}
 
-        <div className="border-t border-border/70 pt-2">
+        <div className="@container/shortcuts pt-2">
           <CompanionQuickActions
             disabled={quickActionsDisabled}
             onSelectTask={onSelectTask}
@@ -392,12 +392,9 @@ function FutureWatchFeedNotice() {
 
 function EmptyWatchFeed() {
   return (
-    <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center">
-      <Sparkles className="mx-auto size-4 text-muted-foreground" aria-hidden />
-      <p className="mt-2 text-[length:var(--text-ui-body)] font-medium text-foreground">暂无观剧记录</p>
-      <p className="mt-1 text-[length:var(--text-ui-label)] leading-relaxed text-muted-foreground">
-        播放到有分析结果的内容后，当前上下文会显示在这里。
-      </p>
+    <div className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed">
+      <p className="font-medium text-foreground">暂无观剧记录</p>
+      <p className="text-muted-foreground">已有的分析会随播放进度显示。</p>
     </div>
   );
 }

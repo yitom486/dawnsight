@@ -55,6 +55,7 @@ vi.mock("@/lib/system", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 
 function cachedResolveCalls() {
   return vi
@@ -77,7 +78,7 @@ function resetStores() {
     error: null,
     busy: false,
   });
-  useUiStore.setState({ sidebarTab: "transcript", fullscreen: false });
+  useUiStore.setState({ sidebarTab: "transcript", sidebarOpen: false, paired: false, fullscreen: false });
   localStorage.clear();
 }
 
@@ -106,6 +107,34 @@ beforeEach(() => {
 });
 
 describe("App online media mount", () => {
+  it("keeps the cinema layout when the local file chooser is cancelled", async () => {
+    const user = userEvent.setup();
+    const surface = screen.getByLabelText("Native video surface");
+    await user.click(within(surface).getByRole("button", { name: "打开视频" }));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("separator")).toBeNull();
+    expect(screen.getByLabelText("Native video surface")).toBe(surface);
+    expect(acpCalls()).toHaveLength(0);
+  });
+
+  it("keeps the chosen workspace when opening a local video", async () => {
+    const user = userEvent.setup();
+    const openPath = vi.spyOn(usePlayerStore.getState(), "openPath").mockResolvedValue(true);
+    try {
+      for (const mode of ["观影", "阅读"]) {
+        await user.click(screen.getByRole("button", { name: mode }));
+        vi.mocked(open).mockResolvedValueOnce("/sample.mkv");
+        await user.click(screen.getByRole("button", { name: "打开视频" }));
+        expect(openPath).toHaveBeenCalledWith("/sample.mkv", { rebuildPlaylist: true });
+        expect(useUiStore.getState().sidebarOpen).toBe(mode === "阅读");
+        expect(useUiStore.getState().sidebarTab).toBe("transcript");
+        openPath.mockClear();
+      }
+    } finally {
+      openPath.mockRestore();
+    }
+  });
+
   it("opens the online workspace from the rail without queries or agents", async () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "在线媒体" }));
@@ -148,6 +177,107 @@ describe("App online media mount", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps the same surface and chat session across cinema, reading and AI layouts", async () => {
+    const user = userEvent.setup();
+    const surface = screen.getByLabelText("Native video surface");
+    const layout = within(screen.getByRole("group", { name: "窗口布局" }));
+    expect(layout.getByRole("button", { name: "观影" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("separator")).toBeNull();
+    await user.click(layout.getByRole("button", { name: "阅读" }));
+    expect(screen.getByRole("region", { name: "文稿" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "收起工作区" }));
+    expect(screen.queryByRole("region", { name: "文稿" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "选集列表" }));
+    await user.click(layout.getByRole("button", { name: "打开 AI 对话" }));
+    const dock = screen.getByRole("complementary", { name: "AI 对话" });
+    expect(dock).not.toHaveAttribute("inert");
+    expect(screen.queryByRole("region", { name: "选集列表" })).toBeNull();
+    await user.click(layout.getByRole("button", { name: "阅读" }));
+    expect(dock).toHaveAttribute("inert");
+    expect(dock).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("region", { name: "选集列表" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "选集列表" }));
+    expect(screen.queryByRole("region", { name: "选集列表" })).toBeNull();
+    await user.click(layout.getByRole("button", { name: "打开 AI 对话" }));
+    expect(screen.getByRole("complementary", { name: "AI 对话" })).toBe(dock);
+    await user.click(layout.getByRole("button", { name: "观影" }));
+    expect(dock).toHaveAttribute("inert");
+    expect(screen.getByLabelText("Native video surface")).toBe(surface);
+  });
+
+  it("opens the existing URL entry directly from the welcome screen and returns to cinema", async () => {
+    const user = userEvent.setup();
+    const surface = screen.getByLabelText("Native video surface");
+    await user.click(within(surface).getByRole("button", { name: "打开链接" }));
+    expect(await screen.findByPlaceholderText("https://www.youtube.com/watch?v=…")).toBeInTheDocument();
+    expect(surface.closest('[aria-hidden="true"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "观影" }));
+    expect(screen.getByLabelText("Native video surface")).toBe(surface);
+    expect(surface.closest('[aria-hidden="true"]')).toBeNull();
+    expect(cachedResolveCalls()).toHaveLength(0);
+  });
+
+  it("can pair any reading tool with AI and restore its separate widths after a narrow window or fullscreen", async () => {
+    const user = userEvent.setup();
+    const surface = screen.getByLabelText("Native video surface");
+    const pair = screen.getByRole("button", { name: "并排" });
+    const resize = (width: number) => {
+      vi.stubGlobal("innerWidth", width);
+      fireEvent(window, new Event("resize"));
+    };
+    try {
+      resize(1440);
+      await user.click(pair);
+      const dock = screen.getByRole("complementary", { name: "AI 对话" });
+      expect(pair).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("region", { name: "文稿" })).toBeVisible();
+      const reader = screen.getByRole("separator", { name: "调整阅读面板宽度" });
+      const chat = screen.getByRole("separator", { name: "调整 AI 对话宽度" });
+      fireEvent.keyDown(reader, { key: "ArrowRight", code: "ArrowRight" });
+      fireEvent.keyDown(chat, { key: "ArrowLeft", code: "ArrowLeft" });
+      expect(reader).toHaveAttribute("aria-valuenow", "368");
+      expect(dock.style.width).toBe("392px");
+
+      await user.click(screen.getByRole("button", { name: "选集列表" }));
+      expect(screen.getByRole("region", { name: "选集列表" })).toBeVisible();
+      expect(screen.getByRole("complementary", { name: "AI 对话" })).toBe(dock);
+      resize(960);
+      expect(reader).toHaveAttribute("aria-valuenow", "282");
+      expect(dock.style.width).toBe("306px");
+      resize(932);
+      expect(reader).toHaveAttribute("aria-valuenow", "280");
+      expect(dock.style.width).toBe("280px");
+      resize(931);
+      expect(pair).toBeDisabled();
+      expect(screen.queryByRole("region", { name: "选集列表" })).toBeNull();
+      expect(dock.style.width).toBe("380px");
+
+      resize(1440);
+      expect(screen.getByRole("region", { name: "选集列表" })).toBeVisible();
+      expect(dock.style.width).toBe("392px");
+      act(() => useUiStore.setState({ fullscreen: true }));
+      expect(screen.queryByRole("region", { name: "选集列表" })).toBeNull();
+      expect(screen.getByRole("complementary", { name: "AI 对话" })).toBe(dock);
+      act(() => useUiStore.setState({ fullscreen: false }));
+      expect(screen.getByRole("separator", { name: "调整阅读面板宽度" })).toHaveAttribute("aria-valuenow", "368");
+      await user.keyboard("{Escape}");
+      expect(dock).toHaveAttribute("inert");
+      expect(screen.getByRole("region", { name: "选集列表" })).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "打开 AI 对话" }));
+      expect(screen.queryByRole("region", { name: "选集列表" })).toBeNull();
+      expect(dock.style.width).toBe("380px");
+      await user.click(screen.getByRole("button", { name: "并排" }));
+      await user.click(screen.getByRole("button", { name: "仅显示 AI 对话" }));
+      expect(screen.queryByRole("region", { name: "选集列表" })).toBeNull();
+      expect(screen.getByRole("complementary", { name: "AI 对话" })).toBe(dock);
+      await user.click(screen.getByRole("button", { name: "观影" }));
+      expect(screen.getByLabelText("Native video surface")).toBe(surface);
+    } finally {
+      vi.unstubAllGlobals();
+      fireEvent(window, new Event("resize"));
+    }
+  });
+
   it("keeps chat and sidebar mutually exclusive on the new tab", async () => {
     const user = userEvent.setup();
     const { useChatUiStore } = await import(
@@ -167,8 +297,41 @@ describe("App online media mount", () => {
     ).toBeInTheDocument();
   });
 
+  it("gives keyboard-focused fullscreen buttons Space without stealing playback shortcuts after mouse clicks", async () => {
+    const user = userEvent.setup();
+    const player = usePlayerStore.getState();
+    const ui = useUiStore.getState();
+    const pause = vi.fn(async () => {});
+    const toggleFullscreen = vi.fn(async () => {});
+    const setFullscreen = vi.fn(async () => {});
+    try {
+      act(() => {
+        usePlayerStore.setState({ status: "Playing", underlay: true, pause });
+        useUiStore.setState({ fullscreen: true, toggleFullscreen, setFullscreen });
+      });
+      const exit = screen.getByRole("button", { name: "退出全屏" });
+      act(() => exit.focus());
+      await user.keyboard(" ");
+      expect(toggleFullscreen).toHaveBeenCalledTimes(1);
+      expect(pause).not.toHaveBeenCalled();
+      await user.keyboard("f{Escape}");
+      expect(toggleFullscreen).toHaveBeenCalledTimes(2);
+      expect(setFullscreen).toHaveBeenCalledExactlyOnceWith(false);
+      await user.click(exit);
+      await user.keyboard("  ");
+      expect(toggleFullscreen).toHaveBeenCalledTimes(3);
+      expect(pause).toHaveBeenCalledTimes(2);
+    } finally {
+      act(() => {
+        usePlayerStore.setState({ status: player.status, underlay: player.underlay, pause: player.pause });
+        useUiStore.setState({ fullscreen: false, toggleFullscreen: ui.toggleFullscreen, setFullscreen: ui.setFullscreen });
+      });
+    }
+  });
+
   it("opens and resizes fullscreen AI without seeking, replacing the session or changing windowed width", async () => {
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "阅读" }));
     const surface = screen.getByLabelText("Native video surface");
     const width = screen.getByRole("separator", { name: "调整右侧面板宽度" }).getAttribute("aria-valuenow");
     act(() => useUiStore.setState({ fullscreen: true }));

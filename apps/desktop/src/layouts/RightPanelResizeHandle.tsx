@@ -10,8 +10,7 @@ const KEY_STEP = 12;
 
 /**
  * Drag handle on the left edge of the right panel.
- * The chat dock and the sidebar panels (chapters/notes/…) are mutually
- * exclusive. Fullscreen AI has a separate remembered width.
+ * Paired workspaces use one handle per column. Fullscreen AI has its own width.
  *
  * Pure flex sibling in normal flow — never overlays the HWND. Resizing only
  * reflows flex; the VideoSurface ResizeObserver picks that up and re-reports
@@ -21,10 +20,12 @@ export function RightPanelResizeHandle({
   width,
   maxWidth,
   onWidthChange,
+  label = "调整右侧面板宽度",
 }: {
   width: number;
   maxWidth: number;
   onWidthChange: (width: number) => void;
+  label?: string;
 }) {
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const rafRef = useRef(0);
@@ -53,7 +54,7 @@ export function RightPanelResizeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label="调整右侧面板宽度"
+      aria-label={label}
       aria-valuemin={MIN_DOCK_WIDTH}
       aria-valuemax={maxWidth}
       aria-valuenow={Math.round(width)}
@@ -61,8 +62,8 @@ export function RightPanelResizeHandle({
       tabIndex={0}
       title="拖动调整右侧面板宽度，双击恢复默认"
       className={cn(
-        "group z-10 flex w-1.5 shrink-0 touch-none select-none cursor-col-resize items-stretch justify-center",
-        "focus-visible:outline-none",
+        "group z-10 flex w-1.5 shrink-0 touch-none select-none cursor-col-resize items-stretch justify-center bg-surface max-workspace:hidden",
+        "focus-visible:bg-ai/20 focus-visible:outline-none",
       )}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
@@ -102,7 +103,7 @@ export function RightPanelResizeHandle({
     >
       <span
         aria-hidden="true"
-        className="w-px bg-border transition-colors group-hover:bg-accent group-focus-visible:bg-accent"
+        className="my-auto h-9 w-0.5 rounded-full bg-muted-foreground/45 transition-colors group-hover:bg-ai group-focus-visible:bg-ai"
       />
     </div>
   );

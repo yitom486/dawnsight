@@ -218,7 +218,7 @@ describe("ChaptersPanel command-boundary integration", () => {
 
     await advanceTimers(1_000);
     await settleUntil(() => screen.queryAllByText("已生成").length === 2);
-    expect(screen.getByText("AI 章节草稿 · 已从任务大纲持久化")).toBeInTheDocument();
+    expect(screen.getByText("AI 章节草稿 · 已保存")).toBeInTheDocument();
     expect(commandCalls("chapter_segmentation_start")).toHaveLength(1);
   });
 

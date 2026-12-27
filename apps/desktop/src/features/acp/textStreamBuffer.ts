@@ -5,6 +5,7 @@ export function createTextStreamBuffer(consume: (event: AcpEvent) => void) {
   let pending: string[] = [];
   let frame: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let sentFirstText = false;
   let closed = false;
 
   function flush() {
@@ -28,6 +29,12 @@ export function createTextStreamBuffer(consume: (event: AcpEvent) => void) {
         return;
       }
       pending.push(event.text);
+      // Deliver the first visible text now, including any leading whitespace.
+      if (!sentFirstText && event.text.trim()) {
+        sentFirstText = true;
+        flush();
+        return;
+      }
       if (frame !== undefined) return;
       frame = requestAnimationFrame(flush);
       // WebView may pause animation frames while hidden. Never strand text.

@@ -105,11 +105,17 @@ impl SeriesOffer {
         for (ep, offer) in &self.parts {
             for key in offer.chronological() {
                 let c = &offer.turn.entries[key].citation;
-                cues.push(json!({"ref":key,"season":ep.0,"episode":ep.1,"quote":c.quote,
-                    "afterAnchor": *ep>self.current || (*ep==self.current && c.end_ms>offer.turn.anchor_ms)}));
+                let after =
+                    *ep > self.current || (*ep == self.current && c.end_ms > offer.turn.anchor_ms);
+                cues.push(json!([key, ep.0, ep.1, after, c.quote]));
             }
         }
-        let input = json!({"question":question,"current":self.current,"cues":cues});
+        let input = json!({
+            "question": question,
+            "current": self.current,
+            "columns": ["ref", "season", "episode", "afterAnchor", "quote"],
+            "cues": cues
+        });
         response::prompt(input, frames)
     }
 

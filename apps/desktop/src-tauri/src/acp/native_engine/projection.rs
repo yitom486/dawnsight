@@ -138,6 +138,7 @@ pub(super) fn codex_config_options(
                 "category": "thought_level",
                 "type": "select",
                 "currentValue": effective_effort,
+                "_dawnsightInferred": current_effort != Some(effective_effort),
                 "options": effort_entries,
             }));
         }
@@ -666,4 +667,27 @@ pub(super) fn tagged_update(session_id: &str, update: Value) -> Value {
             "update": update,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_default_effort_does_not_confirm_the_active_selection() {
+        let models = [codex::Model {
+            model: "m".into(),
+            id: "m".into(),
+            display_name: "Model".into(),
+            hidden: false,
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: Some("high".into()),
+            modalities: Default::default(),
+        }];
+        for current in [None, Some("unknown"), Some("high")] {
+            let options = codex_config_options(&models, "m", current);
+            assert_eq!(options[1]["currentValue"], "high");
+            assert_eq!(options[1]["_dawnsightInferred"], current != Some("high"));
+        }
+    }
 }

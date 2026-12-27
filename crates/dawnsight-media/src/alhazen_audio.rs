@@ -330,6 +330,9 @@ fn mix_to_mono(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) -> Resu
     out.reserve(frames);
     if channels == 1 {
         out.extend_from_slice(interleaved);
+    } else if channels == 2 {
+        let (pairs, _) = interleaved.as_chunks::<2>();
+        out.extend(pairs.iter().map(|&[left, right]| (left + right) * 0.5));
     } else {
         let scale = 1.0 / channels as f32;
         for frame in interleaved.chunks_exact(channels) {
@@ -370,6 +373,30 @@ fn resample_cancellable(
     } else {
         ratio
     };
+    // A complete 48 kHz interval maps to bins of three whole samples. A
+    // rounded packet boundary can shift every bin, so also check the lengths.
+    if src_rate == 48_000 && dst_rate == 16_000 && out_len.checked_mul(3) == Some(input.len()) {
+        let mut out = Vec::with_capacity(out_len);
+        let (bins, _) = input.as_chunks::<3>();
+        for block in bins.chunks(4096) {
+            check_cancelled(cancelled)?;
+            out.extend(block.iter().map(|&[a, b, c]| {
+                // Keep the general integrator's f64 order and positive zero.
+                let sum = 0.0 + f64::from(a) + f64::from(b) + f64::from(c);
+                (sum / 3.0) as f32
+            }));
+        }
+        return Ok(out);
+    }
+    resample_general(input, ratio, out_len, cancelled)
+}
+
+fn resample_general(
+    input: &[f32],
+    ratio: f64,
+    out_len: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, MediaError> {
     let mut out = Vec::with_capacity(out_len);
 
     if ratio > 1.0 {
@@ -675,13 +702,24 @@ fn momentary_loudness(
             break;
         }
         check_cancelled(cancelled)?;
-        for i in pos..next {
-            sum -= ring[i % win];
+        // Non-integral hop rates can straddle the end of the ring. Remove
+        // the tail first, then the wrapped part, in original sample order.
+        let mut cursor = pos % win;
+        let tail = hop.min(win - cursor);
+        for &v in &ring[cursor..cursor + tail] {
+            sum -= v;
         }
-        for i in pos..next {
-            let v = square(&samples[i + win]);
-            ring[i % win] = v;
+        for &v in &ring[..hop - tail] {
+            sum -= v;
+        }
+        for sample in &samples[pos + win..next + win] {
+            let v = square(sample);
+            ring[cursor] = v;
             sum += v;
+            cursor += 1;
+            if cursor == win {
+                cursor = 0;
+            }
         }
         sum = sum.max(0.0);
         pos = next;
@@ -727,6 +765,12 @@ impl Biquad {
         y0
     }
 }
+
+#[cfg(test)]
+mod loudness_tests;
+
+#[cfg(test)]
+mod resample_tests;
 
 #[cfg(test)]
 mod tests {

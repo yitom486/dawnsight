@@ -23,6 +23,11 @@ export function usePlayerHotkeys() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (isTypingTarget(event.target)) return;
+      // Panel actions and keyboard-focused playback controls own Space. A
+      // button that merely retained focus after a mouse click does not.
+      if (event.code === "Space" && event.target instanceof HTMLElement &&
+          event.target.closest("[data-panel-boundary], [data-playback-keyboard]") &&
+          event.target.closest('button, [role="switch"], [role="checkbox"]')) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
       const store = usePlayerStore.getState();

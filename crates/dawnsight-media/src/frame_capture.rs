@@ -18,7 +18,7 @@ use crate::MediaError;
 #[cfg(test)]
 use crate::{process::command, tools::resolve_ffmpeg};
 
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_FRAME_WIDTH: u32 = 640;
 /// At most one sample per second in the capture window (see `sample_times_for_window`).
 pub const MAX_CAPTURE_FRAMES: usize = 15;

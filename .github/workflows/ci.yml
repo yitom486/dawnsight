@@ -49,6 +49,7 @@ jobs:
           scripts/fetch-pinned-archive.test.mjs
           scripts/test-acp-genui.test.mjs
           scripts/test-acp-mcp-tool-priority.test.mjs
+          scripts/replay/watched-prompt.test.mjs
           scripts/chapter-agent-e2e-fixture.test.mjs
 
       - name: Lint frontend and contracts

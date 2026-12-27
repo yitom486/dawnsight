@@ -3,7 +3,7 @@
 | Phase | Focus |
 |-------|--------|
 | 1 | Native Player（**完成**） |
-| 2 | FFmpeg Media Inspection（**完成** — 项目本地 ffprobe + MediaInfo UI） |
+| 2 | 媒体探测与媒体信息面板（**完成**，0.6.0 候选版改用 Alhazen） |
 | 3 | Subtitle / Transcript（**完成** — 文本字幕文稿 + 点击 seek） |
 | 4 | ASR（**完成** — 按需 whisper-cli，不预加载） |
 | 5 | Codex ACP（按需本机 CLI；未配置不影响播放） |
@@ -18,7 +18,7 @@
 
 优先让用户从回答中核对本地原片，按实际观看范围查找台词，并在回看后继续看剧。后续推进语义时间轴、可持续交互的 GenUI、主动开启的陪看、多模态搜索和个人视频知识库。详见 [AI 原生播放器计划与验收条件](docs/ai-native-video-player.md)。
 
-## 版本计划（2026-12-24 更新）
+## 版本计划（2026-12-27 更新）
 
 | 版本 | 状态 | 范围 |
 | --- | --- | --- |
@@ -28,10 +28,11 @@
 | [0.5.2](https://github.com/yitom486/dawnsight/releases/tag/v0.5.2) | 已发布 | 视频报告、剧情整理、主动陪看与 ACP 会话改进 |
 | [0.5.3](https://github.com/yitom486/dawnsight/releases/tag/v0.5.3) | 已发布 | 多语言字幕选轨、前集补录断点续做与逐集审核 |
 | [0.5.4](https://github.com/yitom486/dawnsight/releases/tag/v0.5.4) | 已发布 | 已看台词检索与剧情关联、跨集问答提速、ACP 会话控制 |
-| **0.5.5** | 发布候选 | 进程内 Rust Turnforge 引擎替换 Bun sidecar、安装包瘦身、Montree Chat 0.5.1 与全平台新 Logo |
-| **0.6.0** | 计划中 | 播放内核演进（Alhazen）与网盘 / 云端 NAS 播放 |
+| [0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5) | 已发布 | 进程内 Rust Turnforge 引擎替换 Bun sidecar、安装包瘦身、Montree Chat 0.5.1 与全平台新 Logo |
+| **0.6.0** | 发布候选 | Alhazen 原生播放、H.264 与 H.265 软件解码回退、播放器新布局、原片预览及 MCP 取证优化 |
+| **0.7.0** | 计划中 | 网盘、WebDAV 与云端 NAS 播放 |
 
-0.5.0 的跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。网盘与 NAS 接入独立安排在 0.6.0。
+跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。
 
 ### 版本规则
 
@@ -46,17 +47,17 @@
 
 ## Phase 1 验收摘要
 
-- Native 画面：子 HWND + `wid`，非 HTML `<video>`
+- 0.6.0 候选版使用 Alhazen 和原生 GPU 表面呈现视频。详见[当前架构](ARCHITECTURE.md)。
 - 控制：Open / Play / Pause / Stop / Seek / Volume / Rate
 - 状态：Rust 权威，Channel → Zustand 镜像
 - 检查：`cargo check` / `clippy -D warnings` / `bun run lint`
 
 ## Phase 3 摘要
 
-- `native/ffmpeg/` 按平台放置 `ffmpeg` 与 `ffprobe`（Windows 为 `.exe`，Unix 无扩展名；原件 gitignore）
+- 候选版由 Alhazen 读取内嵌文本字幕。
 - `SubtitleService`：列轨、抽出、解析 SRT/ASS/VTT
 - `TranscriptPanel`：高亮 + 点击 seek；支持外挂字幕
-- 位图字幕可上画面；文稿需文本轨或 ASR
+- 文稿需要文本轨或 ASR。
 
 ## Phase 4 摘要
 
@@ -81,7 +82,7 @@
 - **登录**：显式支持从 Chrome / Edge / Firefox 读 Cookie（提清晰度）；cookies.txt 兜底；**永不**进 Agent prompt
 - **上下文**：字幕窗 / 截帧 / 章节证据由本机 MCP 工具按 Agent 请求执行并返回；禁止 Agent 自行爬站，
   也不得把本机预热证据误解为章节 Agent 的独立工具边界
-- **播放**：继续 libmpv（非 HTML `<video>`）；倍速复用现有 `set_rate`；清晰度新增领域 API
+- **播放**。Alhazen 支持音视频合一或分开传输的 HTTP(S) 直链。切换清晰度时先验证新片源，失败时保留原画质。
 - **工具**：对齐现有 MCP 语义；契约抽离便于日后去掉 MCP
 
 ## 笔记 + 导出
@@ -92,7 +93,7 @@
 
 ## 章节与 AI 分段
 
-- ffprobe `-show_chapters`；有 chapters 才显示导航
+- 媒体探测通过 Alhazen 读取容器章节。
 - 一般无章节视频：显示用户可操作的 AI 分段入口，不自动启动 Agent
 - 章节目标只有两种：已有容器/在线源章节，或用户主动触发的 AI 语义分段
 - AI 分段使用字幕/台词和按需截图逐步分析；soft/机械分段不再作为产品方案
@@ -108,20 +109,20 @@
 | 可选 ACP | 本机 Agent（默认 codex-acp；bunx 路径自带 Codex，或单文件/PATH） |
 | 另一款产品 | 可同用 bun；对齐领域模型，不必强行同一仓库 |
 
-## 后续核心方向 · 自主管理播放内核
+## 0.6.0 播放内核验收
 
-AI 客户端继续使用 TypeScript 版，暂缓迁移 Rust ACP。下一项内核工作优先评估基于 [alhazen-core](https://github.com/yitom486/alhazen-core) 替换 libmpv。通用播放能力在独立仓库维护，Dawnsight 通过 `PlayerService` 接入。现有字幕提取、SQLite 剧情档案、笔记和观看进度保持独立。
+候选版通过 `PlayerService` 接入 [alhazen-core](https://github.com/yitom486/alhazen-core)。AI 对话沿用 0.5.5 的进程内 Rust ACP 引擎。字幕提取、SQLite 剧情档案、笔记和观看进度保持独立。
 
-首轮用同一批多音轨、多语言字幕 MKV 和长视频对照当前 libmpv，记录首帧时间、跳转后旧帧、音画同步、字幕起止、硬解与掉帧、连续切集和退出后的资源释放。再验证 GPU 合成、全屏侧栏和原片回看返回点。记录各平台缺项，在兼容性与性能通过验收并更新架构决策前，生产播放保持现状。
+使用多音轨、多语言字幕 MKV 和真实长视频，核对首帧时间、跳转后画面、音画同步、字幕起止、硬解与掉帧、连续切集和退出后的资源释放。实机验证还需覆盖 GPU 合成、全屏侧栏和原片回看返回点。合成长时间轴的定位测试不能证明整片连续播放的稳定性。
 
 ## Phase 8 — Unified GPU Composition（远期）
 
-> 决策见 [ADR-0001](docs/adr/0001-unified-gpu-composition.md)：
-> 实现侧 No-Go（`WindowedHwnd` 保持唯一生产后端），Spike 侧 Go（8.0 盒子见 ADR）。
+> 本节保留 [ADR-0001](docs/adr/0001-unified-gpu-composition.md) 的 libmpv 研究方案和验收目标。
+> 0.6.0 候选版已切换到 [Alhazen 原生呈现路径](apps/desktop/src-tauri/src/player/underlay/mod.rs)，下文的后端名称和接口仅适用于旧方案。
 
 ### 背景与目标
 
-当前播放器使用 libmpv 子 HWND 输出视频，WebView 内的 HTML/CSS 无法可靠覆盖该原生视频区域；`z-index`、React Portal、Radix/Base UI 均不能跨越 native window 边界。
+旧版播放器使用 libmpv 子 HWND 输出视频，WebView 内的 HTML/CSS 无法可靠覆盖该原生视频区域。
 
 Phase 8 的目标不是简单替换播放器，而是验证并逐步建立统一的 GPU 合成路径，使视频画面与 Web UI 能在同一合成树中正确叠加，同时保留硬件解码、播放稳定性和当前 HWND 后端的回退能力。
 

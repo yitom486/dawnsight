@@ -552,7 +552,7 @@ export const ChatThread = memo(function ChatThread({
       {composer ? (
         <div
           data-slot="dawnsight-chat-composer"
-          className="shrink-0 px-3 pb-3 pt-1"
+          className="max-h-[65%] shrink-0 overflow-y-auto px-3 pb-3 pt-1 @max-[340px]/chat-dock:max-h-[80%] @max-[340px]/chat-dock:px-0"
         >
           <div className="mx-auto w-full max-w-[52rem]">{composer}</div>
         </div>

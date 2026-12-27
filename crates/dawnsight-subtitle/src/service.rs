@@ -37,12 +37,12 @@ impl SubtitleService {
         resource_dir: Option<&PathBuf>,
     ) -> Result<(Vec<SubtitleChoice>, Option<dawnsight_media::MediaInfo>), SubtitleError> {
         let path = path.as_ref();
-        if !path.is_file() {
-            return Err(SubtitleError::file_not_found(&path.to_string_lossy()));
-        }
+        require_media(path)?;
 
         let mut choices = Vec::new();
 
+        #[cfg(test)]
+        tests::PROBES.with(|count| count.set(count.get() + 1));
         let inspected = dawnsight_media::MediaInspector::inspect_with(path, resource_dir);
         match &inspected {
             Ok(info) => {
@@ -89,32 +89,11 @@ impl SubtitleService {
             }
         }
 
-        for sidecar in discover_sidecars(path) {
-            let ext = sidecar
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("sub")
-                .to_ascii_lowercase();
-            let name = sidecar
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("subtitle");
-            let lang_hint = language_hint_from_sidecar_name(path, &sidecar);
-            let label = match &lang_hint {
-                Some(lang) => format!("外挂 · {lang} · {name}"),
-                None => format!("外挂 · {name}"),
-            };
-            choices.push(SubtitleChoice {
-                id: format!("sidecar:{}", sidecar.to_string_lossy()),
-                source: SubtitleSource::Sidecar,
-                label,
-                supported: true,
-                stream_index: None,
-                external_path: Some(sidecar.to_string_lossy().to_string()),
-                codec_name: Some(ext),
-                language: lang_hint,
-            });
-        }
+        choices.extend(
+            discover_sidecars(path)
+                .into_iter()
+                .map(|sidecar| sidecar_choice(path, &sidecar)),
+        );
 
         Ok((choices, inspected.ok()))
     }
@@ -125,10 +104,66 @@ impl SubtitleService {
     ) -> Result<Transcript, SubtitleError> {
         let media_path = media_path.as_ref();
         let choice_id = choice_id.as_ref();
-        let choices = Self::list_choices(media_path)?;
-        let choice = choices.iter().find(|c| c.id == choice_id).ok_or_else(|| {
-            SubtitleError::extract_failed(Some(&format!("subtitle choice not found: {choice_id}")))
-        })?;
+        if let Some(raw) = choice_id.strip_prefix("embedded:") {
+            require_media(media_path)?;
+            // Match the exact ID emitted by the picker, including its use
+            // of full stream ordinals. Never alias e.g. "+1" or "01" to 1.
+            let index = raw
+                .parse::<u32>()
+                .ok()
+                .filter(|index| index.to_string() == raw)
+                .ok_or_else(|| missing_choice(choice_id))?;
+            #[cfg(test)]
+            tests::PROBES.with(|count| count.set(count.get() + 1));
+            let selected =
+                dawnsight_media::alhazen_probe::embedded_subtitle(media_path, index as usize)
+                    .map_err(|e| SubtitleError::extract_failed(e.details.as_deref()))?
+                    .ok_or_else(|| missing_choice(choice_id))?;
+            let track = selected
+                .track
+                .ok_or_else(|| SubtitleError::unsupported(Some(&selected.codec_name)))?;
+            return Ok(Transcript {
+                source_path: media_path.to_string_lossy().into_owned(),
+                choice_id: choice_id.to_owned(),
+                stream_index: Some(index),
+                language: selected.language,
+                codec_name: Some(selected.codec_name),
+                cues: extract::embedded_cues(track.cues())?,
+            });
+        }
+        let (choice, content) = Self::read_choice_text(media_path, choice_id)?;
+        Ok(Transcript {
+            source_path: choice
+                .external_path
+                .unwrap_or_else(|| media_path.to_string_lossy().into_owned()),
+            choice_id: choice.id,
+            stream_index: choice.stream_index,
+            language: choice.language,
+            codec_name: choice.codec_name,
+            cues: parse_subtitle_text(&content)?,
+        })
+    }
+
+    /// Resolve the live selection before reading its text. A caller with a
+    /// parsed copy can compare the exact source before paying to parse again.
+    pub fn read_choice_text(
+        media_path: &Path,
+        choice_id: &str,
+    ) -> Result<(SubtitleChoice, String), SubtitleError> {
+        // A sidecar does not depend on container streams. Resolve the exact ID
+        // against the same directory listing as the picker on every read.
+        let choice = if let Some(selected) = choice_id.strip_prefix("sidecar:") {
+            require_media(media_path)?;
+            discover_sidecars(media_path)
+                .into_iter()
+                .find(|path| path.to_string_lossy() == selected)
+                .map(|path| sidecar_choice(media_path, &path))
+        } else {
+            Self::list_choices(media_path)?
+                .into_iter()
+                .find(|choice| choice.id == choice_id)
+        }
+        .ok_or_else(|| missing_choice(choice_id))?;
 
         if !choice.supported {
             return Err(SubtitleError::unsupported(
@@ -139,42 +174,26 @@ impl SubtitleService {
             ));
         }
 
-        match choice.source {
+        let content = match choice.source {
             SubtitleSource::Embedded => {
                 let stream_index = choice.stream_index.ok_or_else(|| {
                     SubtitleError::internal(Some("embedded subtitle missing stream index"))
                 })?;
-                let (content, _format) = extract::extract_text_subtitle(
+                extract::extract_text_subtitle(
                     media_path,
                     stream_index,
                     choice.codec_name.as_deref(),
-                )?;
-                let cues = parse_subtitle_text(&content)?;
-                Ok(Transcript {
-                    source_path: media_path.to_string_lossy().to_string(),
-                    choice_id: choice.id.clone(),
-                    stream_index: Some(stream_index),
-                    language: choice.language.clone(),
-                    codec_name: choice.codec_name.clone(),
-                    cues,
-                })
+                )?
+                .0
             }
             SubtitleSource::Sidecar => {
                 let external = choice.external_path.as_deref().ok_or_else(|| {
                     SubtitleError::internal(Some("sidecar subtitle missing file path"))
                 })?;
-                let (content, path_buf) = extract::read_external_subtitle(Path::new(external))?;
-                let cues = parse_subtitle_text(&content)?;
-                Ok(Transcript {
-                    source_path: path_buf.to_string_lossy().to_string(),
-                    choice_id: choice.id.clone(),
-                    stream_index: None,
-                    language: choice.language.clone(),
-                    codec_name: choice.codec_name.clone(),
-                    cues,
-                })
+                extract::read_external_subtitle(Path::new(external))?.0
             }
-        }
+        };
+        Ok((choice, content))
     }
 
     pub fn excerpt_in_range(
@@ -193,6 +212,10 @@ impl SubtitleService {
             .filter(|cue| cue.end_ms > start_ms && cue.start_ms < end_ms)
             .collect())
     }
+}
+
+fn missing_choice(choice_id: &str) -> SubtitleError {
+    SubtitleError::extract_failed(Some(&format!("subtitle choice not found: {choice_id}")))
 }
 
 fn embedded_label(
@@ -226,6 +249,41 @@ fn embedded_label(
     format!("内嵌 · {name}{kind} · {}{suffix}", codec.unwrap_or("sub"))
 }
 
+fn require_media(path: &Path) -> Result<(), SubtitleError> {
+    if !path.is_file() {
+        return Err(SubtitleError::file_not_found(&path.to_string_lossy()));
+    }
+    Ok(())
+}
+
+fn sidecar_choice(media_path: &Path, sidecar: &Path) -> SubtitleChoice {
+    let external = sidecar.to_string_lossy().into_owned();
+    let ext = sidecar
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("sub")
+        .to_ascii_lowercase();
+    let name = sidecar
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("subtitle");
+    let language = language_hint_from_sidecar_name(media_path, sidecar);
+    let label = match &language {
+        Some(lang) => format!("外挂 · {lang} · {name}"),
+        None => format!("外挂 · {name}"),
+    };
+    SubtitleChoice {
+        id: format!("sidecar:{external}"),
+        source: SubtitleSource::Sidecar,
+        label,
+        supported: true,
+        stream_index: None,
+        external_path: Some(external),
+        codec_name: Some(ext),
+        language,
+    }
+}
+
 fn discover_sidecars(media_path: &Path) -> Vec<PathBuf> {
     let Some(parent) = media_path.parent() else {
         return Vec::new();
@@ -234,6 +292,7 @@ fn discover_sidecars(media_path: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let stem_lower = stem.to_ascii_lowercase();
+    let prefix = format!("{stem_lower}.");
 
     let mut found = Vec::new();
     let entries = match std::fs::read_dir(parent) {
@@ -243,9 +302,6 @@ fn discover_sidecars(media_path: &Path) -> Vec<PathBuf> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             continue;
         };
@@ -258,7 +314,8 @@ fn discover_sidecars(media_path: &Path) -> Vec<PathBuf> {
         let file_stem_lower = file_stem.to_ascii_lowercase();
         // Exact: video.srt
         // Prefixed: video.en.srt / video.zh-CN.ass
-        if file_stem_lower == stem_lower || file_stem_lower.starts_with(&format!("{stem_lower}.")) {
+        if (file_stem_lower == stem_lower || file_stem_lower.starts_with(&prefix)) && path.is_file()
+        {
             found.push(path);
         }
     }
@@ -280,8 +337,27 @@ fn language_hint_from_sidecar_name(media_path: &Path, sidecar: &Path) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::SubtitleErrorCode;
+    use std::cell::Cell;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    thread_local! {
+        pub(super) static PROBES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "dawnsight-sub-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn distinguishes_tracks_with_the_same_language_and_codec() {
@@ -302,12 +378,7 @@ mod tests {
 
     #[test]
     fn discovers_same_stem_sidecar() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("dawnsight-sub-discover-{stamp}"));
-        let _ = fs::create_dir_all(&dir);
+        let dir = temp_dir("discover");
         let video = dir.join("movie.mkv");
         let sub = dir.join("movie.srt");
         let sub_lang = dir.join("movie.en.srt");
@@ -327,5 +398,84 @@ mod tests {
         assert!(names.iter().any(|n| n == "movie.srt"));
         assert!(names.iter().any(|n| n == "movie.en.srt"));
         assert!(!names.iter().any(|n| n == "other.srt"));
+    }
+
+    #[test]
+    fn sidecar_reloads_preserve_picker_metadata_without_probing_video() {
+        let dir = temp_dir("sidecar-reload");
+        let video = dir.join("episode.webm");
+        let sidecar = dir.join("EPISODE.zh-CN.SRT");
+        fs::write(
+            &video,
+            include_bytes!("../../dawnsight-player/tests/fixtures/seek.webm"),
+        )
+        .unwrap();
+        fs::write(&sidecar, "1\n00:00:01,000 --> 00:00:02,000\nOriginal\n").unwrap();
+        PROBES.with(|count| count.set(0));
+        let choice = SubtitleService::list_choices(&video)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.source == SubtitleSource::Sidecar)
+            .unwrap();
+        assert_eq!(choice.language.as_deref(), Some("zh-cn"));
+        assert_eq!(choice.codec_name.as_deref(), Some("srt"));
+        assert_eq!(choice.label, "外挂 · zh-cn · EPISODE.zh-CN.SRT");
+        assert_eq!(PROBES.with(Cell::get), 1);
+        let transcript = SubtitleService::load_choice(&video, &choice.id).unwrap();
+        assert_eq!(transcript.choice_id, choice.id);
+        assert_eq!(Some(transcript.source_path), choice.external_path);
+        assert_eq!(transcript.language, choice.language);
+        assert_eq!(transcript.codec_name, choice.codec_name);
+        assert_eq!(transcript.stream_index, None);
+        assert_eq!(transcript.cues[0].text, "Original");
+        fs::write(&sidecar, "1\n00:00:01,000 --> 00:00:02,000\nChanged\n").unwrap();
+        let updated = SubtitleService::load_choice(&video, &choice.id).unwrap();
+        assert_eq!(updated.cues[0].text, "Changed");
+        fs::remove_file(&sidecar).unwrap();
+        let error = SubtitleService::load_choice(&video, &choice.id).unwrap_err();
+        assert_eq!(error.code, SubtitleErrorCode::ExtractFailed);
+        assert_eq!(PROBES.with(Cell::get), 1);
+        assert!(SubtitleService::load_choice(&video, "embedded:999").is_err());
+        assert_eq!(PROBES.with(Cell::get), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn explicit_sidecar_id_must_be_an_exact_discovered_entry_for_existing_media() {
+        let dir = temp_dir("sidecar-scope");
+        let video = dir.join("movie.mkv");
+        let subtitle = dir.join("movie.srt");
+        let child = dir.join("child");
+        let text = "1\n00:00:01,000 --> 00:00:02,000\nPrivate\n";
+        fs::create_dir(&child).unwrap();
+        fs::write(&video, b"movie").unwrap();
+        fs::write(&subtitle, text).unwrap();
+        for other in [
+            dir.join("movie2.srt"),
+            dir.join("movie.txt"),
+            child.join("movie.srt"),
+        ] {
+            fs::write(other, text).unwrap();
+        }
+        fs::create_dir(dir.join("movie.en.srt")).unwrap();
+        PROBES.with(|count| count.set(0));
+        for invalid in [
+            dir.join("movie2.srt"),
+            dir.join("movie.txt"),
+            child.join("movie.srt"),
+            child.join("..").join("movie.srt"),
+            dir.join("movie.en.srt"),
+        ] {
+            let id = format!("sidecar:{}", invalid.display());
+            let error = SubtitleService::load_choice(&video, id).unwrap_err();
+            assert_eq!(error.code, SubtitleErrorCode::ExtractFailed);
+            assert_eq!(error.message, "无法提取字幕");
+        }
+        fs::remove_file(&video).unwrap();
+        let id = format!("sidecar:{}", subtitle.display());
+        let error = SubtitleService::load_choice(&video, id).unwrap_err();
+        assert_eq!(error.code, SubtitleErrorCode::FileNotFound);
+        assert_eq!(PROBES.with(Cell::get), 0);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,6 +1,7 @@
 import { formatPlayerError } from "@/lib/format";
+import { cn } from "@dawnsight/ui/utils";
 
-import { usePlayerStore } from "../store";
+import { fileName, usePlayerStore } from "../store";
 import { playerStatusText } from "./playerStatusText";
 
 export function StatusLine() {
@@ -11,23 +12,32 @@ export function StatusLine() {
 
   const mapped = playerStatusText(status, { hasMedia: currentFile != null });
   const errorText = error ? formatPlayerError(error) : null;
-  // The store usually mirrors the error message or the stop notice into
-  // statusMessage; showing both lines verbatim would repeat the same
-  // sentence. A differing message is still kept — this only drops exact
-  // duplicates.
+  // The title bar already shows the media name. Keep new notices without
+  // repeating that name, a raw path, the mapped state or the error text.
   const extraMessage =
-    statusMessage && statusMessage !== mapped && statusMessage !== errorText
+    statusMessage &&
+    statusMessage !== mapped &&
+    statusMessage !== errorText &&
+    statusMessage !== currentFile &&
+    statusMessage !== fileName(currentFile)
       ? statusMessage
       : null;
+  const statusText = extraMessage ? `${mapped} · ${extraMessage}` : mapped;
 
   return (
-    <div className="min-w-0 flex-1 text-[length:var(--text-ui-body)] leading-[var(--text-ui-body--line-height)] text-muted-foreground">
-      <p role="status" className="truncate">
-        {mapped}
-        {extraMessage ? ` · ${extraMessage}` : null}
+    <div
+      className={cn(
+        "min-w-0 flex-1 text-xs leading-4 text-player-control-foreground/70",
+        errorText || extraMessage
+          ? "@max-[540px]/player:col-span-full @max-[540px]/player:row-start-2"
+          : "@max-[540px]/player:sr-only",
+      )}
+    >
+      <p role="status" className="truncate" title={statusText}>
+        {statusText}
       </p>
       {errorText ? (
-        <p role="alert" className="truncate text-destructive">
+        <p role="alert" className="truncate text-destructive" title={errorText}>
           {errorText}
         </p>
       ) : null}

@@ -18,6 +18,8 @@
 @source "../node_modules/@streamdown/cjk/dist/*.js";
 
 @theme inline {
+  /* Rail + player controls + divider + minimum side panel. */
+  --breakpoint-workspace: 710px;
   --font-sans: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
 
   /* shadcn/Radix semantic palette */

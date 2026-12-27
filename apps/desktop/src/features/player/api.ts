@@ -77,6 +77,12 @@ export function setSeekPreview(revision: number, active: boolean): Promise<void>
   return invoke("player_set_seek_preview", { revision, active });
 }
 
+export function previewFrame(revision: number, targetMs: number, maxMs: number, allowFuture: boolean) {
+  return invoke<{ ptsMs: number; data: string } | null>("player_preview_frame", {
+    revision, targetMs, maxMs, allowFuture,
+  });
+}
+
 export function seekPlayer(positionMs: number): Promise<PlayerSnapshot> {
   return invoke<PlayerSnapshot>("player_seek", { positionMs });
 }

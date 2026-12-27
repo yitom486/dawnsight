@@ -10,6 +10,11 @@ mod fallback;
 pub mod jpeg;
 #[cfg(target_os = "linux")]
 mod nvdec;
+mod preview;
+pub(crate) mod sequence;
+use sequence::{Cursor, NEARBY_MS};
+
+pub use preview::{seek_preview_jpeg, SeekPreview};
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -633,64 +638,67 @@ pub fn decode_first_frame_in_range(
     let end = Duration::from_millis(end_ms);
     let mut session =
         VideoSession::open_with_output(media_path, Some(move |pts| pts < start || pts >= end))?;
-    let stop_pkt = end.saturating_add(Duration::from_millis(500));
     if start_ms > 0 {
         session.seek_at_or_before(start);
     }
+    first_frame(&mut session, start, end, usize::MAX, || {
+        cancelled() || started.elapsed() >= timeout
+    })
+}
 
-    let mut reached_end = false;
-    while !reached_end {
-        if cancelled() || started.elapsed() >= timeout {
-            return Ok(None);
-        }
-        let Some(packet) = session.next_video_packet()? else {
-            break;
+/// Feed enough packets to drain reordered pictures. Only a decoded presentation
+/// timestamp, never the packet or seek position, can authorize a picture.
+fn first_frame(
+    session: &mut VideoSession,
+    start: Duration,
+    end: Duration,
+    packet_limit: usize,
+    stopped: impl Fn() -> bool,
+) -> Result<Option<RgbFrame>, MediaError> {
+    let stop_pkt = end.saturating_add(Duration::from_millis(500));
+    let stream = session.stream.id;
+    for _ in 0..packet_limit {
+        // A long run of audio after the last video packet must also yield to
+        // cancellation. next_packet_for would skip that entire run in one call.
+        let packet = loop {
+            if stopped() {
+                return Ok(None);
+            }
+            let step = session
+                .demuxer
+                .scan_packet(&|id| id == stream)
+                .map_err(|error| {
+                    MediaError::internal(Some(&format!("alhazen bounded packet: {error}")))
+                })?;
+            match step {
+                demux::PacketStep::Skipped => continue,
+                demux::PacketStep::Packet(p) if p.packet.pts <= stop_pkt => break Some(p.packet),
+                _ => break None,
+            }
         };
-        if packet.pts > stop_pkt {
-            break;
+        if let Some(packet) = &packet {
+            session.decoder.send_packet(packet).map_err(|error| {
+                MediaError::internal(Some(&format!("alhazen bounded decode: {error}")))
+            })?;
+        } else {
+            session.decoder.send_eof();
         }
-        session.decoder.send_packet(&packet).map_err(|error| {
-            MediaError::internal(Some(&format!("alhazen bounded decode: {error}")))
-        })?;
         while let Some(frame) = session.decoder.receive_frame().map_err(|error| {
             MediaError::internal(Some(&format!("alhazen bounded receive: {error}")))
         })? {
-            let pts = frame.pts();
-            if pts < start {
-                continue;
-            }
-            if pts >= end {
-                reached_end = true;
-                break;
-            }
-            let pts_ms = duration_to_ms_rounded(pts);
-            if pts_ms < end_ms {
-                return Ok(session.frame_to_rgb(&frame));
-            }
-            reached_end = true;
-            break;
-        }
-    }
-
-    if !reached_end {
-        session.decoder.send_eof();
-        while let Some(frame) = session.decoder.receive_frame().map_err(|error| {
-            MediaError::internal(Some(&format!("alhazen bounded flush: {error}")))
-        })? {
-            if cancelled() || started.elapsed() >= timeout {
+            if stopped() {
                 return Ok(None);
             }
             let pts = frame.pts();
             if pts < start {
                 continue;
             }
-            if pts >= end {
-                break;
+            if pts >= end || Duration::from_millis(duration_to_ms_rounded(pts)) >= end {
+                return Ok(None);
             }
-            let pts_ms = duration_to_ms_rounded(pts);
-            if pts_ms < end_ms {
-                return Ok(session.frame_to_rgb(&frame));
-            }
+            return Ok(session.frame_to_rgb(&frame));
+        }
+        if packet.is_none() {
             break;
         }
     }
@@ -706,7 +714,15 @@ pub fn extract_frames_at_timestamps(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<RgbFrame>, MediaError> {
-    map_frames_at_timestamps(media_path, times_ms, timeout, cancelled, Ok, |_| Ok(()))
+    map_frames_at_timestamps(
+        media_path,
+        times_ms,
+        timeout,
+        cancelled,
+        Ok,
+        |_| Ok(()),
+        &mut None,
+    )
 }
 
 // Consume selected frames as we go. Keep only one unconverted candidate for the
@@ -718,7 +734,11 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
     cancelled: impl Fn() -> bool,
     mut render: impl FnMut(RgbFrame) -> Result<T, E>,
     mut charge: impl FnMut(&T) -> Result<(), E>,
+    idle: &mut Option<Cursor>,
 ) -> Result<Vec<T>, E> {
+    // Take ownership before the first check so errors and cancellation
+    // cannot return a partially advanced decoder to the next caller.
+    let prior = idle.take();
     let started = Instant::now();
     let check = || {
         if cancelled() || started.elapsed() >= timeout {
@@ -733,30 +753,27 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
     if times_ms.is_empty() {
         return Ok(Vec::new());
     }
-    #[cfg(target_os = "linux")]
-    let (mut session, threshold, mut last_seek) = {
-        let threshold = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let read = threshold.clone();
-        let session = VideoSession::open_with_output(
-            media_path,
-            Some(move |pts| {
-                duration_to_ms_rounded(pts) < read.load(std::sync::atomic::Ordering::Relaxed)
-            }),
-        )?;
-        (session, threshold, None)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let mut session = VideoSession::open_file(media_path)?;
     let mut order: Vec<_> = times_ms.iter().copied().enumerate().collect();
     order.sort_by_key(|&(_, ms)| ms);
     let mut output: Vec<(usize, T)> = Vec::with_capacity(order.len());
-    let mut position = None;
+    let Cursor {
+        mut session,
+        mut position,
+        #[cfg(target_os = "linux")]
+        threshold,
+        #[cfg(target_os = "linux")]
+        mut last_seek,
+    } = match prior.filter(|cursor| cursor.can_advance(order[0].1)) {
+        Some(cursor) => cursor,
+        None => Cursor::open(media_path)?,
+    };
+    let mut fits = Cursor::fits(session.stream.width, session.stream.height);
     let mut eof = false;
     while output.len() < order.len() {
         let target = order[output.len()].1;
         #[cfg(target_os = "linux")]
         threshold.store(target, std::sync::atomic::Ordering::Relaxed);
-        if position.map_or(target > 0, |pos| target.saturating_sub(pos) > 3000) {
+        if position.map_or(target > 0, |pos| target.saturating_sub(pos) > NEARBY_MS) {
             session.seek_at_or_before(Duration::from_millis(target));
             position = None;
             #[cfg(target_os = "linux")]
@@ -781,9 +798,22 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
                 }
                 if let Some(rgb) = session.frame_to_rgb(&frame) {
                     position = Some(pts);
+                    fits &= Cursor::fits(rgb.width, rgb.height);
                     break (render(rgb)?, pts);
                 }
             } else if eof {
+                // A previous request may have consumed the final picture
+                // before the decoder ever saw EOF. Replay from this target
+                // once, without retaining or reusing the previous pixels.
+                if output.is_empty() && position.is_some() && previous.is_none() {
+                    drop(session);
+                    session = VideoSession::open_file(media_path)?;
+                    session.seek_at_or_before(Duration::from_millis(target));
+                    position = None;
+                    eof = false;
+                    fits = false;
+                    continue;
+                }
                 // A packet can contain the final picture even before flushing.
                 // If its pixels were skipped, replay just this seek window once
                 // with normal readback, under the original timeout.
@@ -809,11 +839,28 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
                         })?,
                 };
                 break (last, u64::MAX);
-            } else if let Some(packet) = session.next_video_packet()? {
-                session.decoder.send_packet(&packet).map_err(|error| {
-                    MediaError::internal(Some(&format!("alhazen capture decode: {error}")))
-                })?;
             } else {
+                let stream = session.stream.id;
+                match session
+                    .demuxer
+                    .scan_packet(&|id| id == stream)
+                    .map_err(|error| {
+                        MediaError::internal(Some(&format!("alhazen capture packet: {error}")))
+                    })? {
+                    demux::PacketStep::Skipped => continue,
+                    demux::PacketStep::Packet(sample) => {
+                        session
+                            .decoder
+                            .send_packet(&sample.packet)
+                            .map_err(|error| {
+                                MediaError::internal(Some(&format!(
+                                    "alhazen capture decode: {error}"
+                                )))
+                            })?;
+                        continue;
+                    }
+                    demux::PacketStep::End => {}
+                }
                 // Keep delayed pictures available for the near-EOF fallback.
                 #[cfg(target_os = "linux")]
                 threshold.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -835,6 +882,18 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
         output.push((order[output.len()].0, value));
     }
     check()?;
+    if fits && !eof {
+        // No pixel conversion buffers should remain resident between requests.
+        session.bgra_scratch = Vec::new();
+        *idle = Some(Cursor {
+            session,
+            position,
+            #[cfg(target_os = "linux")]
+            threshold,
+            #[cfg(target_os = "linux")]
+            last_seek,
+        });
+    }
     output.sort_unstable_by_key(|&(index, _)| index);
     Ok(output.into_iter().map(|(_, v)| v).collect())
 }
@@ -876,6 +935,7 @@ pub fn capture_frames_native(
             jpeg::encode_rgb24(&scaled.data, scaled.width, scaled.height, quality)
         },
         |_| Ok(()),
+        &mut None,
     )?;
 
     std::fs::create_dir_all(output_dir)
@@ -898,9 +958,23 @@ pub fn capture_stills_native(
     media: &Path,
     times: &[u64],
     options: &crate::frame_capture::stills::StillOptions,
+    remaining: usize,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Option<Result<Vec<Vec<u8>>, crate::frame_capture::stills::StillError>> {
+    capture_stills_with_cursor(
+        media, times, options, remaining, timeout, cancelled, &mut None,
+    )
+}
+
+fn capture_stills_with_cursor(
+    media: &Path,
+    times: &[u64],
+    options: &crate::frame_capture::stills::StillOptions,
     mut remaining: usize,
     timeout: Duration,
     cancelled: impl Fn() -> bool,
+    idle: &mut Option<Cursor>,
 ) -> Option<Result<Vec<Vec<u8>>, crate::frame_capture::stills::StillError>> {
     use crate::frame_capture::stills::{Encoding, StillError};
     if options.encoding == Encoding::Webp {
@@ -948,6 +1022,7 @@ pub fn capture_stills_native(
                 .ok_or(StillError::Budget)?;
             Ok(())
         },
+        idle,
     ))
 }
 

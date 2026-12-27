@@ -6,7 +6,7 @@
 //! external `acp-engine` sidecar binary is spawned or bundled.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -19,6 +19,51 @@ const REQUEST_TIMEOUT_SECS: u64 = 120;
 /// The ACP engine is compiled in-process and is always available.
 pub fn engine_binary_present() -> bool {
     true
+}
+
+/// Each engine has one update destination. Closing it wakes the reader after
+/// all previously queued notes, including the last text chunk, have drained.
+#[derive(Default)]
+pub(super) struct UpdateSink(Mutex<Option<Arc<mpsc::Sender<Value>>>>);
+
+impl UpdateSink {
+    fn replace(&self, tx: Option<Arc<mpsc::Sender<Value>>>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = tx;
+    }
+
+    pub(super) fn clear(&self) {
+        self.replace(None);
+    }
+
+    pub(super) fn emit(&self, note: Value) {
+        if let Some(tx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = tx.send(note);
+        }
+    }
+}
+
+/// Owned by the RPC worker, also dropped on spawn failure and unwind.
+/// An obsolete worker must never close a newer call's destination.
+pub(crate) struct UpdateGuard {
+    engine: SidecarEngine,
+    owner: Weak<mpsc::Sender<Value>>,
+}
+
+impl Drop for UpdateGuard {
+    fn drop(&mut self) {
+        let mut slot = self
+            .engine
+            .sink()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|tx| self.owner.ptr_eq(&Arc::downgrade(tx)))
+        {
+            *slot = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -74,21 +119,31 @@ impl SidecarEngine {
         }
     }
 
-    /// Install the notification sink for the current call (prompt / load).
-    pub fn set_update_sink(&self, tx: mpsc::Sender<Value>) {
+    fn sink(&self) -> &UpdateSink {
         match &self.inner {
-            EngineInner::Native(native) => native.set_update_sink(tx),
+            EngineInner::Native(native) => native.update_sink(),
             #[cfg(test)]
-            EngineInner::Subprocess(sub) => sub.set_update_sink(tx),
+            EngineInner::Subprocess(sub) => sub.update_sink(),
         }
     }
 
+    pub(crate) fn updates(&self) -> (UpdateGuard, mpsc::Receiver<Value>) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(tx);
+        let guard = UpdateGuard {
+            engine: self.clone(),
+            owner: Arc::downgrade(&tx),
+        };
+        self.sink().replace(Some(tx));
+        (guard, rx)
+    }
+
+    pub fn set_update_sink(&self, tx: mpsc::Sender<Value>) {
+        self.sink().replace(Some(Arc::new(tx)));
+    }
+
     pub fn clear_update_sink(&self) {
-        match &self.inner {
-            EngineInner::Native(native) => native.clear_update_sink(),
-            #[cfg(test)]
-            EngineInner::Subprocess(sub) => sub.clear_update_sink(),
-        }
+        self.sink().clear();
     }
 
     /// Start the engine worker if not already running. Cheap to call repeatedly.
@@ -196,7 +251,7 @@ mod test_subprocess {
         next_id: AtomicU64,
         slots: Mutex<HashMap<u64, PendingTx>>,
         running: Mutex<Option<Running>>,
-        update_sink: Mutex<Option<mpsc::Sender<Value>>>,
+        update_sink: super::UpdateSink,
         alive: AtomicBool,
         upstream_disconnected: AtomicBool,
         gen: AtomicU64,
@@ -218,7 +273,7 @@ mod test_subprocess {
                     next_id: AtomicU64::new(1),
                     slots: Mutex::new(HashMap::new()),
                     running: Mutex::new(None),
-                    update_sink: Mutex::new(None),
+                    update_sink: Default::default(),
                     alive: AtomicBool::new(false),
                     upstream_disconnected: AtomicBool::new(false),
                     gen: AtomicU64::new(0),
@@ -238,16 +293,8 @@ mod test_subprocess {
             self.shared.gen.load(Ordering::SeqCst)
         }
 
-        pub(super) fn set_update_sink(&self, tx: mpsc::Sender<Value>) {
-            if let Ok(mut sink) = self.shared.update_sink.lock() {
-                *sink = Some(tx);
-            }
-        }
-
-        pub(super) fn clear_update_sink(&self) {
-            if let Ok(mut sink) = self.shared.update_sink.lock() {
-                *sink = None;
-            }
+        pub(super) fn update_sink(&self) -> &super::UpdateSink {
+            &self.shared.update_sink
         }
 
         pub(super) fn ensure_running(&self) -> Result<(), AcpError> {
@@ -347,11 +394,7 @@ mod test_subprocess {
                                         "notification": method,
                                         "params": params,
                                     });
-                                    if let Ok(guard) = shared.update_sink.lock() {
-                                        if let Some(tx) = guard.as_ref() {
-                                            let _ = tx.send(tagged);
-                                        }
-                                    }
+                                    shared.update_sink.emit(tagged);
                                 }
                                 "status/change" => {
                                     if let Ok(_lifecycle) = shared.running.lock() {
@@ -547,7 +590,7 @@ mod test_subprocess {
                 let _ = running.child.kill();
                 let _ = running.child.wait();
             }
-            self.clear_update_sink();
+            self.shared.update_sink.clear();
         }
     }
 }
@@ -563,6 +606,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         dir
+    }
+
+    #[test]
+    fn worker_exit_drains_updates_and_does_not_detach_a_newer_call() {
+        let engine = SidecarEngine::new();
+        let (old, previous) = engine.updates();
+        engine.sink().emit(Value::from(1));
+        let (current, rx) = engine.updates();
+        drop(old);
+        assert_eq!(previous.try_recv(), Ok(Value::from(1)));
+        assert_eq!(previous.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        engine.sink().emit(Value::from(2));
+        engine.sink().emit(Value::from(3));
+        drop(current);
+        assert_eq!(rx.try_recv(), Ok(Value::from(2)));
+        assert_eq!(rx.try_recv(), Ok(Value::from(3)));
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn panicking_worker_closes_its_channel_even_without_updates() {
+        let engine = SidecarEngine::new();
+        let (guard, rx) = engine.updates();
+        let worker = std::thread::spawn(move || {
+            let _guard = guard;
+            panic!("simulated request failure");
+        });
+        assert!(worker.join().is_err());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]

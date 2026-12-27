@@ -4,6 +4,7 @@
 //! governed by [`policy::McpToolProfile`]/[`policy::ToolPolicy`].
 
 mod build;
+pub mod control;
 mod evidence;
 mod executor;
 mod policy;
@@ -16,8 +17,12 @@ pub use build::{McpPromptContext, PromptSnapshotState, SnapshotBuildResult};
 pub use policy::{tool_profile_from_env, McpToolProfile, ToolPolicy, TOOL_PROFILE_ENV};
 pub use server::mcp_instructions_for_scope;
 
-/// One source for MCP discovery and the per-session ACP compatibility hint.
+/// One source for standalone MCP discovery and the per-session ACP prompt.
 pub const CHAT_GENUI_GUIDANCE: &str = include_str!("chat_genui.md");
+
+/// Set to `1` by a chat host that supplies the display guidance in its prompt.
+pub const HOST_CHAT_DISPLAY_ENV: &str = "DAWNSIGHT_MCP_HOST_CHAT_DISPLAY";
+
 pub use snapshot::{
     read_chapter_task_context, read_snapshot, snapshot_path_for_cwd, sync_snapshot_capabilities,
     write_chapter_task_snapshot, write_snapshot, AgentCapabilities, ChapterTaskContext,

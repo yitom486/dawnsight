@@ -40,3 +40,6 @@ pub use model::{
 };
 pub use service::{AcpService, LiveSession, LoadedTurn, PromptKind};
 pub use settings::{AcpClientSettings, PermissionMode, ThinkingLevel};
+
+#[cfg(test)]
+mod latency_tests;

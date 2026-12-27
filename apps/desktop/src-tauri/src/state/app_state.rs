@@ -101,6 +101,7 @@ fn evict_workshop_if_needed(map: &mut HashMap<String, WorkshopJobSnapshot>, inco
 
 pub struct AppState {
     player: Mutex<PlayerService>,
+    pub(crate) frame_previews: crate::commands::player::preview::PreviewCache,
     pub(super) watch_batch: Mutex<Vec<dawnsight_player::service::PlayedSpan>>,
     pub replays: super::replay::ReplayCache,
     surface: Mutex<Option<DesktopSurface>>,
@@ -144,6 +145,7 @@ impl AppState {
         Self {
             replays: Default::default(),
             player: Mutex::new(PlayerService::new()),
+            frame_previews: Default::default(),
             watch_batch: Mutex::new(Vec::new()),
             surface: Mutex::new(None),
             events: Mutex::new(None),
@@ -290,6 +292,15 @@ impl AppState {
     }
 
     pub fn emit(&self, event: PlayerEvent) {
+        if matches!(
+            event,
+            PlayerEvent::FileLoaded { .. }
+                | PlayerEvent::StateChanged {
+                    status: crate::player::PlayerState::Idle
+                }
+        ) {
+            self.frame_previews.clear();
+        }
         let Ok(slot) = self.events.lock() else {
             return;
         };

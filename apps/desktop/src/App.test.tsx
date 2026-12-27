@@ -26,6 +26,9 @@ vi.mock("@/features/player", async () => ({
   VideoSurface: () => <div data-testid="video-surface" />,
 }));
 vi.mock("@/features/chapters", () => ({ useChapterProgressEvents: vi.fn() }));
+vi.mock("@/features/player/components/TrackControlButtons", () => ({
+  TrackControlsProvider: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("@/features/library", () => ({ useLibraryPlaybackRootSync: vi.fn() }));
 vi.mock("@/features/story", () => ({ useStoryInitialization: vi.fn(), CompanionBar: () => null, StoryArchivePanel: () => null }));
 vi.mock("@/features/settings", () => ({ SettingsContent: () => null }));
@@ -47,6 +50,7 @@ describe("App workspace layout", () => {
       "transcript",
       "notes",
       "chapters",
+      "timeline",
       "story",
       "library",
       "online",
@@ -79,7 +83,7 @@ describe("App workspace layout", () => {
   });
 
   it("gives fullscreen the entire width without losing the chat session", () => {
-    useUiStore.setState({ sidebarTab: "playlist" });
+    useUiStore.setState({ sidebarTab: "playlist", sidebarOpen: true });
     render(<App />);
     const chat = screen.getByTestId("chat-dock");
     act(() => useUiStore.setState({ fullscreen: true }));

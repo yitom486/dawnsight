@@ -5,7 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use alhazen_core::subtitle::SubtitleCue;
+
 use crate::error::SubtitleError;
+use crate::model::Cue;
+use crate::parse::{clean_srt_text, parse_subtitle_text, sort_and_number};
 
 const BITMAP_CODECS: &[&str] = &[
     "hdmv_pgs_subtitle",
@@ -33,9 +37,56 @@ pub fn extract_text_subtitle_native(
         .map_err(SubtitleError::from)?
         .ok_or_else(|| SubtitleError::unsupported(Some("no embedded text at this stream index")))?;
 
+    let srt = as_srt(track.cues())?;
+    tracing::info!(
+        stream_index,
+        bytes = srt.len(),
+        "subtitle track extracted natively via alhazen-core"
+    );
+    Ok((srt, "srt"))
+}
+
+/// Preserve the parser's cleanup, order and millisecond precision without
+/// formatting every native timestamp as SRT and then parsing it back.
+pub(crate) fn embedded_cues(source: &[SubtitleCue]) -> Result<Vec<Cue>, SubtitleError> {
+    let mut cues = Vec::with_capacity(source.len());
+    for cue in source {
+        let plain = cue.plain_text();
+        let text = plain.trim();
+        if text.is_empty() || cue.end <= cue.start {
+            continue;
+        }
+        // These can change format detection or block boundaries in the
+        // exported SRT. Keep the existing interpretation for such tracks.
+        if text.contains("Dialogue:")
+            || text.contains("[Script Info]")
+            || text.contains("-->")
+            || (text.contains('\n') && text.lines().any(|line| line.trim().is_empty()))
+        {
+            return parse_subtitle_text(&as_srt(source)?);
+        }
+        let text = clean_srt_text(text);
+        if !text.is_empty() {
+            cues.push(Cue {
+                index: 0,
+                start_ms: cue.start.as_millis() as u64,
+                end_ms: cue.end.as_millis() as u64,
+                text,
+            });
+        }
+    }
+    if cues.is_empty() {
+        // Preserve the distinction between an empty source and parse errors.
+        return parse_subtitle_text(&as_srt(source)?);
+    }
+    sort_and_number(&mut cues);
+    Ok(cues)
+}
+
+fn as_srt(source: &[SubtitleCue]) -> Result<String, SubtitleError> {
     let mut srt = String::new();
     let mut cue_num = 1usize;
-    for cue in track.cues() {
+    for cue in source {
         let plain = cue.plain_text();
         let trimmed = plain.trim();
         if trimmed.is_empty() || cue.end <= cue.start {
@@ -56,13 +107,7 @@ pub fn extract_text_subtitle_native(
         )));
     }
 
-    tracing::info!(
-        stream_index,
-        cues = cue_num - 1,
-        bytes = srt.len(),
-        "subtitle track extracted natively via alhazen-core"
-    );
-    Ok((srt, "srt"))
+    Ok(srt)
 }
 
 fn format_srt_timestamp(duration: Duration) -> String {
@@ -104,6 +149,46 @@ pub fn read_external_subtitle(path: &Path) -> Result<(String, PathBuf), Subtitle
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_cues_match_exported_srt_including_cleanup_order_and_errors() {
+        let line = |start, end, text: &str| SubtitleCue {
+            start: Duration::from_micros(start),
+            end: Duration::from_micros(end),
+            text: text.into(),
+        };
+        let check = |source: &[SubtitleCue]| {
+            let exported = as_srt(source).and_then(|srt| parse_subtitle_text(&srt));
+            let native = embedded_cues(source);
+            assert_eq!(
+                native.map_err(|e| (e.code, e.message)),
+                exported.map_err(|e| (e.code, e.message))
+            );
+        };
+        check(&[
+            line(
+                4_500_999,
+                9_000_321,
+                "  <b>中文</b> &amp; English\n<i>第二行</i> ",
+            ),
+            line(2_001, 2_800, "A"),
+            line(2_000, 5_000, "B"),
+            line(8_000, 8_000, "ignored"),
+            line(70_000, 90_000, "  "),
+            line(1_000, 2_000, r"{\i1}word\Nnext"),
+        ]);
+        for text in [
+            "",
+            "a\n\nb",
+            "Dialogue: words",
+            "[Script Info]",
+            "a --> b.",
+            "&lt;tag&gt;",
+        ] {
+            check(&[line(0, 1_000_000, text)]);
+        }
+        check(&[]);
+    }
 
     #[test]
     fn bitmap_codecs_detected() {

@@ -81,6 +81,7 @@ use commands::notes::{
     notes_export_markdown_to_file, notes_export_recap_card, notes_get_frame, notes_list,
     notes_load_latest_proposal, notes_preview_quotes, notes_update,
 };
+use commands::player::preview::player_preview_frame;
 use commands::player::{
     player_control_replay, player_get_state, player_list_playback_formats, player_open,
     player_pause, player_play, player_seek, player_set_audio, player_set_playback_format,
@@ -160,6 +161,7 @@ pub fn run() {
             player_start_replay,
             player_control_replay,
             player_seek,
+            player_preview_frame,
             player_set_seek_preview,
             player_set_volume,
             player_set_rate,
@@ -317,7 +319,6 @@ pub fn run() {
                 tracing::warn!("failed to resolve Tauri resource directory");
             }
             attach_native_surface(app)?;
-            crate::acp::mcp_control::start_control_watcher(app.handle().clone());
             let cache_app = app.handle().clone();
             let _ = thread::Builder::new()
                 .name("dawnsight-updater-prune".into())

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -8,7 +9,8 @@ use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_library::{
     episode_index_for_group, load_context_at_root, load_context_for_group, load_library_index,
     resolve_media_in_index, resolve_series_stable_id, series_cache_from_context, spoiler_cutoff_ms,
-    Database, LibraryIndex, MergedMediaContext, StorySpoilerScope, SubtitleCueInput,
+    Database, LibraryIndex, MergedMediaContext, SeriesLibraryCache, StorySpoilerScope,
+    SubtitleCueInput,
 };
 use dawnsight_subtitle::{SubtitleService, SubtitleSource};
 
@@ -19,9 +21,9 @@ use super::{
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryContextResult {
+struct LibraryContextResult<'a> {
     series_from_cache: bool,
-    series: Value,
+    series: Cow<'a, SeriesLibraryCache>,
     pub(super) episode: Option<Value>,
     merged: Option<MergedMediaContext>,
 }
@@ -51,18 +53,12 @@ pub(super) fn playback_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value,
 pub(super) fn library_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, String> {
     let anchor = require_anchor(snapshot)?;
     let (root, media_path) = resolve_paths(anchor)?;
-    let series_from_cache = snapshot.library.is_some();
-    let series = if let Some(cache) = snapshot.library.as_ref() {
-        serde_json::to_value(cache).map_err(|error| error.to_string())?
-    } else {
-        let context = load_media_context(&root, anchor, &media_path)?
-            .ok_or_else(|| "当前媒体暂无已匹配的元数据".to_string())?;
-        serde_json::to_value(series_cache_from_context(&context))
-            .map_err(|error| error.to_string())?
-    };
-
     let full = load_media_context(&root, anchor, &media_path)?
         .ok_or_else(|| "当前媒体暂无已匹配的元数据".to_string())?;
+    let series = match &snapshot.library {
+        Some(cache) => Cow::Borrowed(cache),
+        None => Cow::Owned(series_cache_from_context(&full)),
+    };
     let episode = full.item.as_ref().map(|item| {
         json!({
             "title": item.title,
@@ -72,7 +68,7 @@ pub(super) fn library_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, 
         })
     });
     let payload = LibraryContextResult {
-        series_from_cache,
+        series_from_cache: snapshot.library.is_some(),
         series,
         episode,
         merged: full.merged,

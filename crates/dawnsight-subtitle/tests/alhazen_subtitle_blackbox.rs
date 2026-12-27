@@ -33,6 +33,14 @@ fn embedded_mkv_and_mp4_subtitles_extract_natively_without_ffmpeg() {
             );
             let transcript =
                 SubtitleService::load_choice(&path, &choice_id).expect("load transcript");
+            let choice = choices.iter().find(|c| c.id == choice_id).unwrap();
+            assert_eq!(transcript.choice_id, choice.id);
+            assert_eq!(transcript.codec_name, choice.codec_name);
+            assert_eq!(transcript.language, choice.language);
+            assert_eq!(
+                transcript.cues,
+                dawnsight_subtitle::parse::parse_subtitle_text(&srt).unwrap()
+            );
             assert_eq!(transcript.cues.len(), 1);
             assert_eq!(transcript.cues[0].text, text);
             assert_eq!(transcript.stream_index, Some(stream_index));
@@ -77,5 +85,19 @@ fn interleaved_audio_and_subtitles_use_full_stream_indices() {
     }
     for index in [0, 1, 3, 19, 42] {
         assert!(extract_text_subtitle_native(&media, index).is_err());
+    }
+    for id in [
+        "embedded:0",
+        "embedded:1",
+        "embedded:+2",
+        "embedded:02",
+        "embedded:2 ",
+        "embedded:19",
+        "embedded:42",
+        "embedded:4294967296",
+    ] {
+        let error = SubtitleService::load_choice(&media, id).unwrap_err();
+        assert_eq!(error.code, SubtitleErrorCode::ExtractFailed);
+        assert_eq!(error.message, "无法提取字幕");
     }
 }

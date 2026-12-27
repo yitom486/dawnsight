@@ -1,11 +1,13 @@
 # Changelog
 
-## 未发布
+## 0.6.0 — Alhazen 原生播放、连续画面预览与 AI 取证提速
 
-- 播放、媒体探测、字幕读取与截帧改用 Alhazen 原生路径，安装包不再捆绑 FFmpeg 和 ffprobe。音频片段改为 16 kHz 单声道 WAV，暂不提供 MP3、MP4 片段编码和 WebP 截图。
-- Linux 本地联调支持通过 DMA-BUF 或 NVIDIA 共享显存将线性 SDR NV12 和 P010 画面交给 Vulkan。导入失败时回退到 YUV 或 BGRA。默认构建保持原有渲染路径，启用方法见 [本地联调 Alhazen](README.md#本地联调-alhazen)。
-- Dawnsight 自有代码改用 [Apache-2.0](LICENSE)。此前按 GPLv3 分发的版本沿用原许可，第三方组件保留各自的许可和归属。
-- 桌面构建移除 5 个 MPL-2.0 依赖，Tailwind CSS 改用官方编译器和扫描器，构建时不再安装 Lightning CSS。新增锁文件与依赖许可检查，详见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+- **原生播放**。播放、媒体探测、字幕提取和截帧改用 Alhazen，安装包不再捆绑 libmpv、FFmpeg 和 ffprobe。H.264 和 H.265 优先使用平台解码器，无法使用时可由内置 Rust 软件解码器接手。高分辨率视频的播放流畅度仍取决于设备和片源。
+- **播放器布局**。可在观影、阅读和 AI 对话之间切换，宽窗口还能把视频、文稿和对话并排显示。新的时间轴集中展示章节、笔记和匹配的台词，点选结果即可跳转。
+- **原片预览**。在支持画面下置的窗口播放本地视频时，悬停或拖动进度条可连续预览最多五张画面。默认只显示正片当前位置及以前的画面。预览不会增加已看记录。
+- **AI 取证**。本地视频连续追问时可复用已核验的字幕。同一轮多批次截图只补取缺失的画面，相邻画面可继续解码。返回前重新核对文件版本和本轮权限。
+- **MCP 格式变化**。截图支持 JPEG 和 PNG。授权主聊天发送本地片段并开启识图后，助手可请求无声 H.264 MP4。声音需单独请求 16 kHz 单声道 WAV。暂不提供 MP3 片段或 WebP 截图。
+- **分发与升级**。从 0.5.5 升级沿用 SQLite 架构版本 12。Dawnsight 自有代码改用 [Apache-2.0](https://github.com/yitom486/dawnsight/blob/v0.6.0/LICENSE)，此前按 GPLv3 发布的版本沿用原许可。详见[第三方组件及源码入口](https://github.com/yitom486/dawnsight/blob/v0.6.0/THIRD_PARTY_NOTICES.md)。
 
 ## 0.5.5 — 原生 Rust Agent 引擎、安装包瘦身与视觉焕新
 

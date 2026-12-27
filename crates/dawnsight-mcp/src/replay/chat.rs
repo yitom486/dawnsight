@@ -1,7 +1,47 @@
 //! One live answer owns one set of references. Chat history is display only.
 mod visual;
 use super::*;
+use crate::{
+    tools::transcript::{Track, TrackSource},
+    PromptSnapshotState,
+};
 use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+/// Desktop-only. Keep one parsed track, never the turn, its permissions,
+/// selected quotes, references or a cache shared with the MCP subprocess.
+#[derive(Clone, Default)]
+pub(crate) struct DialogueCache {
+    generation: Arc<()>,
+    saved: Option<SavedTrack>,
+}
+
+#[derive(Clone)]
+struct SavedTrack {
+    epoch: u64,
+    profile: String,
+    workspace: PathBuf,
+    source: TrackSource,
+    track: Arc<Track>,
+}
+
+impl std::fmt::Debug for DialogueCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DialogueCache")
+            .field("loaded", &self.saved.is_some())
+            .finish()
+    }
+}
+
+#[cfg(test)]
+impl DialogueCache {
+    pub(super) fn parsed(&self) -> Option<Arc<Track>> {
+        self.saved.as_ref().map(|saved| saved.track.clone())
+    }
+}
 
 pub struct ReplayOffer {
     turn: ReplayTurn,
@@ -86,25 +126,102 @@ fn visual_hint(
 
 impl ReplayOffer {
     pub fn prepare(snapshot: &DawnsightMcpSnapshot, active: &MediaSource) -> Result<Self, Reason> {
-        let mut turn = ReplayTurn::freeze(snapshot, active, policy())?;
-        let cues = turn.collect(TOOL_TRANSCRIPT_WINDOW, &json!({"afterSec":0}))?;
-        // The prompt carries references only. Do not add transcript text or paths.
-        let offered = cues
-            .into_iter()
-            .rev()
-            .filter(|item| item.quote.is_some())
-            .take(32)
-            .collect::<Vec<_>>();
-        turn.entries
-            .retain(|key, _| offered.iter().any(|item| &item.source_ref == key));
-        let mut refs = offered
-            .into_iter()
-            .map(|item| format!("{}={}", item.start_ms, item.source_ref))
-            .collect::<Vec<_>>();
-        if refs.is_empty() {
+        Self::from_dialogue(Self::begin_dialogue(snapshot, active)?, None)
+    }
+
+    /// The chat service serializes prompts. Take the previous track out before
+    /// doing I/O so a reset can proceed and failed loads cannot leave stale data.
+    pub fn prepare_for_chat(
+        snapshots: &Mutex<PromptSnapshotState>,
+        snapshot: &DawnsightMcpSnapshot,
+        active: &MediaSource,
+        epoch: u64,
+        profile: &str,
+        workspace: &Path,
+        live: impl FnOnce() -> bool,
+    ) -> Result<Self, Reason> {
+        let (number, generation, previous) = {
+            let mut state = snapshots.lock().map_err(|_| Reason::Unavailable)?;
+            if snapshot
+                .session
+                .as_ref()
+                .is_some_and(|s| s.turn != state.turn)
+            {
+                return Err(Reason::Unavailable);
+            }
+            (
+                state.turn,
+                state.dialogue.generation.clone(),
+                state.dialogue.saved.take(),
+            )
+        };
+        let turn = Self::begin_dialogue(snapshot, active)?;
+        let anchor = snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
+        let source = TrackSource::read(anchor, &turn.revision);
+        let saved = if let Some(source) = source {
+            let previous = previous.filter(|old| {
+                old.epoch == epoch
+                    && old.profile == profile
+                    && old.workspace == workspace
+                    && old.source == source
+            });
+            let track = source
+                .load(previous.map(|old| old.track))
+                .map_err(|_| Reason::Unavailable)?;
+            Some(SavedTrack {
+                epoch,
+                profile: profile.to_owned(),
+                workspace: workspace.to_owned(),
+                source,
+                track,
+            })
+        } else {
+            None
+        };
+        let offer = Self::from_dialogue(turn, saved.as_ref().map(|s| s.track.as_ref()))?;
+        if saved.as_ref().is_some_and(|s| !s.source.is_current()) || !live() {
+            return Err(Reason::MediaChanged);
+        }
+        let mut state = snapshots.lock().map_err(|_| Reason::Unavailable)?;
+        if state.turn != number || !Arc::ptr_eq(&generation, &state.dialogue.generation) {
             return Err(Reason::Unavailable);
         }
-        refs.reverse();
+        state.dialogue.saved = saved.filter(|s| s.source.reusable(&s.track));
+        Ok(offer)
+    }
+
+    fn begin_dialogue(
+        snapshot: &DawnsightMcpSnapshot,
+        active: &MediaSource,
+    ) -> Result<ReplayTurn, Reason> {
+        if snapshot
+            .anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.subtitle_choice_id.is_none())
+        {
+            return Err(Reason::Unavailable);
+        }
+        let turn = ReplayTurn::freeze(snapshot, active, policy())?;
+        turn.authorize(TOOL_TRANSCRIPT_WINDOW)?;
+        Ok(turn)
+    }
+
+    fn from_dialogue(mut turn: ReplayTurn, track: Option<&Track>) -> Result<Self, Reason> {
+        // The prompt carries references only. Do not add transcript text or paths.
+        let cues = turn.recent_dialogue(track)?;
+        if cues.is_empty() {
+            return Err(Reason::Unavailable);
+        }
+        let mut refs = Vec::with_capacity(cues.len());
+        for cue in cues.into_iter().rev() {
+            let source = turn.register(
+                TOOL_TRANSCRIPT_WINDOW,
+                cue.start_ms,
+                cue.end_ms,
+                Proof::Dialogue(cue),
+            );
+            refs.push(format!("{}={}", source.start_ms, source.source_ref));
+        }
         let hint = format!("｜本轮台词引用(startMs=sourceRef) {}", refs.join(" "));
         Ok(Self {
             turn,

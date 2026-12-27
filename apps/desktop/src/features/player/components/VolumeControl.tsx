@@ -84,13 +84,15 @@ export function VolumeControl({
   }
 
   return (
-    <div className={cn("flex w-36 items-center gap-1", className)}>
+    <div className={cn("flex w-36 items-center gap-1", className)} title="↑ / ↓ 调整音量">
       <Button
         type="button"
         variant="ghost"
         size="icon"
-        className="size-8"
+        className="size-8 shrink-0"
         aria-label={muted ? "取消静音" : "静音"}
+        aria-keyshortcuts="M"
+        title={muted ? "取消静音 (M)" : "静音 (M)"}
         onClick={muteToggle}
       >
         {muted ? (
@@ -100,7 +102,8 @@ export function VolumeControl({
         )}
       </Button>
       <PlayerSlider
-        className="flex-1"
+        className="min-w-0 flex-1"
+        tone="neutral"
         min={0}
         max={100}
         step={1}

@@ -255,15 +255,25 @@ fn public_hls_resolves_relative_media_without_direct_file_credentials() {
         "http://{}/live/main.m3u8?sig=private",
         listener.local_addr().unwrap()
     );
+    let (stop, stopped) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let first_segment_deadline = Instant::now() + Duration::from_secs(10);
         let playlist = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\npart.mp4\n#EXT-X-ENDLIST\n";
         // Alhazen inspects the initial playlist, then loads the chosen rendition.
         let mut playlists = 0;
-        while Instant::now() < deadline {
+        let mut segments = 0;
+        // A decoder fallback or a seek can fetch the same segment again.
+        // Enforce the credential policy on every request until shutdown.
+        loop {
+            assert!(
+                segments > 0 || Instant::now() < first_segment_deadline,
+                "HLS did not fetch the media segment"
+            );
             let Ok((mut socket, _)) = listener.accept() else {
-                thread::sleep(Duration::from_millis(5));
-                continue;
+                match stopped.recv_timeout(Duration::from_millis(5)) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    _ => return (playlists, segments),
+                }
             };
             socket.set_nonblocking(false).unwrap();
             socket
@@ -278,6 +288,7 @@ fn public_hls_resolves_relative_media_without_direct_file_credentials() {
             assert!(!headers.to_ascii_lowercase().contains("\r\ncookie:"));
             let is_media = headers.starts_with("GET /live/part.mp4 ");
             let body: &[u8] = if is_media {
+                segments += 1;
                 include_bytes!("fixtures/tracks.mp4")
             } else {
                 assert!(headers.starts_with("GET /live/main.m3u8?sig=private "));
@@ -291,11 +302,7 @@ fn public_hls_resolves_relative_media_without_direct_file_credentials() {
             )
             .unwrap();
             socket.write_all(body).unwrap();
-            if is_media {
-                return playlists;
-            }
         }
-        panic!("HLS did not fetch the media segment");
     });
 
     let mut player = PlayerService::new();
@@ -318,7 +325,6 @@ fn public_hls_resolves_relative_media_without_direct_file_credentials() {
             opts,
         )
         .unwrap();
-    assert!(server.join().unwrap() > 0);
     assert_eq!(snapshot.duration_ms, 2000);
     assert!(!serde_json::to_string(&(snapshot, events))
         .unwrap()
@@ -330,7 +336,23 @@ fn public_hls_resolves_relative_media_without_direct_file_credentials() {
         assert!(Instant::now() < deadline, "missing HLS frame");
         thread::sleep(Duration::from_millis(5));
     }
+    player.pause().unwrap();
+    player.seek(1_000).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !frames
+        .current_frame()
+        .is_some_and(|f| f.pts() == Duration::from_secs(1))
+    {
+        player.poll_tick();
+        assert_ne!(player.snapshot().status, PlayerState::Error);
+        assert!(Instant::now() < deadline, "missing HLS frame after seek");
+        thread::sleep(Duration::from_millis(5));
+    }
     player.shutdown();
+    stop.send(()).unwrap();
+    let (playlists, segments) = server.join().unwrap();
+    assert!(playlists > 0);
+    assert!(segments >= 2, "HLS seek did not fetch the segment again");
 }
 
 fn online_session() -> (PlayerService, dawnsight_player::AlhazenFrameSource) {
