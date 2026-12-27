@@ -48,6 +48,18 @@ pub const WATCHED_SEARCH_MAX_CONTEXT_LINES: usize = 2;
 pub const TOOL_WATCHED_FRAME: &str = "dawnsight_watched_frame";
 pub const TOOL_WATCHED_CONTEXT: &str = "dawnsight_watched_context";
 
+/// Ordinary chat only. A single `kind` selects static rendering instructions.
+/// The result echoes `kind` and supplies `instructions`, never media or actions.
+pub const TOOL_DISPLAY_GUIDE: &str = "dawnsight_get_display_guide";
+pub const DISPLAY_GUIDE_CARDS: &str = "cards";
+pub const DISPLAY_GUIDE_REPLAY: &str = "replay";
+pub const DISPLAY_GUIDE_CHAPTER_RECAP: &str = "chapter_recap";
+pub const DISPLAY_GUIDE_KINDS: &[&str] = &[
+    DISPLAY_GUIDE_CARDS,
+    DISPLAY_GUIDE_REPLAY,
+    DISPLAY_GUIDE_CHAPTER_RECAP,
+];
+
 /// Every known tool, in `tools/list` declaration order.
 pub const ALL_TOOLS: &[&str] = &[
     TOOL_PLAYBACK_CONTEXT,
@@ -75,6 +87,7 @@ pub const ALL_TOOLS: &[&str] = &[
     TOOL_SEARCH_WATCHED,
     TOOL_WATCHED_CONTEXT,
     TOOL_WATCHED_FRAME,
+    TOOL_DISPLAY_GUIDE,
 ];
 
 /// Explicitly scoped chapter work. New chat tools must not become chapter
@@ -93,7 +106,7 @@ pub const CHAPTER_TASK_TOOLS: &[&str] = &[
 ];
 
 /// Number of known tools (locked: adding a tool is a contract change).
-pub const TOOL_COUNT: usize = 25;
+pub const TOOL_COUNT: usize = 26;
 
 /// True for the canonical names, false for anything else (including the
 /// historical `Unknown tool` path, which MCP preserves verbatim).
@@ -124,6 +137,7 @@ pub fn is_known_tool(name: &str) -> bool {
             | TOOL_SEARCH_WATCHED
             | TOOL_WATCHED_CONTEXT
             | TOOL_WATCHED_FRAME
+            | TOOL_DISPLAY_GUIDE
             | TOOL_FINALIZE_CHAPTER_TASK
     )
 }
@@ -152,6 +166,7 @@ pub fn tool_tier(name: &str) -> Option<ToolTier> {
         | TOOL_CAPTURE_VIDEO_CLIP
         | TOOL_CAPTURE_AUDIO_CLIP
         | TOOL_SEEK_PLAYBACK
+        | TOOL_DISPLAY_GUIDE
         | TOOL_PROPOSE_ANNOTATION => Some(ToolTier::Primary),
         TOOL_LIBRARY_CONTEXT
         | TOOL_EPISODE_INDEX
@@ -699,6 +714,7 @@ mod tests {
         assert_eq!(tool_tier(TOOL_CAPTURE_VIDEO_CLIP), Some(ToolTier::Primary));
         assert_eq!(tool_tier(TOOL_CAPTURE_AUDIO_CLIP), Some(ToolTier::Primary));
         assert_eq!(tool_tier(TOOL_CAPTURE_FRAMES), Some(ToolTier::Primary));
+        assert_eq!(tool_tier(TOOL_DISPLAY_GUIDE), Some(ToolTier::Primary));
         assert_eq!(tool_tier(TOOL_AUDIO_MARKS), Some(ToolTier::CodeMode));
         assert_eq!(tool_tier(TOOL_ENTITY_TIMELINE), Some(ToolTier::CodeMode));
         assert_eq!(tool_tier(TOOL_SUBTITLE_CUES), Some(ToolTier::Scoped));

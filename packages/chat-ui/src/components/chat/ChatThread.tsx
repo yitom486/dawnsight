@@ -25,6 +25,7 @@ import { cn } from "@dawnsight/ui";
 import { formatSpend } from "../../spend";
 import { waitingLabel } from "../../activityStatus";
 import {
+  looksLikeStructuredJson,
   parseAssistantBlocksText,
   type AssistantAction,
 } from "../../assistantBlocks";
@@ -72,7 +73,7 @@ export type ChatBusinessSlots = {
   /** Extra footer controls for a done turn (e.g. SaveAnswerNote). */
   renderMessageFooterExtra?: (turn: ChatTurn) => ReactNode;
   /** Normalize the raw answer before block parsing, display, or copy. */
-  normalizeAnswer?: (turn: ChatTurn) => string;
+  normalizeAnswer?: (turn: ChatTurn) => string | { literalJson: string };
 };
 
 export type ChatThreadProps = {
@@ -97,15 +98,6 @@ export type ChatThreadProps = {
   className?: string;
   theme?: ChatMarkdownTheme;
 };
-
-function looksLikeStructuredJson(value: string): boolean {
-  const source = value.trimStart();
-  return (
-    source.startsWith("{") ||
-    source.startsWith("[") ||
-    /^```json\s/i.test(source)
-  );
-}
 
 function resolveDocumentTheme(): ChatMarkdownTheme {
   if (typeof document === "undefined") return "dark";
@@ -243,46 +235,35 @@ export const ChatThread = memo(function ChatThread({
       hostMarkdown(props.text, { streaming: props.streaming });
   }, [hostMarkdown]);
 
+  // Earlier segments have their own text. Apply the same payload checks to
+  // those segments without projecting the final answer into every bubble.
+  const messageText = useCallback(
+    (message: ChatMessage, turn: ChatTurn, primary: boolean) => {
+      if (!normalizeAnswer) return message.text;
+      if (primary) return turn.status === "streaming" ? message.text : normalizeAnswer(turn);
+      if (message.streaming || !looksLikeStructuredJson(message.text)) return message.text;
+      return normalizeAnswer({ ...turn, status: "done", answer: message.text });
+    },
+    [normalizeAnswer],
+  );
+
   const renderAssistantBody = useCallback(
     (message: ChatMessage): ReactNode | undefined => {
       const turn = findTurnByMessageId(message.id);
       if (!turn) return undefined;
 
       const isPrimary = isPrimaryAgentMessage(message, turn);
-      if (!isPrimary) {
-        const segmentText = message.text;
-        if (!segmentText.trim()) return <></>;
-        const structured = parseAssistantBlocksText(segmentText, {
-          streaming: Boolean(message.streaming),
-        });
-        const richBlocks = structured?.blocks ?? [];
-        if (richBlocks.length > 0) {
-          return (
-            <RichBlockRenderer
-              blocks={richBlocks}
-              onAction={onAssistantAction}
-              renderMarkdown={(markdown, opts) =>
-                hostMarkdown ? (
-                  hostMarkdown(markdown, {
-                    streaming: opts?.streaming ?? Boolean(message.streaming),
-                  })
-                ) : (
-                  <span className="whitespace-pre-wrap break-words">{markdown}</span>
-                )
-              }
-            />
-          );
-        }
-        return undefined;
+      const isRunning = isPrimary ? turn.status === "streaming" : Boolean(message.streaming);
+      const isError = isPrimary && turn.status === "error";
+      const sourceText = messageText(message, turn, isPrimary);
+      if (typeof sourceText !== "string") {
+        return (
+          <pre className="whitespace-pre-wrap break-words">
+            <code>{sourceText.literalJson}</code>
+          </pre>
+        );
       }
-
-      const isRunning = turn.status === "streaming";
-      const isError = turn.status === "error";
-      const sourceText = isRunning
-        ? message.text
-        : normalizeAnswer
-          ? normalizeAnswer(turn)
-          : message.text;
+      if (!isPrimary && !sourceText.trim()) return <></>;
 
       if (isError) {
         return (
@@ -299,12 +280,14 @@ export const ChatThread = memo(function ChatThread({
         );
       }
 
-      if (!isRunning && turn.status === "done" && renderStructuredAnswer) {
+      if (isPrimary && turn.status === "done" && renderStructuredAnswer) {
         const structuredNode = renderStructuredAnswer(turn, sourceText);
         if (structuredNode) return structuredNode;
       }
 
-      const structured = sourceText
+      // Wait for a complete code fence before allowing the host to classify it.
+      const pendingExample = isRunning && !turn.shortcutTaskId && /^```json\s/i.test(sourceText.trimStart());
+      const structured = sourceText && !pendingExample
         ? parseAssistantBlocksText(sourceText, { streaming: isRunning })
         : null;
       const richBlocks = structured?.blocks ?? [];
@@ -329,7 +312,7 @@ export const ChatThread = memo(function ChatThread({
       if (looksLikeStructuredJson(sourceText)) {
         return (
           <p className="text-[length:var(--text-chat-body)] text-muted-foreground">
-            正在整理结构化结果…
+            {isRunning ? "正在整理结构化结果…" : "该结构化结果暂时无法展示，请稍后重试。"}
           </p>
         );
       }
@@ -355,7 +338,7 @@ export const ChatThread = memo(function ChatThread({
     [
       findTurnByMessageId,
       isPrimaryAgentMessage,
-      normalizeAnswer,
+      messageText,
       renderStructuredAnswer,
       onAssistantAction,
       hostMarkdown,
@@ -368,16 +351,16 @@ export const ChatThread = memo(function ChatThread({
       if (!turn) return message.text;
       if (turn.status === "error" || turn.status === "streaming") return "";
       const isPrimary = isPrimaryAgentMessage(message, turn);
-      const sourceText =
-        isPrimary && normalizeAnswer ? normalizeAnswer(turn) : message.text;
+      const sourceText = messageText(message, turn, isPrimary);
+      if (typeof sourceText !== "string") return sourceText.literalJson;
       if (!sourceText.trim()) return "";
       const structured = parseAssistantBlocksText(sourceText, { streaming: false });
       const richBlocks = structured?.blocks ?? [];
-      return richBlocks.length
-        ? blocksToPlainText(richBlocks)
-        : stripInlineGenUiForCopy(sourceText);
+      if (richBlocks.length) return blocksToPlainText(richBlocks);
+      if (looksLikeStructuredJson(sourceText)) return "";
+      return stripInlineGenUiForCopy(sourceText);
     },
-    [findTurnByMessageId, isPrimaryAgentMessage, normalizeAnswer],
+    [findTurnByMessageId, isPrimaryAgentMessage, messageText],
   );
 
   const handleInlineGenUiAction = useCallback(

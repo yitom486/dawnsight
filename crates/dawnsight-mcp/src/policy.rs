@@ -18,7 +18,7 @@ use super::tools::{subtitle_workshop_enabled, video_annotations_enabled, vision_
 // `tools/list` order stay byte-identical.
 pub use dawnsight_core::tool_contract::{
     TOOL_AUDIO_MARKS, TOOL_CAPTURE_AUDIO_CLIP, TOOL_CAPTURE_FRAMES, TOOL_CAPTURE_VIDEO_CLIP,
-    TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX,
+    TOOL_COLLECT_CHAPTER_EVIDENCE, TOOL_DISPLAY_GUIDE, TOOL_ENTITY_TIMELINE, TOOL_EPISODE_INDEX,
     TOOL_EPISODE_TRANSCRIPT, TOOL_LIBRARY_CONTEXT, TOOL_PLAYBACK_CONTEXT, TOOL_PROPOSE_ANNOTATION,
     TOOL_QUERY_STORY, TOOL_RECORD_STORY_MEMORY, TOOL_SEARCH_TRANSCRIPT, TOOL_SEARCH_WATCHED,
     TOOL_SEEK_PLAYBACK, TOOL_SUBTITLE_CUES, TOOL_TRANSCRIPT_WINDOW, TOOL_WATCHED_CONTEXT,
@@ -174,6 +174,7 @@ pub fn allowed_tool_names_for_scope(
             if video_annotations_enabled(snapshot) {
                 tools.push(TOOL_PROPOSE_ANNOTATION);
             }
+            tools.push(TOOL_DISPLAY_GUIDE);
             tools
         }
     }
@@ -324,6 +325,7 @@ mod tests {
                 TOOL_QUERY_STORY,
                 TOOL_RECORD_STORY_MEMORY,
                 TOOL_PROPOSE_ANNOTATION,
+                TOOL_DISPLAY_GUIDE,
             ]
         );
         let full = snapshot_with(true, true, true);
@@ -331,6 +333,29 @@ mod tests {
         assert!(names.contains(&TOOL_SUBTITLE_CUES));
         assert!(names.contains(&TOOL_WRITE_SUBTITLE_TRACK));
         assert!(names.contains(&TOOL_CAPTURE_FRAMES));
+    }
+
+    #[test]
+    fn display_guide_is_only_available_in_ordinary_chat() {
+        let snapshot = DawnsightMcpSnapshot::empty();
+        let chat = ToolPolicy::new(McpToolProfile::Chat);
+        assert!(chat.check(&snapshot, TOOL_DISPLAY_GUIDE).is_ok());
+        for policy in [
+            ToolPolicy::for_snapshot(McpToolProfile::Chat, true),
+            ToolPolicy::new(McpToolProfile::Chapter),
+            ToolPolicy::for_chapter_task(McpToolProfile::Chapter),
+            ToolPolicy::new(McpToolProfile::Watched),
+            ToolPolicy::new(McpToolProfile::WatchedVisual),
+            ToolPolicy::new(McpToolProfile::SubtitleWorkshop),
+            ToolPolicy::new(McpToolProfile::MetadataResolver),
+            ToolPolicy::new(McpToolProfile::NoTools),
+        ] {
+            assert!(!policy.tools(&snapshot).contains(&TOOL_DISPLAY_GUIDE));
+            assert_eq!(
+                policy.check(&snapshot, TOOL_DISPLAY_GUIDE),
+                Err("该工具未对当前任务开放".to_owned())
+            );
+        }
     }
 
     #[test]

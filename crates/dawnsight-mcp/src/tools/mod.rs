@@ -141,7 +141,9 @@ pub(crate) fn handle_tool_call_with_delivery(
     let cancel = &cancellation.flag;
     check_cancelled(cancel)?;
     let subtitles = history.map(|h| h.subtitles.request());
-    let result = if name == contract::TOOL_PLAYBACK_CONTEXT {
+    let result = if name == contract::TOOL_DISPLAY_GUIDE {
+        display_guide(args)
+    } else if name == contract::TOOL_PLAYBACK_CONTEXT {
         context::playback_context(snapshot)
     } else if name == contract::TOOL_LIBRARY_CONTEXT {
         context::library_context(snapshot)
@@ -221,6 +223,31 @@ pub(crate) fn handle_tool_call_with_delivery(
         }
     }
     result
+}
+
+fn display_guide(args: &Value) -> Result<Value, String> {
+    use dawnsight_core::prompt_contract::CHAPTER_RECAP_SKELETON;
+    use dawnsight_core::tool_contract::{
+        DISPLAY_GUIDE_CARDS, DISPLAY_GUIDE_CHAPTER_RECAP, DISPLAY_GUIDE_REPLAY,
+    };
+    use std::borrow::Cow;
+
+    const INVALID: &str = "请选择有效的展示说明类型";
+    let kind = args
+        .as_object()
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("kind"))
+        .and_then(Value::as_str)
+        .ok_or(INVALID)?;
+    let instructions = match kind {
+        DISPLAY_GUIDE_CARDS => Cow::Borrowed(include_str!("../display_cards.md").trim()),
+        DISPLAY_GUIDE_REPLAY => Cow::Borrowed(include_str!("../display_replay.md").trim()),
+        DISPLAY_GUIDE_CHAPTER_RECAP => Cow::Owned(format!(
+            "仅当用户明确要求章节证据卡时，先核实本集证据，再按下列结构只输出一个 JSON 对象，不附 HTML、脚本或解释。\n{CHAPTER_RECAP_SKELETON}\nref 必须来自本集工具结果，不挪用他集时间。证据不足时用普通文本说明，不生成空卡。"
+        )),
+        _ => return Err(INVALID.to_owned()),
+    };
+    text_result(&json!({ "kind": kind, "instructions": instructions }))
 }
 
 pub fn vision_capable(snapshot: &DawnsightMcpSnapshot) -> bool {

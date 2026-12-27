@@ -334,6 +334,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     const recall = input.includes("本集已看画面对照");
     if (recall || input.includes("附图按时间顺序取自本集")) {
+      if (!input.includes("dawnsight_get_display_guide") || input.includes("```gen-ui") ||
+          input.includes("回答先用一句话")) {
+        throw Error("Expected the optional display hint without a card template");
+      }
       const images = params.input.filter(block => block.type === "image").map(block => block.url);
       const intervals = [...input.matchAll(/(?:取自本集|较早片段|刚才片段) (\d+)–(\d+) 毫秒/g)]
         .map(m => m.slice(1).map(Number));

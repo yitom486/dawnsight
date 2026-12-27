@@ -7,6 +7,7 @@ import { errorMessage, formatTime } from "@/lib/format";
 import { createNote } from "@/features/notes/api";
 import { notesKey } from "@dawnsight/query-keys";
 import { usePlayerStore } from "@/features/player";
+import { normalizeChatAnswer } from "../shortcutOutput";
 import type { ChatTurn } from "../types";
 
 /**
@@ -22,6 +23,8 @@ export function SaveAnswerNote({ turn }: { turn: ChatTurn }) {
   const [saved, setSaved] = useState(false);
 
   if (turn.status !== "done" || !turn.answer.trim()) return null;
+  const visible = normalizeChatAnswer(turn);
+  if (typeof visible === "string" && visible !== turn.answer) return null;
   if (saved) {
     return (
       <p className="text-[11px] text-success">

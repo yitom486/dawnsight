@@ -11,6 +11,60 @@ use std::sync::{Arc, Mutex, OnceLock};
 static CONTEXT_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[test]
+fn display_guides_work_without_media_and_only_return_the_selected_guide() {
+    use dawnsight_core::prompt_contract::CHAPTER_RECAP_SKELETON;
+    use dawnsight_core::tool_contract::{DISPLAY_GUIDE_KINDS, TOOL_DISPLAY_GUIDE};
+
+    let empty = DawnsightMcpSnapshot::empty();
+    for &kind in DISPLAY_GUIDE_KINDS {
+        let result = handle_tool_call_with_context(
+            &empty,
+            None,
+            TOOL_DISPLAY_GUIDE,
+            &json!({ "kind": kind }),
+        )
+        .unwrap();
+        assert_eq!(result["isError"], false);
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["kind"], kind);
+        let guide = payload["instructions"].as_str().unwrap();
+        match kind {
+            "cards" => assert_eq!(guide, include_str!("../display_cards.md").trim()),
+            "replay" => assert_eq!(guide, include_str!("../display_replay.md").trim()),
+            "chapter_recap" => {
+                assert!(guide.contains("用户明确要求") && guide.contains("本集证据"))
+            }
+            _ => panic!("unverified display guide"),
+        }
+        assert_eq!(
+            guide.contains(CHAPTER_RECAP_SKELETON),
+            kind == "chapter_recap"
+        );
+    }
+}
+
+#[test]
+fn display_guide_rejects_unknown_fields_and_values_without_echoing_them() {
+    for args in [
+        Value::Null,
+        json!(["cards"]),
+        json!({}),
+        json!({ "kind": 1 }),
+        json!({ "kind": "" }),
+        json!({ "kind": "cards " }),
+        json!({ "kind": "private" }),
+        json!({ "kind": "replay", "path": "private" }),
+        json!({ "kind": "cards", "positionMs": 120 }),
+    ] {
+        assert_eq!(
+            display_guide(&args),
+            Err("请选择有效的展示说明类型".to_owned())
+        );
+    }
+}
+
+#[test]
 fn tool_result_encoding_failure_hides_serializer_details() {
     let invalid_keys = std::collections::BTreeMap::from([((1, 2), "private")]);
     assert_eq!(

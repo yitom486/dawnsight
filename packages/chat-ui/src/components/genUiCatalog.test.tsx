@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import guidance from "../../../../crates/dawnsight-mcp/src/chat_genui.md?raw";
+import cardsGuide from "../../../../crates/dawnsight-mcp/src/display_cards.md?raw";
+import replayGuide from "../../../../crates/dawnsight-mcp/src/display_replay.md?raw";
 import type { AssistantAction } from "../assistantBlocks";
 import type { ChatTurn } from "../types";
 import { ChatThread } from "./chat/ChatThread";
@@ -39,8 +41,12 @@ describe("Dawnsight GenUI video primitives (VideoMoment & FrameStrip)", () => {
     container.remove();
   });
 
-  it("renders the actual free-chat guidance examples as inline cards", async () => {
-    const fences = guidance.match(/```gen-ui[\s\S]*?```/g) ?? [];
+  it("only the optional guides carry examples, and both render as inline cards", async () => {
+    expect(guidance).toContain("dawnsight_get_display_guide");
+    expect(guidance).not.toMatch(/```|Timeline|VideoMoment|FrameStrip/);
+    const fences = [cardsGuide, replayGuide].flatMap((guide) =>
+      guide.match(/```gen-ui[\s\S]*?```/g) ?? [],
+    );
     expect(fences).toHaveLength(2);
     const turns = fences.map((answer, i): ChatTurn => ({
       id: `example-${i}`,

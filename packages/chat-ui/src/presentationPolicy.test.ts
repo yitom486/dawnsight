@@ -95,6 +95,12 @@ describe("presentToolMessage", () => {
       text: "",
       createdAt: 1,
     };
+    const guide = presentToolMessage({
+      ...queryStory,
+      toolTitle: "mcp__dawnsight__dawnsight_get_display_guide",
+      toolContentText: undefined,
+    }, "release");
+    expect(guide.toolTitle).toBe("正在查阅展示说明");
     const presented = presentToolMessage(queryStory, "release");
     expect(presented.toolTitle).toBe(
       "正在检索剧情档案 · 吴贞喜 · 「亲生女儿」 · 截至当前进度",

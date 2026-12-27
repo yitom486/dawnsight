@@ -17,7 +17,7 @@ pub use build::{McpPromptContext, PromptSnapshotState, SnapshotBuildResult};
 pub use policy::{tool_profile_from_env, McpToolProfile, ToolPolicy, TOOL_PROFILE_ENV};
 pub use server::mcp_instructions_for_scope;
 
-/// One source for standalone MCP discovery and the per-session ACP prompt.
+/// A short, versioned opt-in notice. Card templates live behind the chat guide tool.
 pub const CHAT_GENUI_GUIDANCE: &str = include_str!("chat_genui.md");
 
 /// Set to `1` by a chat host that supplies the display guidance in its prompt.

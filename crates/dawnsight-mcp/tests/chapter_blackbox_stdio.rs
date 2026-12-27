@@ -1086,6 +1086,7 @@ fn chapter_catalog_denies_chat_side_effects_even_with_all_flags_enabled() {
         assert!(instructions.contains(name));
     }
     for (name, args) in [
+        ("dawnsight_get_display_guide", json!({"kind":"cards"})),
         ("dawnsight_seek_playback", json!({"positionMs": 500})),
         (
             "dawnsight_propose_video_annotation",
@@ -4494,6 +4495,124 @@ fn watched_frame_requires_visual_scope_live_reference_and_host_response() {
 }
 
 #[test]
+fn chat_display_guides_are_optional_read_only_and_scoped_on_both_protocols() {
+    use dawnsight_core::prompt_contract::CHAPTER_RECAP_SKELETON;
+    use dawnsight_core::tool_contract::TOOL_DISPLAY_GUIDE as GUIDE;
+
+    let f = fixture("display-guide");
+    use_chat_snapshot(&f);
+    let mut log = JsonlLog::new(
+        &f.root,
+        "display_guide",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let database = fs::read(&f.database_path).unwrap();
+    let media_snapshot = fs::read(&f.snapshot_path).unwrap();
+    let mut turns = 0;
+    for modern in [true, false] {
+        let mut chat = McpDriver::spawn(&f, &mut log);
+        chat.modern = modern;
+        let catalog = chat.initialize(&mut log);
+        let tool = catalog["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == GUIDE)
+            .expect("chat display guide");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(["kind"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["kind"]["type"], "string");
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            json!(["cards", "replay", "chapter_recap"])
+        );
+
+        // No media must be required, and the guide must never expose cues or
+        // playback state when the user later opens a video.
+        let mut read = |kind: &str| {
+            let result = chat.call(GUIDE, json!({"kind":kind}), "guide", &mut log);
+            assert_eq!(result["isError"], false);
+            assert_eq!(result["content"].as_array().unwrap().len(), 1);
+            let payload = text_payload(&result);
+            assert_eq!(payload["kind"], kind);
+            assert_eq!(payload.as_object().unwrap().len(), 2);
+            payload["instructions"].as_str().unwrap().to_owned()
+        };
+        let cards = read("cards");
+        assert!(cards.contains("gen-ui") && cards.contains("Timeline"));
+        assert!(!cards.contains(CHAPTER_RECAP_SKELETON));
+        let replay = read("replay");
+        for key in ["VideoMoment", "FrameStrip", "sourceRef", "quote", "startMs"] {
+            assert!(replay.contains(key), "missing replay field {key}");
+        }
+        let recap = read("chapter_recap");
+        assert!(recap.contains(CHAPTER_RECAP_SKELETON));
+        assert!(fs::read(&f.snapshot_path).unwrap() == media_snapshot);
+        dawnsight_mcp::write_snapshot(&f.snapshot_path, &DawnsightMcpSnapshot::empty()).unwrap();
+        let empty_snapshot = fs::read(&f.snapshot_path).unwrap();
+        assert_eq!(read("cards"), cards);
+        assert_eq!(read("replay"), replay);
+        assert_eq!(read("chapter_recap"), recap);
+
+        for args in [
+            json!({}),
+            json!({"kind":""}),
+            json!({"kind":"cards "}),
+            json!({"kind":"unknown"}),
+            json!({"kind":null}),
+            json!({"kind":["cards"]}),
+            json!({"kind":"replay","mediaPath":"/private/guide-test"}),
+        ] {
+            let rejected = chat.call(GUIDE, args, "invalid", &mut log);
+            assert!(is_tool_error(&rejected));
+            assert_eq!(rejected["content"][0]["text"], "请选择有效的展示说明类型");
+        }
+        assert_eq!(fs::read(&f.snapshot_path).unwrap(), empty_snapshot);
+        turns += chat.turn;
+        drop(chat);
+        fs::write(&f.snapshot_path, &media_snapshot).unwrap();
+
+        for profile in [
+            "chapter",
+            "subtitle-workshop",
+            "watched",
+            "watched-visual",
+            "metadata-resolver",
+            "no-tools",
+        ] {
+            let mut driver = McpDriver::spawn_with_profile(&f, &mut log, profile);
+            driver.modern = modern;
+            let list = driver.initialize(&mut log);
+            assert!(!list.to_string().contains(GUIDE));
+            let denied = driver.call(GUIDE, json!({"kind":"cards"}), "denied", &mut log);
+            assert!(is_tool_error(&denied));
+            assert_eq!(denied["content"][0]["text"], "该工具未对当前任务开放");
+            turns += driver.turn;
+        }
+        assert!(fs::read(&f.snapshot_path).unwrap() == media_snapshot);
+        assert!(fs::read(&f.database_path).unwrap() == database);
+        assert!(!f.root.join(".dawnsight/mcp-control.json").exists());
+    }
+    log.final_status(turns, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+    for path in [log.path, f.root.join("dawnsight-mcp-diagnostic.log")] {
+        let events = fs::read_to_string(path).unwrap();
+        for marker in [
+            "Fixture.Show",
+            "固定字幕",
+            "/private/guide-test",
+            "FrameStrip",
+        ] {
+            assert!(!events.contains(marker));
+        }
+        assert!(!events.contains(f.root.to_string_lossy().as_ref()));
+    }
+}
+
+#[test]
 fn host_display_flag_only_omits_duplicate_chat_guidance() {
     let fixture = fixture("host-display");
     let mut log = JsonlLog::new(
@@ -4551,6 +4670,16 @@ fn host_display_flag_only_omits_duplicate_chat_guidance() {
     use_chat_snapshot(&fixture);
     let mut chat = probe(false, None);
     assert_eq!(probe(true, Some("0")), chat);
+    assert!(chat.0.contains("dawnsight_get_display_guide"));
+    for marker in [
+        "回答先用一句话",
+        "默认在正文中",
+        "gen-ui",
+        "VideoMoment",
+        dawnsight_core::prompt_contract::CHAPTER_RECAP_SKELETON,
+    ] {
+        assert!(!chat.0.contains(marker), "display template in discovery");
+    }
     let hint = dawnsight_mcp::CHAT_GENUI_GUIDANCE;
     assert_eq!(chat.0.matches(hint).count(), 1);
     chat.0 = chat.0.replace(hint, "");

@@ -246,6 +246,7 @@ fn format_time_span(args: &Value) -> Option<String> {
 
 fn code_mode_mentioned_tools_summary(code: &str) -> Option<String> {
     const MAP: &[(&str, &str)] = &[
+        ("dawnsight_get_display_guide", "查阅展示说明"),
         ("dawnsight_query_story", "检索剧情档案"),
         ("dawnsight_record_story_memory", "记录剧情记忆"),
         ("dawnsight_get_entity_timeline", "查人物跨集线索"),

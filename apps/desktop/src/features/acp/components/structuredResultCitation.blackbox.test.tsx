@@ -15,7 +15,7 @@ import {
   type ChatBusinessSlots,
 } from "@dawnsight/chat-ui/components/chat/ChatThread";
 
-import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
+import { normalizeChatAnswer } from "../shortcutOutput";
 import type { ChatTurn } from "../types";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
 
@@ -44,10 +44,7 @@ function renderTurn(turn: ChatTurn, onAssistantAction?: (action: AssistantAction
     renderMarkdown: (markdown, opts) => (
       <ChatMarkdownLazy content={markdown} streaming={opts?.streaming} />
     ),
-    normalizeAnswer: (item) =>
-      item.status === "done" && item.answer
-        ? (normalizeRestoredShortcutOutput(item.answer)?.answer ?? item.answer)
-        : item.answer,
+    normalizeAnswer: normalizeChatAnswer,
     onAssistantAction,
   };
   return render(

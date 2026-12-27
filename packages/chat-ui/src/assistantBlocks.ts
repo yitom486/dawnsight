@@ -218,6 +218,19 @@ export function normalizeAssistantBlocksWithNotices(
   return { blocks, notices };
 }
 
+/** Recognize partial payloads without swallowing leading citations or Markdown links. */
+export function looksLikeStructuredJson(text: string): boolean {
+  const source = text.trimStart();
+  if (/^```json\s/i.test(source) || /^\{\s*(?:"|}|$)/.test(source)) return true;
+  if (!source.startsWith("[")) return false;
+  if (/^\[\[[^\]\n]+\]\]\(/.test(source)) return false;
+  // A number can also start [03:12] or [1](url). Wait for an array delimiter.
+  return (
+    /^\[\s*(?:["{[\]]|$)/.test(source) ||
+    /^\[\s*(?:true|false|null|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(?:,|\]$)/i.test(source)
+  );
+}
+
 /**
  * Parse only a complete structured assistant payload.
  *

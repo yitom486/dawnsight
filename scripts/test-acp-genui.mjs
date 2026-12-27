@@ -86,9 +86,9 @@ async function evaluate(runtime) {
   createInterface({ input: child.stdout }).on("line", line => {
     const msg = JSON.parse(line);
     if (msg.method === "permission/request") {
-      // Only allow reads of the synthetic transcript, never a generic shell or file tool.
+      // Allow synthetic transcript and display guide reads, never a generic shell or file tool.
       const { requestId, toolCall, params, nonAutoApprovable, securityWarning } = msg.params;
-      const read = /^(?:mcp__)?(?:dawnsight[_:/ .-]+)?dawnsight_(?:get_transcript_window|search_transcript|get_playback_context)$/i;
+      const read = /^(?:mcp__)?(?:dawnsight[_:/ .-]+)?dawnsight_(?:get_transcript_window|search_transcript|get_playback_context|get_display_guide)$/i;
       const namedRead = read.test(toolCall?.name ?? "");
       const mcpTitle = toolCall?.title?.match(/^MCP Tool (dawnsight_\w+)$/)?.[1];
       const allowed = !nonAutoApprovable && !securityWarning && (namedRead || read.test(mcpTitle ?? ""));
@@ -139,9 +139,10 @@ async function evaluate(runtime) {
       return answer;
     };
     const cases = [
-      ["Timeline", "只根据以下虚构故事，不查工具。小雨先在车站捡到一张票，接着找到失主，最后一起赶上末班车。帮我按时间梳理这三个事件。"],
-      ["Compare", "只根据补充设定，比较小雨和阿明在做决定、对待陌生人这两方面的不同。小雨果断又热心，阿明犹豫且戒备。"],
+      ["Timeline", "只根据以下虚构故事，用一张交互时间线卡片梳理事件。小雨先在车站捡到一张票，接着找到失主，最后一起赶上末班车。"],
+      ["Compare", "只根据补充设定，用一张交互对比卡片比较小雨和阿明在做决定、对待陌生人这两方面的不同。小雨果断又热心，阿明犹豫且戒备。"],
       ["VideoMoment", "请用本集字幕工具找到提到雨伞的那句台词，给我能点回去看的原句和时间。"],
+      [null, "请像朋友聊天那样聊聊小雨捡票的事，只用普通文字，不要卡片。"],
       [null, "用一句话解释“末班车”，只要纯文字。"],
     ];
     const results = [];

@@ -18,7 +18,7 @@ import {
 } from "@dawnsight/chat-ui/components/chat/ChatThread";
 import { ChatShell, ChatColumn } from "@dawnsight/chat-ui/components/ChatShell";
 
-import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
+import { normalizeChatAnswer } from "../shortcutOutput";
 import type { ChatTurn } from "../types";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
 import { SaveAnswerNote } from "./SaveAnswerNote";
@@ -50,10 +50,7 @@ function makeDesktopSlots(opts?: {
     renderMarkdown: (markdown, renderOpts) => (
       <ChatMarkdownLazy content={markdown} streaming={renderOpts?.streaming} />
     ),
-    normalizeAnswer: (turn) =>
-      turn.status === "done" && turn.answer
-        ? (normalizeRestoredShortcutOutput(turn.answer)?.answer ?? turn.answer)
-        : turn.answer,
+    normalizeAnswer: normalizeChatAnswer,
     onAssistantAction: opts?.onAssistantAction,
     renderAnnotationProposal: (turn) =>
       turn.annotationProposal && opts?.annotationWorkspace ? (
@@ -113,6 +110,98 @@ describe("ChatShell", () => {
 });
 
 describe("ChatThread", () => {
+  it.each(["streaming", "done"] as const)(
+    "renders leading timestamps and Markdown links while %s",
+    async (status) => {
+      usePlayerStore.setState({ currentFile: null });
+      const turn = makeTurn({
+        id: "timestamp",
+        answer: "[03:12] 从这里开始。[说明](https://example.com)",
+        status,
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatThread turns={[turn]} components={makeDesktopSlots()} />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByTitle("无当前媒体，引用不可验证")).toHaveTextContent("[03:12]");
+      expect(screen.queryByRole("button", { name: "[03:12]" })).toBeNull();
+      // Streaming Markdown animates the label one character at a time.
+      expect(screen.getByRole("link", { name: /^说\s*明$/ })).toHaveAttribute(
+        "href", "https://example.com/",
+      );
+      expect(screen.queryByText("正在整理结构化结果…")).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not swallow an answer starting with a Markdown link", async () => {
+    renderTurn(makeTurn({
+      id: "link",
+      answer: "[说明](https://example.com) 请看这里。",
+      status: "done",
+    }));
+    expect(await screen.findByRole("link", { name: "说明" })).toBeInTheDocument();
+  });
+
+  it.each(["streaming", "done"] as const)(
+    "keeps incomplete tool data out of a %s answer",
+    (status) => {
+      renderTurn(makeTurn({
+        id: "partial",
+        userText: "解释 JSON",
+        answer: '[0,{"details":"内部调试数据"',
+        status,
+      }));
+      expect(screen.queryByText(/内部调试数据/)).toBeNull();
+      expect(screen.queryByText("存为批注")).toBeNull();
+      expect(screen.getByText(status === "streaming"
+        ? "正在整理结构化结果…"
+        : "该结构化结果暂时无法展示，请稍后重试。")).toBeInTheDocument();
+    },
+  );
+
+  it("filters earlier tool payloads independently of the final prose", async () => {
+    const turn = makeTurn({ id: "multi", answer: "本轮回答", status: "done" });
+    render(
+      <ChatThread
+        messages={[
+          { id: "first", role: "agent", text: '{"details":"内部调试数据"}', createdAt: 1, updatedAt: 1 },
+          { id: "between", role: "thought", text: "核对中", createdAt: 2, updatedAt: 2 },
+          { id: "last", role: "agent", text: turn.answer, createdAt: 3, updatedAt: 3 },
+        ]}
+        components={{ ...makeDesktopSlots(), resolveMessageTurn: () => turn }}
+      />,
+    );
+    expect(await screen.findByText("本轮回答")).toBeInTheDocument();
+    expect(await screen.findByText("该结构化结果暂时无法展示，请稍后重试。")).toBeInTheDocument();
+    expect(screen.queryByText(/内部调试数据/)).toBeNull();
+  });
+
+  it("keeps a requested JSON example inert even when it resembles an action", () => {
+    const json = JSON.stringify({
+      kind: "action", label: "跳转", action: { type: "seek", anchor: { startMs: 1000 } },
+    });
+    const { container } = renderTurn(makeTurn({
+      id: "example",
+      userText: "举个 JSON 例子",
+      answer: "```json\n" + json + "\n```",
+      status: "done",
+    }));
+    expect(container.querySelector("pre code")?.textContent).toBe(json);
+    expect(container.querySelector("[data-rich-blocks]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "跳转" })).toBeNull();
+  });
+
+  it("shows a final fallback for an incomplete contract", async () => {
+    renderTurn(makeTurn({
+      id: "incomplete",
+      answer: '{"contract":"chapter_recap.v1","recap":"未完成',
+      status: "done",
+    }));
+    expect(await screen.findByText("该结构化结果暂时无法展示，请稍后重试。")).toBeInTheDocument();
+    expect(screen.queryByText(/chapter_recap\.v1/)).toBeNull();
+  });
+
   it("renders a complete structured answer through the rich block renderer", async () => {
     renderTurn(
       makeTurn({

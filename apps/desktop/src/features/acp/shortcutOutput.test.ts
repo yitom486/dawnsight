@@ -105,6 +105,50 @@ describe("adaptShortcutOutput", () => {
     expect(adaptShortcutOutput("plot_summary", "普通回答")).toBeNull();
   });
 
+  it.each(["[03:12]", "[开场] 到 [结尾]", "{这里是一句旁白}", "[[04:00]](https://example.com)"])(
+    "keeps bracketed prose %s as text",
+    (answer) => {
+      expect(normalizeRestoredShortcutOutput(answer)).toEqual({ answer });
+    },
+  );
+
+  it.each([
+    '[0,{"details":"内部调试数据"',
+    '[true,{"details":"内部调试数据"}]',
+    '[{"toolName":"dawnsight_get_playback_context"}]',
+    '{"result":{"details":"private"}}',
+    '{"data":{"mediaPath":"D:/private.mkv"}}',
+  ])("does not expose unknown payloads: %s", (input) => {
+    expect(normalizeRestoredShortcutOutput(input)).toEqual({
+      answer: "该结构化结果暂时无法展示，请稍后重试。",
+    });
+  });
+
+  it("keeps requested JSON examples distinct from tool and task output", () => {
+    const request = { userText: "给我一个 JSON 示例" };
+    const fence = (json: string) => "```json\n" + json + "\n```";
+    const data = '["开场","结尾"]';
+    expect(normalizeRestoredShortcutOutput(fence(data), request)).toEqual({
+      answer: fence(data), literalJson: data,
+    });
+    expect(normalizeRestoredShortcutOutput(data, request).answer).toContain("暂时无法展示");
+    expect(normalizeRestoredShortcutOutput(fence(data), {
+      ...request, shortcutTaskId: "chapter_recap",
+    }).answer).toContain("暂时无法展示");
+    for (const input of [
+      '{"version":"unknown.v1"}',
+      '{"result":{"det\\u0061ils":"private"}}',
+      '{"dawnsight_get_playback_context":1}',
+      '{"file":"/mnt/media/a.mkv"}',
+      '{"x":"/home/user/private","x":"ok"}',
+      '[{"toolName":"internal"}]',
+    ]) {
+      expect(normalizeRestoredShortcutOutput(fence(input), request)).toEqual({
+        answer: "该结构化结果暂时无法展示，请稍后重试。",
+      });
+    }
+  });
+
   it("re-identifies only allowlisted restored contracts and hides unknown JSON", () => {
     const known = normalizeRestoredShortcutOutput(
       JSON.stringify({

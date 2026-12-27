@@ -175,7 +175,7 @@ export function mapLoadedTranscript(
     if (event.role === "agent") {
       const text = stripAgentEchoes(event.text ?? "");
       if (!text) continue;
-      const restored = normalizeRestoredShortcutOutput(text);
+      const restored = normalizeRestoredShortcutOutput(text, current);
       if (!current) {
         const turn = createTurn(seq, "");
         turn.status = "done";

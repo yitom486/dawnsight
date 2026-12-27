@@ -2412,8 +2412,19 @@ mod tests {
         assert_eq!(without_display_hint("<dawnsight-chat-display>以下是播"), "");
         assert_eq!(without_display_hint("剧情回顾"), "剧情回顾");
         assert_eq!(prepare(PromptKind::Shortcut), plain);
+        // A thread created before the switch to optional guides receives
+        // the updated preference once, without replacing the thread.
+        registry.complete_turn(
+            &session.profile_id,
+            &session.cwd,
+            &session.session_id,
+            Some("previous-card-default"),
+        );
         let (text, revision) = prepare(PromptKind::FreeChat);
         assert!(text.contains(dawnsight_mcp::CHAT_GENUI_GUIDANCE.trim_end()));
+        assert!(text.contains("dawnsight_get_display_guide"));
+        assert!(!text.contains("```"));
+        assert!(!text.contains("回答先用一句话"));
         assert_eq!(prepare(PromptKind::FreeChat).0, text);
         assert_eq!(
             LoadedTurn::new("user", text.clone()).map(|turn| turn.text),

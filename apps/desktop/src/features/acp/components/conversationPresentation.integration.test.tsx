@@ -10,7 +10,7 @@ import {
 
 import type { LoadedTranscriptEvent } from "../api";
 import { mapLoadedTranscript } from "../conversationTranscript";
-import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
+import { normalizeChatAnswer } from "../shortcutOutput";
 import type { ChatTurn } from "../types";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
 
@@ -18,10 +18,7 @@ const DESKTOP_SLOTS: ChatBusinessSlots = {
   renderMarkdown: (markdown, opts) => (
     <ChatMarkdownLazy content={markdown} streaming={opts?.streaming} />
   ),
-  normalizeAnswer: (turn) =>
-    turn.status === "done" && turn.answer
-      ? (normalizeRestoredShortcutOutput(turn.answer)?.answer ?? turn.answer)
-      : turn.answer,
+  normalizeAnswer: normalizeChatAnswer,
 };
 
 function renderTurn(turn: ChatTurn, presentationMode: ChatPresentationMode = "release") {
@@ -42,6 +39,17 @@ beforeAll(async () => {
 });
 
 describe("conversation presentation integration", () => {
+  it("preserves explicitly requested JSON data across history restoration", () => {
+    const json = '[{"title":"初遇","time":"[03:12]"}]';
+    const [turn] = mapLoadedTranscript([
+      { role: "user", text: "请输出 json" },
+      { role: "agent", text: "```json\n" + json + "\n```" },
+    ]);
+    const { container } = renderTurn(turn!);
+    expect(container.querySelector("pre code")?.textContent).toBe(json);
+    expect(container.querySelector("[data-rich-blocks]")).toBeNull();
+  });
+
   it("projects an original-shaped restored transcript into a safe rich card", async () => {
     const originalReplay: LoadedTranscriptEvent[] = [
       {

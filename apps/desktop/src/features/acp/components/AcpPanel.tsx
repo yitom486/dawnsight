@@ -124,7 +124,7 @@ import { ReplayAnswer } from "./ReplayAnswer";
 import { SaveAnswerNote } from "./SaveAnswerNote";
 import { localEvidenceSource, parseChapterEvidence } from "../chapterEvidence";
 import { ComposerModelControls } from "./ComposerModelControls";
-import { normalizeRestoredShortcutOutput } from "../shortcutOutput";
+import { normalizeChatAnswer } from "../shortcutOutput";
 import { useAcpConnection } from "./useAcpConnection";
 import { useHistoryConversation } from "./useHistoryConversation";
 
@@ -1387,10 +1387,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
       renderMarkdown: (markdown: string, opts?: { streaming?: boolean }) => (
         <ChatMarkdownLazy content={markdown} streaming={opts?.streaming} />
       ),
-      normalizeAnswer: (turn: ChatTurn) =>
-        turn.status === "done" && turn.answer
-          ? (normalizeRestoredShortcutOutput(turn.answer)?.answer ?? turn.answer)
-          : turn.answer,
+      normalizeAnswer: normalizeChatAnswer,
       renderStructuredAnswer: (turn: ChatTurn, answer: string) => {
         const evidence = parseChapterEvidence(answer);
         return evidence ? (

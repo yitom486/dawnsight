@@ -1,11 +1,14 @@
 import {
+  looksLikeStructuredJson,
   normalizeAssistantBlocks,
   parseAssistantBlocksText,
   warnJsonShapeOnce,
   type AssistantBlock,
 } from "@dawnsight/chat-ui/assistantBlocks";
 
+import { containsLocalPath } from "@dawnsight/chat-ui/presentationPolicy";
 import type { AcpTaskId } from "./api";
+import type { ChatTurn } from "./types";
 
 type ShortcutOutput = {
   blocks: AssistantBlock[];
@@ -15,6 +18,7 @@ type ShortcutOutput = {
 export type RestoredShortcutOutput = {
   answer: string;
   shortcutTaskId?: AcpTaskId;
+  literalJson?: string;
 };
 
 const FALLBACK_VERSIONS: Record<AcpTaskId, string> = {
@@ -145,10 +149,31 @@ export function adaptShortcutOutput(
   return options?.streaming ? null : fallback(taskId);
 }
 
+export function normalizeChatAnswer(turn: ChatTurn): string | { literalJson: string } {
+  if (turn.status !== "done" || !turn.answer) return turn.answer;
+  const result = normalizeRestoredShortcutOutput(turn.answer, turn);
+  return result.literalJson ? { literalJson: result.literalJson } : result.answer;
+}
+
+// Only for complete, parsed JSON examples. Check every string in the original
+// code, including keys shadowed by duplicate keys and escaped field names.
+function isSafeExample(json: string): boolean {
+  for (const [, token, colon] of json.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/g)) {
+    const text = JSON.parse(token) as string;
+    if (containsLocalPath(text) || /dawnsight_|file:\/\/|\b(?:stderr|stdout)\b/i.test(text)) {
+      return false;
+    }
+    if (
+      colon &&
+      /^(?:contract|version|blocks|jsonrpc|tool.*|_?meta|details|error|isError|structuredContent|.*path|sessionId|resource_link|instructions)$/i.test(text)
+    ) return false;
+  }
+  return true;
+}
+
 /**
  * Rebuild a rich-output identity from a completed persisted answer.
- * Unknown JSON deliberately becomes a business fallback instead of Markdown:
- * restoration must never expose an arbitrary object in a chat bubble.
+ * Unknown payloads must never be shown as ordinary text.
  *
  * 版本注册表只决定“任务身份”，不决定“能不能渲染”：先看通用结构化解析
  * 能不能产出安全块（allowlist 投影），能就直接展示。这样后端发版把契约
@@ -156,13 +181,27 @@ export function adaptShortcutOutput(
  */
 export function normalizeRestoredShortcutOutput(
   answer: string,
+  turn?: Pick<ChatTurn, "userText" | "shortcutTaskId"> | null,
 ): RestoredShortcutOutput {
   const source = answer.trim();
-  if (!looksLikeJson(source)) return { answer };
+  if (!looksLikeStructuredJson(source) && !(turn?.shortcutTaskId && looksLikeJson(source))) {
+    return { answer };
+  }
 
   let value: unknown;
   try {
-    value = JSON.parse(stripJsonFence(source)) as unknown;
+    const json = stripJsonFence(source);
+    value = JSON.parse(json) as unknown;
+    // A standalone fenced example requested in chat is inert code. Bare
+    // envelopes, known contracts and shortcut results keep the usual checks.
+    if (
+      json !== source && turn && !turn.shortcutTaskId && /\bjson\b/i.test(turn.userText) &&
+      !(isRecord(value) && ("contract" in value || "version" in value || "blocks" in value))
+    ) {
+      return isSafeExample(json)
+        ? { answer, literalJson: json }
+        : { answer: "该结构化结果暂时无法展示，请稍后重试。" };
+    }
   } catch {
     return { answer: "该结构化结果暂时无法展示，请稍后重试。" };
   }

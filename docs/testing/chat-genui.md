@@ -1,24 +1,36 @@
 # 自由聊天 GenUI 验证
 
-新建桌面主聊天时，ACP 在首次自由提问中附上[显示规则与 JSONL 示例](../../crates/dawnsight-mcp/src/chat_genui.md)，并只给该会话的 Dawnsight MCP 子进程设置 `DAWNSIGHT_MCP_HOST_CHAT_DISPLAY=1`。握手省去这段重复说明，工具、安全及章节卡的指引照常下发。独立 MCP 和请求恢复的会话保留完整握手，避免依赖可能已经压缩的旧历史。
+普通回答可按问题和用户要求自由组织，无需固定开头或卡片。需要交互内容时，助手可调用普通聊天专用的只读工具 `dawnsight_get_display_guide`。它只接受一个 `kind` 参数，返回对应的说明。查询本身不读取影片、不渲染卡片、不改变播放位置。普通文字回复无需这次工具调用。
 
-后台按会话记录成功发送的显示版本。更新规则会改变版本，已恢复的会话也会在下一次自由聊天时收到新规则。快捷任务及校验重试不追加这段提示。
+| kind | 用途 |
+| --- | --- |
+| `cards` | [时间线、比较和测验等交互组件](../../crates/dawnsight-mcp/src/display_cards.md) |
+| `replay` | [本集回看定位和台词引用](../../crates/dawnsight-mcp/src/display_replay.md)，仍须核对本轮证据，由用户点选播放 |
+| `chapter_recap` | 用户明确要求的章节证据卡，沿用已有章节契约 |
+
+桌面新建主聊天时，ACP 在首次自由提问中附上[简短提示](../../crates/dawnsight-mcp/src/chat_genui.md)。只给该会话的 Dawnsight MCP 子进程设置 `DAWNSIGHT_MCP_HOST_CHAT_DISPLAY=1`，握手省去重复提示，保留取证、权限和防剧透指引。独立 MCP 和请求恢复的会话在握手中保留简短提示。两种方式都不预先注入卡片模板。
+
+后台按会话记录已送达的提示版本。旧会话在下次自由提问时收到更新，历史与标题不展示提示。快捷任务及校验重试不追加这段提示。章节生成、已看问答和字幕工坊仍使用各自的输出契约。
+
+普通回答可以直接以时间戳或 Markdown 链接开头。时间戳需经过媒体校验才能跳转。用户提到 JSON 且助手以独立 JSON 代码块给出示例时，聊天界面可按代码展示通过检查的内容。示例中的操作字段不会触发播放。未识别的裸数据、工具错误和不完整的任务结果仍按原有业务规则处理。
 
 ## 离线回归
 
 ```sh
 node --test scripts/test-acp-genui.test.mjs scripts/test-acp-mcp-tool-priority.test.mjs
-bun run test genUiCatalog.test.tsx
-cargo test -p dawnsight-app --lib acp::
-cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
+(cd apps/desktop && bun run test genUiCatalog.test.tsx ChatThread.test.tsx shortcutOutput.test.ts presentationPolicy.test.ts conversationPresentation.integration.test.tsx)
+cargo test --locked -p dawnsight-app --lib acp::
+cargo test --locked -p dawnsight-app --test native_acp_engine
+cargo test --locked -p dawnsight-mcp --features test-support --test chapter_blackbox_stdio
 ```
+
+Linux 桌面联测使用合成影片和本地模拟助手。前端生产构建和桌面调试构建完成后，在可用的桌面会话中运行 `python3 scripts/test-replay-desktop.py --visual-only`，检查首轮仅包含简短提示、普通文字可见、用户主动回看和返回。无参数运行同一脚本，检查带台词卡片的回看、取消与恢复历史。
 
 ## 真实模型抽查
 
-需要已配置的 ACP 运行时。命令使用临时工作区和虚构字幕，调用真实模型，可能消耗额度并在服务商侧留下测试会话。脚本不会读取本地聊天库。可用 `DAWNSIGHT_ENGINE` 和 `DAWNSIGHT_MCP_COMMAND` 指向现有 sidecar 和当前构建的 MCP 可执行文件。
+此脚本需要另行提供兼容的 ACP sidecar 以及已配置的运行时。用 `DAWNSIGHT_ENGINE` 指向该可执行文件。桌面正常使用内置 Rust 引擎，无需 sidecar。命令使用临时工作区和虚构字幕，调用真实模型，可能消耗额度并在服务商侧留下测试会话。脚本不会读取本地聊天库。可用 `DAWNSIGHT_MCP_COMMAND` 指向当前构建的 MCP 可执行文件。
 
 ```powershell
-node scripts/build-acp-engine.mjs
 cargo build --locked -p dawnsight-mcp --features test-support --bin dawnsight-mcp-stdio-test-server
 $env:DAWNSIGHT_GENUI_E2E = "1"
 bun run test:e2e:acp-genui antigravity-cli
@@ -27,7 +39,7 @@ bun run test:e2e:acp-genui codex-native
 
 在同一新会话里，脚本模拟首轮引导，然后连续提问。只在第一轮附加规则。每个数组按命中数、样本数排列。
 
-- `activation` 统计适合卡片的问题中实际出现围栏的次数。
+- `activation` 统计明确要求卡片或可点击回看的问题中实际出现围栏的次数。
 - `validFormat` 检查已输出围栏的 JSONL 与根节点引用。真实组件渲染由前端测试验证。
 - `correctComponent` 核对 Timeline、Compare 的结构，以及 VideoMoment 的时间和字幕原文。
 - `overuse` 检查明确要求纯文字的短答是否仍包含卡片。

@@ -69,12 +69,18 @@ export function safeToolIdentifierForFields(
   return null;
 }
 
+export function containsLocalPath(text: string): boolean {
+  return (
+    /(?:^|\s)[a-z]:[\\/]/i.test(text) ||
+    /(?:^|\s)\/(?:home|users|tmp|var|etc|opt|mnt|private)\//i.test(text) ||
+    text.includes("\\\\")
+  );
+}
+
 function containsUnsafeTechnicalContent(text: string): boolean {
   const lower = text.toLowerCase();
   if (
-    /(?:^|\s)[a-z]:[\\/]/i.test(text) ||
-    /(?:^|\s)\/(?:home|users|tmp|var|etc|opt|mnt|private)\//i.test(text) ||
-    text.includes("\\\\") ||
+    containsLocalPath(text) ||
     /\bstderr\b|\bstdout\b|\bstack trace\b|\bjson schema\b|\bsystem prompt\b/i.test(
       lower,
     ) ||
@@ -322,6 +328,7 @@ const RELEASE_VERBS = [
   "分析音频信号",
   "定位播放进度",
   "收集章节台词",
+  "查阅展示说明",
   "整理视频章节",
   "获取播放位置",
   "读取剧集信息",
@@ -338,6 +345,9 @@ function releaseToolVerb(
   existingTitle?: string,
 ): string {
   const value = identifier?.toLowerCase() ?? "";
+  if (value.includes("get_display_guide")) {
+    return "查阅展示说明";
+  }
   if (value.includes("query_story")) {
     return "检索剧情档案";
   }
