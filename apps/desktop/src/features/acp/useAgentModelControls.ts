@@ -136,7 +136,7 @@ export function useAgentModelControls({ status, busy, sessionConnected, purpose 
       setSelectionError(null);
       if (!(next.modelId || next.reasoningEffort)) return;
       // A model change may replace the effort dimension. Never send the previous model's effort.
-      const result = await acpSetSessionModel({ modelId: next.modelId || null, reasoningEffort: next.reasoningEffort || null });
+      const result = await acpSetSessionModel({ profileId: activeProfileId, modelId: next.modelId || null, reasoningEffort: next.reasoningEffort || null });
       if (result) queryClient.setQueryData(acpModelCatalogKey(activeProfileId, revision, next.modelId ?? modelId), result);
       await queryClient.invalidateQueries({ queryKey: ["acp-status"] });
     } catch (error) { setSelectionError(errorMessage(error)); }

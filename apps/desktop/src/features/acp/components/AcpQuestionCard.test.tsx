@@ -27,7 +27,7 @@ describe("AcpQuestionCard", () => {
 
   it("blocks empty required fields then sends one typed, correlated response", async () => {
     const done = vi.fn();
-    render(<AcpQuestionCard question={form} onDone={done} />);
+    render(<AcpQuestionCard profileId="codex" question={form} onDone={done} />);
     fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
     expect(invoke).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent("字幕轨");
@@ -36,6 +36,7 @@ describe("AcpQuestionCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
     await waitFor(() => expect(done).toHaveBeenCalledWith("elicit_form"));
     expect(invoke).toHaveBeenCalledWith("acp_respond_elicitation", {
+      profileId: "codex",
       requestId: "elicit_form",
       response: { action: "accept", content: { track: "Japanese", glossary: false } },
     });
@@ -43,15 +44,16 @@ describe("AcpQuestionCard", () => {
 
   it("never opens a URL implicitly and does not open unsupported schemes", async () => {
     const url = { ...form, mode: "url" as const, url: "https://example.org/verify" };
-    const { rerender } = render(<AcpQuestionCard question={url} onDone={vi.fn()} />);
+    const { rerender } = render(<AcpQuestionCard profileId="codex" question={url} onDone={vi.fn()} />);
     expect(openUrl).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "打开链接" }));
     expect(openUrl).toHaveBeenCalledWith("https://example.org/verify");
-    rerender(<AcpQuestionCard question={{ ...url, url: "file:///tmp/private" }} onDone={vi.fn()} />);
+    rerender(<AcpQuestionCard profileId="codex" question={{ ...url, url: "file:///tmp/private" }} onDone={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "打开链接" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "提交回答" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("acp_respond_elicitation", {
+      profileId: "codex",
       requestId: "elicit_form", response: { action: "cancel" },
     }));
   });

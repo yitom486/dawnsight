@@ -12,10 +12,10 @@ import { buildVideoPromptContext } from "./context";
 import type { VideoPromptContext } from "./types";
 
 /** Collect minimal playback context for the current prompt turn. */
-export function useVideoPromptContext(): VideoPromptContext | undefined {
+export function useVideoPromptContext(foreground = true): VideoPromptContext | undefined {
   const path = usePlayerStore((s) => s.currentFile);
   const status = usePlayerStore((s) => s.status);
-  const positionMs = usePlayerStore((s) => s.currentTimeMs);
+  const positionMs = usePlayerStore((s) => foreground ? s.currentTimeMs : 0);
   const durationMs = usePlayerStore((s) => s.durationMs);
   const subtitleChoiceId = useTrackStore((s) => s.subtitleChoiceId);
   const transcriptWindowPreset = useAcpSettingsStore(
@@ -31,7 +31,7 @@ export function useVideoPromptContext(): VideoPromptContext | undefined {
   const onlineQuery = useQuery({
     queryKey: ytdlResolveKey(path),
     queryFn: () => getCachedYtdlResolve(path as string),
-    enabled: mediaReady && /^https?:\/\//i.test(path ?? ""),
+    enabled: foreground && mediaReady && /^https?:\/\//i.test(path ?? ""),
     staleTime: Infinity,
   });
 

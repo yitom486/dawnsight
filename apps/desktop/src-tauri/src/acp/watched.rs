@@ -274,15 +274,7 @@ struct PrivatePrompt {
 }
 
 fn attach_sound(params: &mut Value, opened: &Value, wav: &[u8]) -> Result<(), AcpError> {
-    if opened
-        .pointer("/capabilities/audioPromptSupport")
-        .and_then(Value::as_str)
-        != Some("supported")
-        || opened
-            .pointer("/capabilities/audioPrompts")
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
+    if !super::audio::supported(opened) {
         return Err(AcpError::bad_request(
             "当前助手未确认支持原声，请更换助手或取消原声选项",
         ));

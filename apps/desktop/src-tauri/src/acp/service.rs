@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -106,6 +106,7 @@ pub struct LiveSession {
     pub profile_id: String,
     pub cwd: PathBuf,
     pub model_options: Option<AcpSessionModelOptions>,
+    pub audio_prompts: bool,
     /// Engine generation that owns this session. A respawned engine holds
     /// no client or sessions, so a stale generation invalidates it.
     pub engine_gen: u64,
@@ -129,7 +130,10 @@ pub struct AcpService {
     connected_runtime: Mutex<Option<AgentConnection>>,
     steering: SteeringGate,
     permission_mode: Mutex<PermissionMode>,
-    registry: SessionRegistry,
+    registry: Arc<SessionRegistry>,
+    // The agent's persistent workspace stays unchanged. Its MCP files and
+    // seek inbox are private to this client, even for identical media paths.
+    context_root: Option<tempfile::TempDir>,
     /// Serializes connect/open sequences (connect, new/switch chat, prompt
     /// setup, transcript load). The engine holds a single client: two
     /// concurrent connects disconnect each other and the loser reports a
@@ -141,31 +145,77 @@ pub struct AcpService {
 impl AcpService {
     #[cfg(test)]
     pub(crate) fn with_test_engine(engine: SidecarEngine) -> Self {
+        Self::with_registry(engine, Arc::new(SessionRegistry::in_memory()), None)
+    }
+
+    pub fn new() -> Self {
+        Self::with_registry(
+            SidecarEngine::new(),
+            Arc::new(SessionRegistry::open_default()),
+            None,
+        )
+    }
+
+    pub(super) fn new_profile(&self) -> Result<Self, AcpError> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("dawnsight-chat-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let root = builder
+            .tempdir()
+            .map_err(|e| AcpError::workspace_unavailable(Some(&e.to_string())))?;
+        Ok(Self::with_registry(
+            SidecarEngine::new(),
+            self.registry.clone(),
+            Some(root),
+        ))
+    }
+
+    fn with_registry(
+        engine: SidecarEngine,
+        registry: Arc<SessionRegistry>,
+        context_root: Option<tempfile::TempDir>,
+    ) -> Self {
         Self {
             engine,
             busy: AtomicBool::new(false),
-            cancel: std::sync::Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
             session: Mutex::new(None),
             connected_runtime: Mutex::new(None),
             steering: SteeringGate::default(),
             permission_mode: Mutex::new(PermissionMode::Auto),
-            registry: SessionRegistry::in_memory(),
+            registry,
+            context_root,
             exclusive: Mutex::new(()),
         }
     }
 
-    pub fn new() -> Self {
-        Self {
-            engine: SidecarEngine::new(),
-            busy: AtomicBool::new(false),
-            cancel: std::sync::Arc::new(AtomicBool::new(false)),
-            session: Mutex::new(None),
-            connected_runtime: Mutex::new(None),
-            steering: SteeringGate::default(),
-            permission_mode: Mutex::new(PermissionMode::Auto),
-            registry: SessionRegistry::open_default(),
-            exclusive: Mutex::new(()),
+    pub(crate) fn context_dir(&self, workspace: &Path) -> PathBuf {
+        // resolve_agent_workspace always returns the root or its ws-<hash> slot.
+        match (&self.context_root, workspace.file_name()) {
+            (Some(root), Some(slot)) => root.path().join(slot),
+            (Some(root), None) => root.path().to_owned(),
+            (None, _) => workspace.to_owned(),
         }
+    }
+
+    pub(super) fn reset_cancel(&self) {
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+
+    // Main chat acquires its dispatch guard before preparing the prompt snapshot.
+    // Do not erase a cancellation received during preparation or retry.
+    fn prepare_operation(&self) -> Result<(), AcpError> {
+        if self.context_root.is_none() {
+            self.reset_cancel();
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(AcpError::cancelled());
+        }
+        Ok(())
     }
 
     fn lock_exclusive(&self) -> Result<std::sync::MutexGuard<'_, ()>, AcpError> {
@@ -273,7 +323,10 @@ impl AcpService {
             session_active: false,
             busy: self.busy.load(Ordering::SeqCst),
             session_model_options: None,
+            audio_prompts: false,
             live_profile_id: None,
+            live_session_id: None,
+            live_cwd: None,
         };
         if !super::engine::engine_binary_present() {
             status.message = "ACP 引擎缺失".to_string();
@@ -407,22 +460,41 @@ impl AcpService {
             status.hint =
                 "请先完成对应 Agent 的登录（Codex / Claude / Cursor 等）后重试".to_string();
         }
+        self.apply_live_status(&mut status, profiles);
+        status
+    }
+
+    pub(super) fn apply_live_status(&self, status: &mut AcpStatus, profiles: &AgentProfilesHint) {
+        status.busy = self.is_busy();
         if let Ok(guard) = self.session.lock() {
             if let Some(session) = guard.as_ref() {
                 if session.engine_gen == self.engine.generation()
                     && self.engine.agent_is_available()
                 {
-                    // The live session's owner is reported regardless of the
-                    // requested profile; options stay gated on an exact match.
+                    // Changed launch commands or credentials must not make
+                    // a stale connection appear reusable in the picker.
+                    if let Some(profile) = profiles
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == session.profile_id)
+                    {
+                        if !Self::runtime_for(profile).is_ok_and(|runtime| {
+                            self.has_connection(&runtime, &session.cwd, profile)
+                        }) {
+                            return;
+                        }
+                    }
                     status.live_profile_id = Some(session.profile_id.clone());
-                    if session.profile_id == active_profile_id {
+                    if session.profile_id == status.active_profile_id {
                         status.session_active = true;
+                        status.live_session_id = Some(session.session_id.clone());
+                        status.live_cwd = Some(session.cwd.to_string_lossy().into_owned());
                         status.session_model_options = session.model_options.clone();
+                        status.audio_prompts = session.audio_prompts;
                     }
                 }
             }
         }
-        status
     }
 
     /// Map an engine runtime id to the local agent kind. Unknown future
@@ -462,8 +534,12 @@ impl AcpService {
             Ok(env) => env,
             Err(_) => return Value::Array(Vec::new()),
         };
-        let snapshot_path = env.snapshot_path(workspace, SessionKind::Chat);
-        let _ = env.sync_snapshot(&snapshot_path, settings.vision_capable);
+        let snapshot_path = env.snapshot_path(&self.context_dir(workspace), SessionKind::Chat);
+        if let Err(error) = env.sync_snapshot(&snapshot_path, settings.vision_capable) {
+            // Never expose a stale snapshot when the new capabilities didn't persist.
+            tracing::warn!(%error, "unable to sync chat context, omitting MCP tools");
+            return Value::Array(Vec::new());
+        }
         let servers = env.mcp_servers(
             &snapshot_path,
             SessionKind::Chat,
@@ -663,11 +739,20 @@ impl AcpService {
             &session_id,
             saved_prompt_revision.as_deref(),
         );
+        // A model override may change the input modalities after session/open.
+        let audio_prompts = if selection.is_some() {
+            self.engine
+                .call("session/capabilities", json!({"sessionId":session_id}))
+                .is_ok_and(|caps| super::audio::supported(&caps))
+        } else {
+            super::audio::supported(&result)
+        };
         let session = LiveSession {
             session_id: session_id.clone(),
             profile_id: profile.id.clone(),
             cwd: workspace.to_path_buf(),
             model_options,
+            audio_prompts,
             inject_steering: super::steering::allows_injection(&result),
             engine_gen: self.engine.generation(),
         };
@@ -707,6 +792,7 @@ impl AcpService {
                 .is_some_and(|connection| {
                     connection.as_ref().is_some_and(|key| {
                         key.generation == self.engine.generation()
+                            && key.profile_id == profile.id
                             && &key.runtime == runtime
                             && key.workspace.as_path() == workspace
                             && key.env == profile.env
@@ -758,7 +844,7 @@ impl AcpService {
             return Err(AcpError::busy());
         }
         let _exclusive = self.lock_exclusive()?;
-        self.cancel.store(false, Ordering::SeqCst);
+        self.prepare_operation()?;
         if let Ok(mut guard) = self.permission_mode.lock() {
             *guard = client_settings.permission_mode;
         }
@@ -829,7 +915,7 @@ impl AcpService {
             return Err(AcpError::busy());
         }
         let _exclusive = self.lock_exclusive()?;
-        self.cancel.store(false, Ordering::SeqCst);
+        self.prepare_operation()?;
         if let Ok(mut guard) = self.permission_mode.lock() {
             *guard = client_settings.permission_mode;
         }
@@ -972,7 +1058,7 @@ impl AcpService {
             return Err(AcpError::busy());
         }
         let _exclusive = self.lock_exclusive()?;
-        self.cancel.store(false, Ordering::SeqCst);
+        self.prepare_operation()?;
         if let Ok(mut guard) = self.permission_mode.lock() {
             *guard = client_settings.permission_mode;
         }
@@ -1038,6 +1124,7 @@ impl AcpService {
             client_settings,
             profiles,
             kind,
+            None,
             |_, _| Ok((text, images)),
             on_event,
         )
@@ -1054,6 +1141,7 @@ impl AcpService {
         client_settings: AcpClientSettings,
         profiles: AgentProfilesHint,
         kind: PromptKind,
+        recording: Option<super::audio::ChatRecording>,
         prepare: impl FnOnce(
             &AcpClientSettings,
             &AtomicBool,
@@ -1065,7 +1153,7 @@ impl AcpService {
     {
         let _guard = self.lock_busy()?;
         let _exclusive = self.lock_exclusive()?;
-        self.cancel.store(false, Ordering::SeqCst);
+        self.prepare_operation()?;
         if let Ok(mut guard) = self.permission_mode.lock() {
             *guard = client_settings.permission_mode;
         }
@@ -1088,6 +1176,11 @@ impl AcpService {
             });
         let session = match live {
             Some(session) => session,
+            None if recording.is_some() => {
+                return Err(AcpError::bad_request(
+                    "录音所属的对话已断开，请重连后重新录音",
+                ))
+            }
             None => {
                 self.drop_live_session();
                 self.ensure_runtime_connected(&runtime, &workspace, &profile, &mut on_event)?;
@@ -1116,6 +1209,9 @@ impl AcpService {
         if self.cancel.load(Ordering::SeqCst) {
             return Err(AcpError::cancelled());
         }
+        let audio = recording
+            .map(|recording| recording.into_block(&session))
+            .transpose()?;
         let input = prepare(&client_settings, &self.cancel);
         if self.cancel.load(Ordering::SeqCst) {
             return Err(AcpError::cancelled());
@@ -1135,16 +1231,16 @@ impl AcpService {
             .name("acp-engine-prompt".into())
             .spawn(move || {
                 let _updates = updates;
-                engine.request_cancellable(
-                    "session/prompt",
-                    json!({
-                        "sessionId": session_id,
-                        "promptText": text,
-                        "timeoutMs": PROMPT_TIMEOUT_MS,
-                        "images": images_param,
-                    }),
-                    &cancel_flag,
-                )
+                let mut params = json!({
+                    "sessionId": session_id,
+                    "promptText": text,
+                    "timeoutMs": PROMPT_TIMEOUT_MS,
+                    "images": images_param,
+                });
+                if let Some(block) = audio {
+                    params["blocks"] = Value::Array(vec![block]);
+                }
+                engine.request_cancellable("session/prompt", params, &cancel_flag)
             })
             .map_err(|_| AcpError::internal(Some("spawn prompt worker failed")))?;
 
@@ -1316,15 +1412,22 @@ impl AcpService {
             decision: "auto".to_string(),
         });
         let engine = self.engine.clone();
+        let generation = engine.generation();
+        let cancel = self.cancel.clone();
         std::thread::Builder::new()
             .name("acp-permission-auto".into())
             .spawn(move || {
-                let _ = engine.call(
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let _ = engine.request_on_generation(
                     "permission/respond",
                     json!({
                         "requestId": request_id,
                         "outcome": { "outcome": "selected", "optionId": option_id },
                     }),
+                    Duration::from_secs(5),
+                    generation,
                 );
             })
             .ok();
@@ -1370,10 +1473,11 @@ impl AcpService {
         self.cancel.store(true, Ordering::SeqCst);
         if let Ok(guard) = self.session.lock() {
             if let Some(session) = guard.as_ref() {
-                let _ = self.engine.request(
+                let _ = self.engine.request_on_generation(
                     "session/cancel",
                     json!({ "sessionId": session.session_id }),
                     Duration::from_secs(3),
+                    session.engine_gen,
                 );
             }
         }
@@ -1392,7 +1496,7 @@ impl AcpService {
 
     pub fn close_session_for_shutdown(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        self.engine.shutdown();
+        self.engine.retire();
         self.drop_live_session();
     }
 
@@ -1407,14 +1511,19 @@ impl AcpService {
         request_id: &str,
         option_id: Option<String>,
     ) -> Result<(), AcpError> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(AcpError::bad_request("该权限请求已失效或不存在"));
+        }
         let outcome = match option_id.filter(|id| !id.trim().is_empty()) {
             Some(id) => json!({ "outcome": "selected", "optionId": id }),
             None => json!({ "outcome": "cancelled" }),
         };
         self.engine
-            .call(
+            .request_on_generation(
                 "permission/respond",
                 json!({ "requestId": request_id, "outcome": outcome }),
+                Duration::from_secs(5),
+                self.engine.generation(),
             )
             .map(|_| ())
             .map_err(|_| AcpError::bad_request("该权限请求已失效或不存在"))
@@ -1489,6 +1598,7 @@ impl AcpService {
             _ => false,
         };
         if !valid
+            || self.cancel.load(Ordering::SeqCst)
             || !request_id.starts_with("elicit_")
             || request_id.len() > 128
             || response.to_string().len() > 16 * 1024
@@ -1697,7 +1807,7 @@ impl AcpService {
         }
         let _guard = self.lock_busy()?;
         let _exclusive = self.lock_exclusive()?;
-        self.cancel.store(false, Ordering::SeqCst);
+        self.prepare_operation()?;
         let engine_gen = self.engine.generation();
         let live = self
             .session
@@ -1714,13 +1824,15 @@ impl AcpService {
             }
         }
         let workspace = resolve_agent_workspace(cwd.as_deref())?;
-        let mcp_servers = self.mcp_servers_for(
-            &workspace,
-            &AcpClientSettings {
-                allow_video_clips: Some(false),
-                ..Default::default()
-            },
-        );
+        if live.cwd != workspace
+            || !self
+                .registry
+                .owns_in_workspace(&live.profile_id, &workspace, session_id)
+        {
+            return Err(AcpError::bad_request("该对话不属于当前助手或工作区"));
+        }
+        // A transcript replay only needs text. It must not publish new tools
+        // or change the live prompt's media context or vision permission.
         let (updates, rx) = self.engine.updates();
         let engine = self.engine.clone();
         let params = json!({
@@ -1728,7 +1840,7 @@ impl AcpService {
             "params": {
                 "sessionId": session_id,
                 "cwd": workspace.to_string_lossy(),
-                "mcpServers": mcp_servers,
+                "mcpServers": [],
             },
         });
         let worker = std::thread::Builder::new()
@@ -1811,6 +1923,7 @@ impl AcpService {
     where
         F: FnMut(AcpEvent),
     {
+        let _exclusive = self.lock_exclusive()?;
         let session_id = self.live_session_id()?;
         let mut latest = self.session.lock().ok().and_then(|session| {
             session
@@ -1825,7 +1938,7 @@ impl AcpService {
                 "session/set_config",
                 json!({ "sessionId": session_id, "configId": latest.as_ref().map(super::config::model_config_id).unwrap_or("model"), "value": id }),
             )?;
-            latest = Some(super::config::response_options(&response)?);
+            latest = Some(self.apply_session_options(&response)?);
         }
         if let Some(effort) = reasoning_effort
             .as_deref()
@@ -1846,7 +1959,7 @@ impl AcpService {
                     "value": effort,
                 }),
             )?;
-            latest = Some(super::config::response_options(&response)?);
+            latest = Some(self.apply_session_options(&response)?);
         }
         let mut latest = latest.ok_or_else(|| AcpError::protocol(Some("no model options")))?;
         // Fill gaps the engine omits (it only returns what changed).
@@ -1874,6 +1987,7 @@ impl AcpService {
     where
         F: FnMut(AcpEvent),
     {
+        let _exclusive = self.lock_exclusive()?;
         let config_id = config_id.trim().to_string();
         if config_id.is_empty() {
             return Err(AcpError::bad_request("配置项 id 不能为空"));
@@ -1893,9 +2007,14 @@ impl AcpService {
             "session/set_config",
             json!({ "sessionId": session_id, "configId": config_id, "value": parsed }),
         )?;
-        let options = super::config::response_options(&response)?;
+        self.apply_session_options(&response)
+    }
+
+    fn apply_session_options(&self, response: &Value) -> Result<AcpSessionModelOptions, AcpError> {
+        let options = super::config::response_options(response)?;
         if let Ok(mut guard) = self.session.lock() {
             if let Some(session) = guard.as_mut() {
+                session.audio_prompts = super::audio::supported(response);
                 session.model_options = Some(options.clone());
             }
         }
@@ -2313,6 +2432,57 @@ mod tests {
         assert_eq!(prepare(PromptKind::FreeChat), plain);
     }
 
+    #[test]
+    fn only_canonical_audio_for_the_selected_live_model_is_accepted() {
+        use crate::acp::audio::ChatRecording;
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use dawnsight_media::alhazen_audio::encode_wav_pcm16_mono;
+        let mut session = ghost_session();
+        session.model_options = Some(AcpSessionModelOptions {
+            current_model_id: Some("voice-model".into()),
+            ..Default::default()
+        });
+        let wav = encode_wav_pcm16_mono(&[0.125; 4000], 16000).unwrap();
+        let recording = || ChatRecording {
+            data: STANDARD.encode(&wav),
+            session_id: "ghost".into(),
+            model_id: Some("voice-model".into()),
+        };
+        assert!(recording().into_block(&session).is_err());
+        session.audio_prompts = true;
+        let accepted = recording().into_block(&session).unwrap();
+        assert_eq!(
+            accepted,
+            json!({
+                "type": "audio", "mimeType": "audio/wav", "data": STANDARD.encode(&wav)
+            })
+        );
+        for rejected in [
+            ChatRecording {
+                data: "not audio".into(),
+                ..recording()
+            },
+            ChatRecording {
+                data: STANDARD.encode(b"RIFF"),
+                ..recording()
+            },
+            ChatRecording {
+                session_id: "old".into(),
+                ..recording()
+            },
+            ChatRecording {
+                model_id: Some("other".into()),
+                ..recording()
+            },
+            ChatRecording {
+                model_id: None,
+                ..recording()
+            },
+        ] {
+            assert!(rejected.into_block(&session).is_err());
+        }
+    }
+
     fn ghost_session() -> LiveSession {
         LiveSession {
             session_id: "ghost".to_string(),
@@ -2320,6 +2490,7 @@ mod tests {
             cwd: PathBuf::from("C:\\ghost"),
             model_options: None,
             inject_steering: false,
+            audio_prompts: false,
             // Never-spawned engine sits at generation 0; any recorded
             // session from a dead engine is stale by construction.
             engine_gen: u64::MAX,
@@ -2539,6 +2710,7 @@ mod tests {
             cwd: ws_a.clone(),
             model_options: None,
             inject_steering: false,
+            audio_prompts: false,
             engine_gen: 1,
         };
 

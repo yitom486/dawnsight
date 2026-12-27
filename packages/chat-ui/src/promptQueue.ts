@@ -23,10 +23,10 @@ export function createQueuedPrompt(
 }
 
 /** Append to the end of the queue (FIFO). */
-export function enqueuePrompt(
-  queue: QueuedPrompt[],
-  item: QueuedPrompt,
-): QueuedPrompt[] {
+export function enqueuePrompt<T extends QueuedPrompt>(
+  queue: T[],
+  item: T,
+): T[] {
   if (!item.text && !(item.images && item.images.length > 0)) return queue;
   return [...queue, item];
 }
@@ -35,18 +35,18 @@ export function enqueuePrompt(
  * Barge-in: replace the queue with a single next prompt.
  * Caller should also cancel the in-flight turn.
  */
-export function bargeInPrompt(
-  _queue: QueuedPrompt[],
-  item: QueuedPrompt,
-): QueuedPrompt[] {
+export function bargeInPrompt<T extends QueuedPrompt>(
+  _queue: T[],
+  item: T,
+): T[] {
   if (!item.text && !(item.images && item.images.length > 0)) return [];
   return [item];
 }
 
-export function removeQueuedPrompt(
-  queue: QueuedPrompt[],
+export function removeQueuedPrompt<T extends QueuedPrompt>(
+  queue: T[],
   id: string,
-): QueuedPrompt[] {
+): T[] {
   return queue.filter((item) => item.id !== id);
 }
 
@@ -55,9 +55,9 @@ export function clearPromptQueue(): QueuedPrompt[] {
 }
 
 /** Take the head item; returns null if empty. */
-export function dequeuePrompt(queue: QueuedPrompt[]): {
-  next: QueuedPrompt | null;
-  rest: QueuedPrompt[];
+export function dequeuePrompt<T extends QueuedPrompt>(queue: T[]): {
+  next: T | null;
+  rest: T[];
 } {
   if (queue.length === 0) {
     return { next: null, rest: queue };

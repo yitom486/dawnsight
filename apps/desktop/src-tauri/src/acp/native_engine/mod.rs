@@ -28,6 +28,7 @@ struct Shared {
     shared: Arc<WorkerShared>,
     worker: Mutex<Option<WorkerHandle>>,
     alive: AtomicBool,
+    retired: AtomicBool,
     gen: AtomicU64,
 }
 
@@ -43,6 +44,7 @@ impl NativeEngine {
                 shared: Arc::new(WorkerShared::new()),
                 worker: Mutex::new(None),
                 alive: AtomicBool::new(false),
+                retired: AtomicBool::new(false),
                 gen: AtomicU64::new(0),
             }),
         }
@@ -75,6 +77,11 @@ impl NativeEngine {
             .worker
             .lock()
             .map_err(|_| AcpError::internal(Some("native engine mutex poisoned")))?;
+        // A profile close must also cover calls that were preparing their
+        // request before shutdown and still hold an engine clone.
+        if self.inner.retired.load(Ordering::SeqCst) {
+            return Err(AcpError::cancelled());
+        }
         if let Some(worker) = guard.as_ref() {
             if !worker.tx.is_closed() && self.is_alive() {
                 return Ok(());
@@ -150,6 +157,9 @@ impl NativeEngine {
         timeout: Duration,
         expected_generation: Option<u64>,
     ) -> Result<Value, AcpError> {
+        if self.inner.retired.load(Ordering::SeqCst) {
+            return Err(AcpError::cancelled());
+        }
         if expected_generation.is_some_and(|g| g != self.generation()) {
             return Err(AcpError::protocol(Some("acp-engine generation changed")));
         }
@@ -266,6 +276,11 @@ impl NativeEngine {
         }
     }
 
+    pub(crate) fn retire(&self) {
+        self.inner.retired.store(true, Ordering::SeqCst);
+        self.shutdown();
+    }
+
     pub(crate) fn shutdown(&self) {
         self.inner.shared.clear_pending();
         let worker = self
@@ -294,5 +309,22 @@ impl NativeEngine {
             }
         }
         self.update_sink().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_chat_engine_cannot_be_restarted_by_an_outstanding_clone() {
+        let engine = NativeEngine::new();
+        engine.ensure_running().unwrap();
+        let stale = engine.clone();
+        let generation = engine.generation();
+        engine.retire();
+        assert!(stale.ensure_running().is_err());
+        assert!(!stale.agent_is_available());
+        assert_eq!(stale.generation(), generation);
     }
 }

@@ -419,6 +419,14 @@ def verify_visual(home):
     marker = home / "four-jpegs"
     if not marker.is_file():
         raise RuntimeError("ACP peer did not receive four valid JPEGs")
+    # One initialize plus one turn/start. Neither model discovery nor the
+    # refused first question should create another thread or submit a turn.
+    calls = (home / "agent-calls").stat().st_size
+    if calls != 2:
+        raise RuntimeError(f"Expected one initialization and one visual turn, got {calls} calls")
+    if any(home.glob("dawnsight-chat-*")):
+        raise RuntimeError("Private chat context survived shutdown")
+    print("check one assistant initialization, one turn and released chat files", flush=True)
     intervals = json.loads(marker.read_text())
     database = home / "data/dawnsight/dawnsight.sqlite3"
     connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)

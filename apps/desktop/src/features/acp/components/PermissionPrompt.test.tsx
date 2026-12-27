@@ -34,6 +34,7 @@ describe("Montree approval queue", () => {
       session.requestPermission(request(id), "local");
     const view = () => (
       <PermissionPrompt
+        profileId="local"
         queue={session.getPermissionQueue("local")}
         onDone={session.clearPermission}
       />
@@ -54,7 +55,7 @@ describe("Montree approval queue", () => {
     fireEvent.click(allow);
     fireEvent.click(allow);
     expect(respond).toHaveBeenCalledTimes(1);
-    expect(respond).toHaveBeenCalledWith("two", "allow-two");
+    expect(respond).toHaveBeenCalledWith("two", "allow-two", "local");
     expect(
       screen
         .getByRole("button", { name: "上一条待审批请求" })
@@ -72,7 +73,7 @@ describe("Montree approval queue", () => {
     respond.mockResolvedValueOnce(undefined);
     fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
     await waitFor(() => expect(session.getPendingPermission()).toBeNull());
-    expect(respond).toHaveBeenLastCalledWith("one", "deny-one");
+    expect(respond).toHaveBeenLastCalledWith("one", "deny-one", "local");
   });
 
   it("promotes the next request and discards the queue on profile change and disconnect", () => {

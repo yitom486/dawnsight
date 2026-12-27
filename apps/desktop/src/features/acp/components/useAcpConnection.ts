@@ -18,7 +18,7 @@ import { syncTurnIdSeq, type SystemNotice } from "@dawnsight/chat-ui/chatTurns";
 import { resumeOutcomeNotice } from "@dawnsight/chat-ui/conversationContext";
 import { profilesHintFromStore } from "@dawnsight/chat-ui/defaultAgentProfiles";
 
-import { acpClose, acpConnect, acpNewChat, acpSwitchSession } from "../api";
+import { acpConnect, acpNewChat, acpSwitchSession } from "../api";
 import type {
   AcpConnectionState,
   AcpEvent,
@@ -30,7 +30,6 @@ import type {
 import {
   clearPersistedSessionHintFor,
   persistSessionHintFor,
-  readChatRestore,
   type ChatRestoreSnapshot,
 } from "../chatRestore";
 import { mapLoadedTranscript } from "../conversationTranscript";
@@ -48,10 +47,14 @@ export function firstUserTextOf(turns: ChatTurn[]): string | null {
 
 export type UseAcpConnectionInput = {
   queryClient: QueryClient;
+  activeProfileId: string;
+  foreground: boolean;
   sessionCwd: string | undefined;
   profilesSig: string;
   available: boolean;
   sessionActive: boolean;
+  liveSessionId?: string | null;
+  liveCwd?: string | null;
   statusLoading: boolean;
   promptBusy: boolean;
   turnsRef: { current: ChatTurn[] };
@@ -77,10 +80,14 @@ export type UseAcpConnectionInput = {
 export function useAcpConnection(input: UseAcpConnectionInput) {
   const {
     queryClient,
+    activeProfileId,
+    foreground,
     sessionCwd,
     profilesSig,
     available,
     sessionActive,
+    liveSessionId,
+    liveCwd,
     statusLoading,
     promptBusy,
     turnsRef,
@@ -98,7 +105,6 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     stopScroll,
   } = input;
 
-  const activeProfileId = useAcpProfilesStore((s) => s.activeProfileId);
   const setSavedSessionFor = useAcpSessionStore((s) => s.setSavedSessionFor);
   const clearSavedSessionFor = useAcpSessionStore(
     (s) => s.clearSavedSessionFor,
@@ -107,7 +113,9 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
   const [connectionState, setConnectionState] =
     useState<AcpConnectionState>("idle");
   const [connectAttempt, setConnectAttempt] = useState(0);
-  const prevConnectKeyRef = useRef<string | null>(null);
+  const attached = useRef<{ key: string; observed: boolean } | null>(null);
+  const generation = useRef(0);
+  const confirmedScope = useRef<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [lastSessionResolution, setLastSessionResolution] = useState<{
     outcome: ResumeOutcome | "fresh";
@@ -162,16 +170,13 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     persistSessionHintFor(owner, snapshot);
     return true;
   };
-  // 画像切换 epoch：运行中切换画像时记下目标画像，connect effect 认领后
-  // 必走“先关旧、再连新”，不再信任 sessionActive 快捷返回。
-  const switchEpochRef = useRef<{ profileId: string } | null>(null);
-
   const connectKey = `${activeProfileId}:${profilesSig}:${sessionCwd ?? ""}`;
 
   // 后端每次落定会话都会发 sessionSaved：无条件记录，供工具栏常驻显示。
   const handleSessionSaved = (
     event: Extract<AcpEvent, { type: "sessionSaved" }>,
   ) => {
+    if (event.profileId !== activeProfileId) return;
     const expectedSessionId = resumeExpectedSessionIdRef.current;
     const shortId = event.sessionId.slice(0, 8);
     if (expectedSessionId) {
@@ -294,6 +299,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
 
   const newChatMutation = useMutation({
     mutationFn: async (options?: { preserveTurns?: boolean }) => {
+      generation.current += 1;
       const preserveTurns = options?.preserveTurns ?? false;
       const profileState = useAcpProfilesStore.getState();
       const settings = clientSettingsFromStore(useAcpSettingsStore.getState());
@@ -304,14 +310,14 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       // 新建对话只清当前 agent 自家键的 hint，别家的续聊不受影响。
       // B3：内存清完后 void 删 DB hint（失败留队重试）。失败回填见 onError。
       clearedHintRef.current = {
-        owner: profileState.activeProfileId,
+        owner: activeProfileId,
         hint:
           useAcpSessionStore.getState().savedSessionFor(
-            profileState.activeProfileId,
+            activeProfileId,
           ) ?? null,
       };
-      clearSavedSessionFor(profileState.activeProfileId);
-      clearPersistedSessionHintFor(profileState.activeProfileId);
+      clearSavedSessionFor(activeProfileId);
+      clearPersistedSessionHintFor(activeProfileId);
       if (!preserveTurns) {
         setTurns([]);
         setNotices([]);
@@ -328,21 +334,23 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       await acpNewChat(
         handleConnectionEvent,
         {
-          profileId: profileState.activeProfileId,
+          profileId: activeProfileId,
           cwd: sessionCwd,
           clientSettings: settings,
           profiles: profilesHintFromStore(
-            profileState.activeProfileId,
+            activeProfileId,
             profileState.profiles,
           ),
         },
       );
     },
     onSuccess: async () => {
+      confirmedScope.current = connectKey;
+      attached.current = { key: connectKey, observed: false };
       setConnectionState("connected");
       setProgress(null);
       progressOwnerRef.current = null;
-      await queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+      await queryClient.invalidateQueries({ queryKey: ["acp-status", activeProfileId] });
     },
     onError: (error) => {
       const cleared = clearedHintRef.current;
@@ -366,6 +374,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     mutationFn: async (options: {
       savedSession: SavedSessionHint | null;
     }) => {
+      generation.current += 1;
       setLastSessionResolution(null);
       setSessionBanner(null);
       const profileState = useAcpProfilesStore.getState();
@@ -375,7 +384,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       // 失败回填见 onError：回填的是清掉之前的旧 hint（目标 hint 本来就不在
       // store 里，回填它等于没修）。
       const hintOwner =
-        options.savedSession?.profileId ?? profileState.activeProfileId;
+        options.savedSession?.profileId ?? activeProfileId;
       clearedHintRef.current = {
         owner: hintOwner,
         hint:
@@ -389,22 +398,24 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       await acpSwitchSession(
         handleConnectionEvent,
         {
-          profileId: profileState.activeProfileId,
+          profileId: activeProfileId,
           cwd: sessionCwd,
           savedSession: options.savedSession,
           clientSettings: settings,
           profiles: profilesHintFromStore(
-            profileState.activeProfileId,
+            activeProfileId,
             profileState.profiles,
           ),
         },
       );
     },
     onSuccess: async () => {
+      confirmedScope.current = connectKey;
+      attached.current = { key: connectKey, observed: false };
       setConnectionState("connected");
       setProgress(null);
       progressOwnerRef.current = null;
-      await queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+      await queryClient.invalidateQueries({ queryKey: ["acp-status", activeProfileId] });
     },
     onError: (error) => {
       // 切失败回填切之前的旧 hint（见 mutationFn 的 clearedHintRef），不是
@@ -427,154 +438,79 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
 
   const switchingSession = switchSessionMutation.isPending;
 
-  // 换 Agent = 换世界后的记账重置（原 AcpPanel 内 activeProfileId effect）。
-  const lastResetProfileRef = useRef<string | null>(null);
+  // A mounted controller owns one profile. Changing the visible panel must
+  // neither tear down an in-flight connect nor steal its event callback.
   useEffect(() => {
-    if (lastResetProfileRef.current === null) {
-      // 首挂载不清：继承落盘 hint（重启自动 resume 用）；只有运行中切换才算换世界。
-      lastResetProfileRef.current = activeProfileId;
-      return;
-    }
-    if (lastResetProfileRef.current === activeProfileId) return;
-    lastResetProfileRef.current = activeProfileId;
-    // 换世界 epoch：connect effect 认领（见下方），本次切换必走关旧连新。
-    switchEpochRef.current = { profileId: activeProfileId };
-    setConnectionState("connecting");
-    const switchName =
-      useAcpProfilesStore
-        .getState()
-        .profiles.find((profile) => profile.id === activeProfileId)?.name ??
-      activeProfileId;
-    setProgress(`正在切换到 ${switchName}…`);
-    setLastSessionResolution(null);
-    setSessionBanner(null);
-    resumeNoticePendingRef.current = false;
-    // 只重置本轮记账：目标世界的对账基线重新 seed，各 profile hint 一律保留。
-    const snapshot = readChatRestore(activeProfileId);
-    restoreRef.current = snapshot
-      ? {
-          sessionId:
-            useAcpSessionStore.getState().savedSessionFor(activeProfileId)
-              ?.sessionId ?? null,
-          turnCount: snapshot.turns.length,
-        }
-      : null;
-    resumeExpectedSessionIdRef.current = null;
-    transcriptLoadSeqRef.current += 1;
-  }, [activeProfileId]);
+    return () => {
+      generation.current += 1;
+      attached.current = null;
+    };
+  }, [connectKey]);
 
   useEffect(() => {
-    if (prevConnectKeyRef.current !== connectKey) {
-      prevConnectKeyRef.current = connectKey;
-      // 画像切换由 epoch 流显式关旧：这里再关会和新 spawn 并发，误杀新进程。
-      if (switchEpochRef.current) return;
-      if (sessionActive && !promptBusy) {
-        void acpClose().then(() =>
-          queryClient.invalidateQueries({ queryKey: ["acp-status"] }),
-        );
-      }
-    }
-  }, [connectKey, sessionActive, promptBusy, queryClient]);
-
-  useEffect(() => {
-    if (statusLoading) return;
-
-    const profileState = useAcpProfilesStore.getState();
-    // 切换 epoch 认领：只有目标画像是当前画像才认领，认领即清掉。
-    const switchEpoch = switchEpochRef.current;
-    const isSwitchTarget =
-      switchEpoch !== null &&
-      switchEpoch.profileId === profileState.activeProfileId;
-    if (isSwitchTarget) {
-      switchEpochRef.current = null;
-    }
-
+    if (!foreground || statusLoading || promptBusy || newChatMutation.isPending || switchingSession) return;
     if (!available) {
       setConnectionState("unavailable");
+      attached.current = null;
       return;
     }
-
-    if (promptBusy) return;
-
-    if (newChatMutation.isPending) return;
-
-    if (switchingSession) return;
-
-    // sessionActive 为 true 只在“当前画像有活会话”时才算已连接；
-    // 切换目标无条件走关旧连新，旧 Agent 还活着也不能短路。
-    if (sessionActive && !isSwitchTarget) {
+    if (sessionActive && (confirmedScope.current === null || confirmedScope.current === connectKey)) {
+      // The WebView can be restored while the native client is still alive.
+      // Rebind a missing hint only on first attachment, never during a switch.
+      if (confirmedScope.current === null && liveSessionId && liveCwd &&
+          !useAcpSessionStore.getState().savedSessionFor(activeProfileId)) {
+        const hint = { profileId: activeProfileId, sessionId: liveSessionId, cwd: liveCwd };
+        setSavedSessionFor(activeProfileId, hint);
+        persistSessionHintFor(activeProfileId, hint);
+      }
+      confirmedScope.current = connectKey;
+      attached.current = { key: connectKey, observed: true };
       setConnectionState("connected");
       return;
     }
-
-    let cancelled = false;
+    // A positive status followed by a negative one means the process was
+    // lost. An initial negative reply may simply predate a successful open.
+    if (attached.current?.observed) {
+      attached.current = null;
+      setConnectionState("idle");
+    }
+    if (attached.current?.key === connectKey) return;
+    const owner = ++generation.current;
+    attached.current = { key: connectKey, observed: false };
     setConnectionState("connecting");
     setProgress("正在连接 Agent…");
-
-    const settings = clientSettingsFromStore(useAcpSettingsStore.getState());
-    const session = useAcpSessionStore.getState();
-    // 只在发起连接时读取 hint。sessionSaved 会写回新对象，订阅它会与历史加载并发重连。
-    // 记下这次 connect 带没带 resume hint：sessionSaved 落定时做一次新旧对账。
-    resumeAttemptedRef.current = session.savedSessionFor(
-      profileState.activeProfileId,
-    );
-    const connectArgs = {
-      profileId: profileState.activeProfileId,
+    const hint = useAcpSessionStore.getState().savedSessionFor(activeProfileId);
+    resumeAttemptedRef.current = hint;
+    const args = {
+      profileId: activeProfileId,
       cwd: sessionCwd,
-      savedSession: session.savedSessionFor(profileState.activeProfileId),
-      clientSettings: settings,
-      profiles: profilesHintFromStore(
-        profileState.activeProfileId,
-        profileState.profiles,
-      ),
+      savedSession: hint,
+      clientSettings: clientSettingsFromStore(useAcpSettingsStore.getState()),
+      profiles: profilesHintFromStore(activeProfileId, useAcpProfilesStore.getState().profiles),
     };
 
-    const runConnect = async () => {
-      if (isSwitchTarget) {
-        // 关旧连新同一条流里串行：关失败（本就无旧可关）不阻断，直接连新。
-        try {
-          await acpClose();
-        } catch {
-          // 旧会话本就不存在：直接连新。
-        }
-        if (cancelled) return;
-      }
-      try {
-        await acpConnect((event: AcpEvent) => {
-          if (cancelled) return;
-          handleConnectionEvent(event);
-        }, connectArgs);
-        if (cancelled) return;
-        setConnectionState("connected");
-        setProgress(null);
-        await queryClient.invalidateQueries({ queryKey: ["acp-status"] });
-      } catch (error) {
-        if (cancelled) return;
-        setConnectionState("error");
-        setProgress(null);
-        pushSystem(errorMessage(error));
-      }
-    };
-    void runConnect();
-
-    return () => {
-      cancelled = true;
-    };
+    void acpConnect((event) => {
+      if (generation.current === owner) handleConnectionEvent(event);
+    }, args).then(() => {
+      if (generation.current !== owner) return;
+      confirmedScope.current = connectKey;
+      setConnectionState("connected");
+      setProgress(null);
+      void queryClient.invalidateQueries({ queryKey: ["acp-status", activeProfileId] });
+    }).catch((error) => {
+      if (generation.current !== owner) return;
+      setConnectionState("error");
+      setProgress(null);
+      pushSystem(errorMessage(error));
+    });
   }, [
-    available,
-    promptBusy,
-    connectAttempt,
-    connectKey,
-    queryClient,
-    sessionActive,
-    sessionCwd,
-    setSavedSessionFor,
-    statusLoading,
-    newChatMutation.isPending,
+    activeProfileId, foreground, available, promptBusy, connectAttempt, connectKey,
+    queryClient, sessionActive, liveSessionId, liveCwd, setSavedSessionFor, sessionCwd, statusLoading, newChatMutation.isPending,
     switchingSession,
   ]);
 
   const handleReconnect = () => {
+    attached.current = null;
     setConnectAttempt((attempt) => attempt + 1);
   };
 

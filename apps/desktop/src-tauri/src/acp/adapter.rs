@@ -258,9 +258,8 @@ pub fn write_prompt_snapshot(
 }
 
 /// Record session capabilities.
-pub fn sync_mcp_capabilities(cwd_hint: Option<&str>, vision_capable: bool) -> Result<(), AcpError> {
-    let workspace = super::workspace::resolve_agent_workspace(cwd_hint)?;
-    let path = snapshot_path_for_cwd(&workspace);
+pub fn sync_mcp_capabilities(context_dir: &Path, vision_capable: bool) -> Result<(), AcpError> {
+    let path = snapshot_path_for_cwd(context_dir);
     sync_snapshot_capabilities(&path, vision_capable)
         .map_err(|details| AcpError::internal(Some(&details)))
 }

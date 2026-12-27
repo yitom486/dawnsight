@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { AgentProfileInput, AgentProfileStatus } from "./types";
 import { mergeProfiles, useAcpProfilesStore } from "./acpProfilesStore";
+import { useAcpSettingsStore } from "./acpSettingsStore";
 
 beforeEach(() => {
   localStorage.clear();
-  useAcpProfilesStore.setState({ activeProfileId: "codex", profiles: [] });
+  useAcpProfilesStore.setState(useAcpProfilesStore.getInitialState());
+  useAcpSettingsStore.setState(useAcpSettingsStore.getInitialState());
 });
 
 describe("switchActiveProfileId (switch world entry)", () => {
@@ -94,6 +96,84 @@ describe("syncEngineProfiles (engine-owned lineup)", () => {
       profiles: profiles.map((p) => ({ ...p })),
     });
   };
+
+  const antigravity = engineEntry({
+    id: "antigravity",
+    name: "Antigravity",
+    kind: "Custom",
+    command: "engine-owned",
+  });
+  const codexSelection = { modelId: "gpt", reasoningEffort: "high" };
+  const savedSelection = { modelId: "saved-model", reasoningEffort: "low" };
+
+  async function restoreSavedProfile(activeProfileId: string) {
+    useAcpSettingsStore.setState({
+      ...savedSelection,
+      modelSelectionsByProfile: { codex: codexSelection },
+    });
+    localStorage.setItem(
+      "dawnsight-acp-profiles",
+      JSON.stringify({
+        state: {
+          activeProfileId,
+          profiles: [{ id: activeProfileId, command: "old-command" }],
+        },
+        version: 0,
+      }),
+    );
+    await useAcpProfilesStore.persist.rehydrate();
+  }
+
+  it("restores a saved profile only after registry validation and keeps its own model", async () => {
+    await restoreSavedProfile("antigravity");
+    const { profilesHint, syncEngineProfiles, switchActiveProfileId } =
+      useAcpProfilesStore.getState();
+    expect(profilesHint()).toEqual({ activeProfileId: "codex", profiles: [] });
+    expect(useAcpSettingsStore.getState()).toMatchObject(codexSelection);
+    syncEngineProfiles([]);
+    // The user can restart again without ever opening the chat.
+    await useAcpProfilesStore.persist.rehydrate();
+    syncEngineProfiles([engineEntry(), antigravity]);
+    expect(profilesHint().activeProfileId).toBe("antigravity");
+    expect(profilesHint().profiles[1]?.command).toBe("engine-owned");
+    expect(useAcpSettingsStore.getState()).toMatchObject(savedSelection);
+    const stored = localStorage.getItem("dawnsight-acp-profiles");
+    expect(JSON.parse(stored ?? "{}").state).toEqual({ activeProfileId: "antigravity" });
+    switchActiveProfileId("codex");
+    expect(useAcpSettingsStore.getState()).toMatchObject(codexSelection);
+    switchActiveProfileId("antigravity");
+    expect(useAcpSettingsStore.getState()).toMatchObject(savedSelection);
+  });
+
+  it("drops an unknown key on the first nonempty registry without leaking its model", async () => {
+    await restoreSavedProfile("stale-copy");
+    const { syncEngineProfiles } = useAcpProfilesStore.getState();
+    syncEngineProfiles([engineEntry(), antigravity]);
+    syncEngineProfiles([engineEntry(), engineEntry({ id: "stale-copy" })]);
+    expect(useAcpProfilesStore.getState().activeProfileId).toBe("codex");
+    expect(useAcpSettingsStore.getState()).toMatchObject(codexSelection);
+  });
+
+  it("respects a manual selection made before the registry arrives", async () => {
+    await restoreSavedProfile("antigravity");
+    const { switchActiveProfileId, syncEngineProfiles } =
+      useAcpProfilesStore.getState();
+    switchActiveProfileId("codex");
+    syncEngineProfiles([engineEntry(), antigravity]);
+    expect(useAcpProfilesStore.getState().activeProfileId).toBe("codex");
+    expect(useAcpSettingsStore.getState()).toMatchObject(codexSelection);
+  });
+
+  it("normalizes a saved transport id and restores the fallback model on removal", async () => {
+    await restoreSavedProfile("claude-sdk");
+    const { syncEngineProfiles } = useAcpProfilesStore.getState();
+    syncEngineProfiles([engineEntry(), engineEntry({ id: "claude", kind: "Claude" })]);
+    expect(useAcpProfilesStore.getState().activeProfileId).toBe("claude");
+    expect(useAcpSettingsStore.getState()).toMatchObject(savedSelection);
+    syncEngineProfiles([engineEntry()]);
+    expect(useAcpProfilesStore.getState().activeProfileId).toBe("codex");
+    expect(useAcpSettingsStore.getState()).toMatchObject(codexSelection);
+  });
 
   it("replaces the whole lineup with the engine registry, nothing preserved", () => {
     resetStore([

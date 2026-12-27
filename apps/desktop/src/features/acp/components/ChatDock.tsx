@@ -39,9 +39,9 @@ export function ChatDock({ hidden = false, width }: { hidden?: boolean; width?: 
   return (
     <aside
       data-panel-boundary=""
-      aria-hidden={!chatOpen}
+      aria-hidden={hidden || !chatOpen}
       aria-label="AI 对话"
-      inert={!chatOpen}
+      inert={hidden || !chatOpen}
       className={cn(
         "@container/chat-dock relative z-10 flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-border bg-card",
         "transition-colors duration-200",
@@ -56,7 +56,7 @@ export function ChatDock({ hidden = false, width }: { hidden?: boolean; width?: 
         panelLabel="对话"
         className="flex min-h-0 w-full flex-1 flex-col overflow-hidden"
       >
-        <AcpPanel />
+        <AcpPanel visible={!hidden && chatOpen} />
       </PanelErrorBoundary>
     </aside>
   );

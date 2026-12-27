@@ -239,7 +239,10 @@ describe("cursor composer controls blackbox", () => {
         extraOptions: { id: string; kind: { current?: string } }[];
       };
     };
+    const otherAgent = { ...cursorStatus(), activeProfileId: "codex" };
+    expect(latestUpdater(otherAgent)).toBe(otherAgent);
     const merged = latestUpdater({
+      activeProfileId: "cursor",
       sessionModelOptions: {
         models: [],
         reasoningEfforts: [],
@@ -271,7 +274,7 @@ describe("cursor composer controls blackbox", () => {
       .mocked(invoke)
       .mock.calls.filter(([cmd]) => cmd === "acp_set_session_config");
     expect(sets).toHaveLength(2);
-    expect(sets[0]?.[1]).toMatchObject({ configId: "model", value: "grok-4.7" });
+    expect(sets[0]?.[1]).toMatchObject({ profileId: "cursor", configId: "model", value: "grok-4.7" });
     expect(sets[1]?.[1]).toMatchObject({
       configId: "model",
       value: "claude-sonnet-4",

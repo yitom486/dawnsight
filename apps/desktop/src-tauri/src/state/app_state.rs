@@ -9,10 +9,9 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
-use crate::acp::AcpService;
+use crate::acp::MainChats;
 use crate::asr::AsrService;
 use crate::library::MediaLibraryService;
-use crate::mcp::PromptSnapshotState;
 use crate::notes::NoteService;
 use crate::player::error::PlayerError;
 use crate::player::model::PlayerEvent;
@@ -108,16 +107,13 @@ pub struct AppState {
     events: Mutex<Option<Channel<PlayerEvent>>>,
     workshop_jobs: Mutex<HashMap<String, WorkshopJobSnapshot>>,
     pub asr: Arc<AsrService>,
-    pub acp: Arc<AcpService>,
+    pub(crate) acp: Arc<MainChats>,
     pub(crate) watched_chat: Arc<crate::acp::watched::Turns>,
     pub(crate) subtitle_search: crate::commands::story::backfill::shelf::Cache,
     pub(crate) video_report: Arc<crate::acp::watched::Turns>,
     pub(crate) story_import: Arc<crate::acp::watched::Turns>,
     pub(crate) companion: Arc<crate::acp::watched::Turns>,
     pub(crate) story_auto: Arc<crate::acp::watched::Turns>,
-    /// Warm chat-snapshot state (M5: owned by app; ACP transport removed, kept for MCP snapshot IO).
-    #[allow(dead_code)]
-    pub prompt_snapshots: Arc<Mutex<PromptSnapshotState>>,
     pub library: Arc<MediaLibraryService>,
     pub notes: Arc<NoteService>,
     pub ytdl: Arc<YtdlService>,
@@ -151,14 +147,13 @@ impl AppState {
             events: Mutex::new(None),
             workshop_jobs: Mutex::new(HashMap::new()),
             asr: Arc::new(AsrService::new()),
-            acp: Arc::new(AcpService::new()),
+            acp: Arc::new(MainChats::default()),
             watched_chat: Default::default(),
             subtitle_search: Default::default(),
             video_report: Default::default(),
             story_import: Default::default(),
             companion: Default::default(),
             story_auto: Default::default(),
-            prompt_snapshots: Arc::new(Mutex::new(PromptSnapshotState::default())),
             library: Arc::new(MediaLibraryService::new()),
             notes: Arc::new(NoteService::new()),
             ytdl: Arc::new(YtdlService::new()),

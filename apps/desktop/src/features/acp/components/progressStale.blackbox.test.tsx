@@ -94,7 +94,7 @@ describe("progress ownership blackbox: late events never resurrect stale text", 
     fireEvent.change(composer, { target: { value: "只看这一章" } });
     fireEvent.click(screen.getByRole("button", { name: "纠偏当前回合" }));
     await waitFor(() => expect(composer).toHaveValue(""));
-    expect(invoke).toHaveBeenCalledWith("acp_steer", { turnToken: "native-turn-1", text: "只看这一章" });
+    expect(invoke).toHaveBeenCalledWith("acp_steer", { profileId: "codex", turnToken: "native-turn-1", text: "只看这一章" });
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_prompt")).toHaveLength(1);
     expect(invoke).not.toHaveBeenCalledWith("acp_cancel");
 

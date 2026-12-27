@@ -99,9 +99,17 @@ describe("ChatToolbar", () => {
     expect(onSwitchProfile).toHaveBeenCalledWith("claude");
   });
 
-  it("disables switching while busy without calling back", async () => {
+  it("keeps the profile switcher available during a turn", async () => {
     const user = userEvent.setup();
     const { onSwitchProfile } = renderToolbar({ busy: true });
+    await user.click(screen.getByRole("button", { name: "切换 Agent" }));
+    await user.click(await screen.findByRole("menuitem", { name: /Claude/ }));
+    expect(onSwitchProfile).toHaveBeenCalledWith("claude");
+  });
+
+  it("allows the host to explicitly disable profile changes", async () => {
+    const user = userEvent.setup();
+    const { onSwitchProfile } = renderToolbar({ switchDisabled: true });
     expect(screen.getByRole("button", { name: "切换 Agent" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "切换 Agent" }));
     expect(onSwitchProfile).not.toHaveBeenCalled();

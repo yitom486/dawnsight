@@ -1,0 +1,217 @@
+import { forwardRef, useId, useLayoutEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { AudioLines, Mic, Square } from "lucide-react";
+import {
+  AssistantComposer,
+  type AssistantComposerHandle,
+  type AssistantComposerProps,
+} from "@dawnsight/chat-ui/components/chat/Composer";
+import { asrStatusKey } from "@dawnsight/query-keys";
+import { Button } from "@dawnsight/ui/button";
+import { NativeSelect, NativeSelectOption } from "@dawnsight/ui/native-select";
+import { getAsrStatus } from "@/features/asr";
+import { errorMessage, formatTime } from "@/lib/format";
+import { RECORDING_LIMIT_MS, useVoiceInput, type VoiceMode } from "../useVoiceInput";
+
+type Props = AssistantComposerProps & {
+  active: boolean;
+  scopeKey: string;
+  nativeAudio: boolean;
+  onSendAudio: (base64: string) => void;
+};
+
+type Preferences = { mode: VoiceMode; modelId: string };
+const key = "dawnsight-voice-input";
+
+function readPreferences(): Preferences {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return {
+      mode: stored.mode === "audio" ? "audio" : "local",
+      modelId: typeof stored.modelId === "string" ? stored.modelId : "",
+    };
+  } catch {
+    return { mode: "local", modelId: "" };
+  }
+}
+
+/** Ordinary chat only. Local dictation edits the draft. Native audio must be
+ * confirmed separately and never goes through the text queue or barge-in. */
+export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function VoiceComposer(
+  { scopeKey, active, nativeAudio, onSendAudio, ...props },
+  ref,
+) {
+  const [open, setOpen] = useState(false);
+  const [preferences, setPreferences] = useState(readPreferences);
+  const { mode, modelId } = preferences;
+  const panelId = useId();
+  const local = mode === "local";
+  const busy = props.busy || Boolean(props.queue?.length);
+  const hasImages = Boolean(props.attachments?.length);
+  const audioReady = nativeAudio && !props.disabled && !props.sendDisabled && !hasImages;
+  const enabled = active && open && !busy && (local || audioReady);
+  const { state, start, stop, cancel, elapsedMs } = useVoiceInput(scopeKey, enabled, (text) => {
+    const draft = props.value;
+    props.onChange(draft && !/\s$/.test(draft) ? `${draft}\n${text}` : draft + text);
+  });
+  const inUse = state.phase !== "idle";
+  const asr = useQuery({
+    queryKey: asrStatusKey(),
+    queryFn: getAsrStatus,
+    enabled: active && open && local,
+    networkMode: "always",
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const models = asr.data?.models ?? [];
+  const selected = models.some((m) => m.id === modelId) ? modelId : "";
+
+  useLayoutEffect(() => {
+    setOpen(false);
+  }, [active, scopeKey]);
+
+  const configure = (next: Preferences) => {
+    cancel();
+    setPreferences(next);
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      // Storage can be unavailable. The current choice still works in memory.
+    }
+  };
+  const localUnavailable = local && !asr.data?.available;
+  function instruction() {
+    if (busy) return "当前回合结束后可使用语音输入。";
+    if (local) {
+      if (asr.isPending) return "正在检查本地转写组件…";
+      if (asr.isError) return errorMessage(asr.error);
+      if (localUnavailable) {
+        return asr.data?.installSupported
+          ? "请在「设置 → 字幕工作坊」安装语音转写组件和模型。"
+          : "请先配置本地语音转写组件和模型，再重新打开语音输入。";
+      }
+      return "在本机转写到输入框，可以编辑后再发送。";
+    }
+    if (!nativeAudio) return "当前助手或模型未声明支持音频，请选择本地转写。";
+    if (hasImages) return "发送原声前请先移除图片。";
+    if (!audioReady) return "请连接助手后再录制原声。";
+    return "确认发送后，当前助手会收到录音和输入框文字，可能产生费用。";
+  }
+
+  return (
+    <>
+      {open && active && (
+        <section id={panelId} aria-label="语音输入设置" className="space-y-1.5 rounded-lg border bg-muted/30 p-2 text-xs">
+          {state.phase === "idle" ? (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <NativeSelect
+                  aria-label="语音输入方式"
+                  size="sm"
+                  className="min-w-0 flex-1 basis-28"
+                  value={mode}
+                  onChange={(e) => configure({ ...preferences, mode: e.target.value === "audio" ? "audio" : "local" })}
+                >
+                  <NativeSelectOption value="local">本地转文字</NativeSelectOption>
+                  <NativeSelectOption value="audio" disabled={!nativeAudio}>
+                    {nativeAudio ? "发送原声" : "发送原声（助手未支持）"}
+                  </NativeSelectOption>
+                </NativeSelect>
+                {local && models.length > 0 && (
+                  <NativeSelect
+                    aria-label="语音转写模型"
+                    size="sm"
+                    className="min-w-0 flex-1 basis-24"
+                    value={selected}
+                    onChange={(e) => configure({ ...preferences, modelId: e.target.value })}
+                  >
+                    <NativeSelectOption value="">默认模型</NativeSelectOption>
+                    {models.map((m) => <NativeSelectOption key={m.id} value={m.id}>{m.id}</NativeSelectOption>)}
+                  </NativeSelect>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-8 gap-1 px-2 text-xs"
+                  disabled={!enabled || localUnavailable}
+                  onClick={() => void start(mode, local && selected ? selected : null)}
+                >
+                  <Mic className="size-3.5" aria-hidden="true" />
+                  开始录音
+                </Button>
+              </div>
+              <p className="leading-5 text-muted-foreground">
+                {instruction()}
+                {enabled && !localUnavailable && " 最长 60 秒。"}
+              </p>
+              {state.error && <p role="alert" className="text-destructive">{state.error}</p>}
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div role="status" className="mr-auto flex items-center gap-1 tabular-nums">
+                <AudioLines className="size-4 text-ai" aria-hidden="true" />
+                {state.phase === "starting" && "正在打开麦克风…"}
+                {state.phase === "recording" && (
+                  <>录音中 <span role="timer">{formatTime(elapsedMs)} / {formatTime(RECORDING_LIMIT_MS)}</span></>
+                )}
+                {state.phase === "processing" && (local ? "正在本地转写…" : "正在处理录音…")}
+                {state.phase === "ready" && `原声 ${(state.durationMs / 1000).toFixed(1)} 秒 · 未发送`}
+              </div>
+              {state.phase === "recording" && (
+                <Button type="button" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={() => void stop()}>
+                  <Square className="size-3 fill-current" aria-hidden="true" />
+                  {local ? "停止并转写" : "停止录音"}
+                </Button>
+              )}
+              {state.phase === "ready" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={!enabled || !audioReady}
+                  onClick={() => {
+                    cancel();
+                    onSendAudio(state.audioBase64);
+                  }}
+                >
+                  发送原声
+                </Button>
+              )}
+              <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={cancel}>
+                {state.phase === "ready" ? "丢弃录音" : "取消录音"}
+              </Button>
+              {state.phase === "ready" && <p className="w-full text-muted-foreground">{instruction()}</p>}
+            </div>
+          )}
+        </section>
+      )}
+      <AssistantComposer
+        {...props}
+        ref={ref}
+        disabled={props.disabled && !(open && active && local)}
+        sendDisabled={props.disabled || props.sendDisabled || inUse}
+        onPasteImages={inUse && !local ? undefined : props.onPasteImages}
+        controls={
+          <>
+            <Button
+              type="button"
+              size="icon"
+              variant={open ? "secondary" : "ghost"}
+              className="size-7 shrink-0"
+              aria-label="语音输入"
+              title={inUse ? "收起并丢弃录音" : "语音输入"}
+              aria-controls={open ? panelId : undefined}
+              aria-expanded={open}
+              disabled={!active || (busy && !open)}
+              onClick={() => setOpen(!open)}
+            >
+              <Mic className="size-4" aria-hidden="true" />
+            </Button>
+            {props.controls}
+          </>
+        }
+      />
+    </>
+  );
+});

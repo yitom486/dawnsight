@@ -11,4 +11,5 @@ pub mod story;
 pub mod subtitle;
 pub mod system;
 pub mod updater;
+pub mod voice;
 pub mod ytdl;

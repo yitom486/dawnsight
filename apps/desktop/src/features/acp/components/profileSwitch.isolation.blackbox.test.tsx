@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "@/features/player";
 import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
+import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
 import { useAcpSessionStore } from "@dawnsight/chat-ui/acpSessionStore";
 import { useAcpSettingsStore } from "@dawnsight/chat-ui/acpSettingsStore";
 
@@ -285,44 +286,111 @@ describe("profile switch isolation blackbox (switch world entry)", () => {
     });
     expect(await screen.findByText("需要你的审批：旧世界审批")).toBeInTheDocument();
 
-    // 回合落定但审批未决：busy 已回落（切换放行），弹窗仍挂着——切 profile 必清。
-    await act(async () => {
-      promptChannel?.onmessage?.({ type: "finished", text: "旧世界答完了" });
-    });
-    promptResolvers.splice(0).forEach((resolve) => resolve("ok"));
-    await waitFor(() => {
-      expect(screen.getByPlaceholderText(/输入问题/)).toBeInTheDocument();
-    });
-    expect(screen.getByText("需要你的审批：旧世界审批")).toBeInTheDocument();
-
+    // 对话和审批尚未结束时也能切换。原会话继续等待原审批。
     const user = userEvent.setup();
-    // 回合落定是异步的：busy 回落前按钮 disabled，此时点击是空操作，
-    // 随后找 menuitem 会超时。全量并行负载下已复现此竞态，等可点再点；
-    // 若 busy 永久不回落，这里照样超时失败，不掩盖真问题。
-    await waitFor(() => {
-      expect(screen.getByLabelText("切换 Agent")).toBeEnabled();
-    });
-    // 回合落定后连接状态还会再循环一轮（idle/connecting/connected），重渲染
-    // 可能在点中菜单项前把已打开的下拉关掉。以「真的切到新世界」为成功条件
-    // 重试打开+选择；切换永远不生效照样超时失败，不掩盖真问题。
-    await waitFor(
-      async () => {
-        if (screen.queryAllByText("cursor 的问题").length === 0) {
-          if (!screen.queryByRole("menuitem", { name: "Cursor" })) {
-            await user.click(screen.getByLabelText("切换 Agent"));
-          }
-          const item = screen.queryByRole("menuitem", { name: "Cursor" });
-          if (item) await user.click(item);
-        }
-        expect(screen.getAllByText("cursor 的问题").length).toBeGreaterThanOrEqual(1);
-      },
-      { timeout: 10_000 },
-    );
+    await user.click(await screen.findByLabelText("切换 Agent"));
+    await user.click(await screen.findByRole("menuitem", { name: "Cursor" }));
+    await screen.findAllByText("cursor 的问题");
+    expect(await screen.findByRole("button", { name: /ChatGPT.*等待确认/ })).toBeEnabled();
     // 旧世界的弹窗、进度、排队指示一个都不许进新世界。
     expect(screen.queryByText("需要你的审批：旧世界审批")).not.toBeInTheDocument();
     expect(screen.queryByText("旧世界发送中…")).not.toBeInTheDocument();
     expect(screen.queryByText(/排队/)).not.toBeInTheDocument();
     expect(screen.queryByText("旧世界的问题")).not.toBeInTheDocument();
+    await act(async () => {
+      promptChannel?.onmessage?.({ type: "finished", text: "旧世界答完了" });
+      promptResolvers.splice(0).forEach((resolve) => resolve("ok"));
+    });
+    expect(await screen.findByRole("button", { name: /ChatGPT.*新回复/ })).toBeEnabled();
+  });
+
+  it("continues an explicit FIFO request on the original model while another profile is selected", async () => {
+    renderPanel();
+    const input = await screen.findByPlaceholderText(/输入问题/);
+    const submit = (text: string) => {
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+    submit("第一条");
+    await waitFor(() => expect(promptResolvers).toHaveLength(1));
+    const first = channels[channels.length - 1];
+    act(() => useAcpSettingsStore.setState({ modelId: "origin-model" }));
+    submit("排队的第二条");
+    expect(await screen.findByRole("button", { name: "移除排队" })).toBeEnabled();
+    act(() => useAcpProfilesStore.getState().switchActiveProfileId("cursor"));
+    await screen.findByPlaceholderText(/输入问题/);
+    act(() => useAcpSettingsStore.setState({ modelId: "other-model" }));
+    await act(async () => {
+      first?.onmessage?.({ type: "finished", text: "第一条回答" });
+      promptResolvers[0]?.("第一条回答");
+    });
+    await waitFor(() => expect(promptResolvers).toHaveLength(2));
+    const call = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_prompt")[1];
+    expect(call?.[1]).toMatchObject({
+      profileId: "codex", text: "排队的第二条",
+      profiles: { activeProfileId: "codex" },
+      clientSettings: { modelId: "origin-model" },
+    });
+    expect(screen.queryByText("排队的第二条")).not.toBeInTheDocument();
+    await act(async () => {
+      channels[channels.length - 1]?.onmessage?.({ type: "finished", text: "第二条回答" });
+      promptResolvers[1]?.("第二条回答");
+    });
+    expect(await screen.findByRole("button", { name: /ChatGPT.*新回复/ })).toBeEnabled();
+  });
+
+  it("routes two live turns, a background approval, drafts and unread replies without reconnect", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const ask = async (text: string, count: number) => {
+      const input = await screen.findByPlaceholderText(/输入问题/);
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
+      await waitFor(() => expect(promptResolvers).toHaveLength(count));
+      return channels[channels.length - 1];
+    };
+    const first = await ask("第一条独立提问", 1);
+    await user.click(await screen.findByLabelText("切换 Agent"));
+    await user.click(await screen.findByRole("menuitem", { name: "Cursor" }));
+    await screen.findByRole("button", { name: /ChatGPT.*正在回答/ });
+    const second = await ask("第二条独立提问", 2);
+    fireEvent.change(screen.getByPlaceholderText(/输入问题|回复进行中/), { target: { value: "第二个助手的草稿" } });
+    await act(async () => {
+      first?.onmessage?.({
+        type: "permissionRequest", requestId: "request-a", toolCallId: "tool-a",
+        title: "独立审批", options: [{ optionId: "allow", name: "本次允许", kind: "allow_once" }],
+      });
+    });
+    expect(screen.queryByText(/独立审批/)).not.toBeInTheDocument();
+    expect(useChatUiStore.getState().backgroundActivity).toBe("等待确认");
+    await user.click(await screen.findByRole("button", { name: /ChatGPT.*等待确认/ }));
+    expect(await screen.findByText(/独立审批/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "本次允许" }));
+    expect(invoke).toHaveBeenCalledWith("acp_respond_permission", {
+      profileId: "codex", requestId: "request-a", optionId: "allow",
+    });
+    await user.click(await screen.findByRole("button", { name: /Cursor.*正在回答/ }));
+    expect(screen.getByPlaceholderText(/输入问题|回复进行中/)).toHaveValue("第二个助手的草稿");
+    await act(async () => {
+      first?.onmessage?.({ type: "finished", text: "第一条后台答复" });
+      promptResolvers[0]?.("第一条后台答复");
+    });
+    expect(screen.queryByText("第一条后台答复")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /ChatGPT.*新回复/ }));
+    expect((await screen.findAllByText("第一条后台答复")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/独立审批/)).not.toBeInTheDocument();
+    await act(async () => {
+      second?.onmessage?.({ type: "finished", text: "第二条后台答复" });
+      promptResolvers[1]?.("第二条后台答复");
+    });
+    await user.click(await screen.findByRole("button", { name: /Cursor.*新回复/ }));
+    expect((await screen.findAllByText("第二条后台答复")).length).toBeGreaterThan(0);
+    expect(screen.getByPlaceholderText(/输入问题|回复进行中/)).toHaveValue("第二个助手的草稿");
+    const calls = vi.mocked(invoke).mock.calls;
+    expect(calls.filter(([cmd]) => cmd === "acp_connect").map(([, args]) => (args as { profileId: string }).profileId))
+      .toEqual(["codex", "cursor"]);
+    expect(calls.filter(([cmd]) => cmd === "acp_close")).toHaveLength(0);
+    expect(calls.filter(([cmd]) => cmd === "acp_models_discover")).toHaveLength(0);
   });
 
   it("hydrates each world from SQLite primary with empty localStorage and keeps hints across switches", async () => {

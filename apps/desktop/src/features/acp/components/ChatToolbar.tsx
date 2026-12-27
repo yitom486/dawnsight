@@ -27,7 +27,10 @@ import { cn } from "@dawnsight/ui/utils";
 import type { AcpConnectionState } from "../types";
 import { ChatColumn } from "@dawnsight/chat-ui/components/ChatShell";
 
+export type ProfileActivity = "已连接" | "未连接" | "正在连接" | "正在回答" | "等待确认" | "新回复" | "回答失败";
+
 type Props = {
+  activity?: Record<string, ProfileActivity>;
   agentLabel: string;
   chatTitle?: string | null;
   connectionState: AcpConnectionState;
@@ -91,6 +94,7 @@ export function ChatToolbar({
   profiles,
   activeProfileId,
   switchDisabled,
+  activity,
   onSwitchProfile,
   onQuickNoteOpenChange,
   onQuickNoteSaved,
@@ -113,7 +117,7 @@ export function ChatToolbar({
             size="sm"
             variant="ghost"
             className="h-7 max-w-[11rem] cursor-pointer truncate rounded-md border border-transparent bg-transparent px-1 font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground outline-none hover:bg-transparent hover:border-border focus-visible:border-border focus-visible:ring-0 disabled:cursor-default disabled:opacity-60"
-            disabled={busy || switchDisabled}
+            disabled={switchDisabled}
             aria-label="切换 Agent"
             title={`切换 Agent：${agentLabel}（各家会话记忆独立保留）`}
           >
@@ -134,7 +138,8 @@ export function ChatToolbar({
           return (
             <DropdownMenuItem
               key={profile.id}
-              disabled={busy || switchDisabled}
+              aria-label={profile.name}
+              disabled={switchDisabled}
               aria-current={isActive ? "true" : undefined}
               className="cursor-pointer gap-2"
               onClick={() => {
@@ -154,6 +159,7 @@ export function ChatToolbar({
               <span className="min-w-0 flex-1 truncate" title={profile.name}>
                 {profile.name}
               </span>
+              {activity?.[profile.id] && <span className="text-xs text-muted-foreground">{activity[profile.id]}</span>}
               {isActive ? <Check className="size-3.5 shrink-0" /> : null}
             </DropdownMenuItem>
           );
@@ -286,6 +292,28 @@ export function ChatToolbar({
           actions={actionsNode}
         />
 
+        {activity && onSwitchProfile && (
+          <div className="flex flex-wrap gap-1 empty:hidden" aria-live="polite" aria-label="后台对话">
+            {profiles?.map(({ id, name }) => {
+              const state = activity[id];
+              if (id === activeProfileId || !state || state === "未连接" || state === "已连接") return null;
+              return (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="mt-1 h-6 max-w-full gap-1.5 px-2 text-xs"
+                  key={id}
+                  onClick={() => onSwitchProfile(id)}
+                >
+                  <span className={cn("size-1.5 shrink-0 rounded-full",
+                    state === "回答失败" ? "bg-destructive" : state === "新回复" ? "bg-success" : "bg-primary")} />
+                  <span className="truncate">{name}</span>
+                  <span>{state}</span>
+                </Button>
+              );
+            })}
+          </div>
+        )}
         {chatTitle ? (
           <p className="mt-1 break-words text-[length:var(--text-ui-label)] text-muted-foreground">
             {chatTitle}

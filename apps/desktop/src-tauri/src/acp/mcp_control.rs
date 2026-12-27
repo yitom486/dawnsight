@@ -36,6 +36,7 @@ impl Drop for PromptWatcher {
 
 pub(crate) fn watch_prompt(
     app: &tauri::AppHandle,
+    owner: Arc<super::AcpService>,
     snapshot_path: &Path,
     snapshot: &DawnsightMcpSnapshot,
 ) -> Option<PromptWatcher> {
@@ -56,7 +57,7 @@ pub(crate) fn watch_prompt(
     inbox.listen(move |request, stop| {
         let state = app.try_state::<AppState>()?;
         execute(&state, &path, epoch?, request, || {
-            !stop.load(Ordering::Acquire) && state.acp.prompt_active()
+            !stop.load(Ordering::Acquire) && owner.prompt_active()
         })
     })
 }

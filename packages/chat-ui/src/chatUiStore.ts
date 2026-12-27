@@ -14,6 +14,8 @@ type ChatUiStore = {
   chatOpen: boolean;
   /** Agent is streaming a reply; player hotkeys except Space are suppressed. */
   acpResponding: boolean;
+  /** In-memory only. A background job must not suppress playback hotkeys. */
+  backgroundActivity: "等待确认" | "回答失败" | "新回复" | "正在回答" | null;
   setAcpResponding: (value: boolean) => void;
   /** Right panel width in px, shared by the chat dock and the sidebar panels. */
   dockWidth: number;
@@ -46,6 +48,7 @@ export const useChatUiStore = create<ChatUiStore>()(
       chatMounted: false,
       chatOpen: false,
       acpResponding: false,
+      backgroundActivity: null,
       setAcpResponding: (acpResponding) => set({ acpResponding }),
       dockWidth: DEFAULT_DOCK_WIDTH,
       setDockWidth: (value) => set({ dockWidth: clampDockWidth(value) }),

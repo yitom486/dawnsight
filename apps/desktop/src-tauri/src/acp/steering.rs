@@ -12,7 +12,6 @@ pub(super) fn allows_injection(opened: &Value) -> bool {
 
 #[derive(Default)]
 pub(super) struct SteeringGate {
-    nonce: AtomicU64,
     active: Mutex<Option<SteeringTurn>>,
 }
 
@@ -28,8 +27,9 @@ impl SteeringGate {
         if active.is_some() {
             return None;
         }
-        let token = self
-            .nonce
+        // Multiple live profiles can each have a first turn. Never reuse a token.
+        static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
+        let token = NEXT_TURN
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1)
             .to_string();

@@ -140,12 +140,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     appendFileSync(process.env.DAWNSIGHT_TEST_MARKERS + "/agent-calls", "1");
   }
   if (method === "initialize") result = { userAgent: "replay-test/1.0.0", serverInfo: { name: "replay-test", version: "1" } };
-  if (method === "model/list") result = { data: ["backfill","research"].some(f => existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + f)) ?
-    ["large", "small"].map(model => ({
-      id: model, model, displayName: model, description: model, isDefault: model === "large",
+  if (method === "thread/list") result = { data: [], nextCursor: null };
+  if (method === "model/list") {
+    // The native client checks the selected model's advertised modalities
+    // before forwarding frames. Keep the visual peer separate from imports.
+    const batch = ["backfill", "research"].some(f => existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + f));
+    const models = batch ? ["large", "small"] : ["replay-model"];
+    result = { data: models.map((model, index) => ({
+      id: model, model, displayName: model, description: model, isDefault: index === 0,
       hidden: false, supportedReasoningEfforts: [{reasoningEffort: "low", description: "low"}],
-      defaultReasoningEffort: "low", inputModalities: ["text"], supportsPersonality: false,
-    })) : [] };
+      defaultReasoningEffort: "low", inputModalities: batch ? ["text"] : ["text", "image"], supportsPersonality: false,
+    })) };
+  }
   if (method === "account/read") result = { requiresOpenaiAuth: false };
   if (method === "thread/unsubscribe") result = { status: "unsubscribed" };
   if (method === "thread/start" || method === "thread/resume") result = {

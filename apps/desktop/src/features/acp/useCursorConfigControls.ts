@@ -52,7 +52,7 @@ export function useCursorConfigControls({
     queryClient.setQueriesData<AcpStatus | undefined>(
       { queryKey: ["acp-status"] },
       (old) =>
-        old?.sessionModelOptions ? { ...old, sessionModelOptions: update(old.sessionModelOptions) } : old,
+        old?.activeProfileId === activeProfileId && old.sessionModelOptions ? { ...old, sessionModelOptions: update(old.sessionModelOptions) } : old,
     );
   };
 
@@ -118,7 +118,7 @@ export function useCursorConfigControls({
       while (queueRef.current.length > 0) {
         const next = queueRef.current.shift();
         if (!next) break;
-        const updated = await acpSetSessionConfig(next);
+        const updated = await acpSetSessionConfig({ ...next, profileId: activeProfileId });
         writeCachedOptions(() => updated);
       }
       await queryClient.invalidateQueries({ queryKey: ["acp-status"] });

@@ -32,6 +32,10 @@ pub(super) struct Command {
     pub reply: std_mpsc::Sender<Result<Value, String>>,
 }
 
+// IDs cross the UI boundary. A late answer must not match a request on
+// another profile, or a newly opened instance of a previously closed one.
+static NEXT_INTERACTION_ID: AtomicU64 = AtomicU64::new(1);
+
 pub(super) struct WorkerShared {
     pub update_sink: super::super::engine::UpdateSink,
     pub upstream_disconnected: AtomicBool,
@@ -40,7 +44,6 @@ pub(super) struct WorkerShared {
     pub custom_cancels: Mutex<HashMap<String, Arc<Notify>>>,
     pub pending_permissions: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
     pub pending_elicitations: Mutex<HashMap<String, oneshot::Sender<Value>>>,
-    pub next_interaction_id: AtomicU64,
 }
 
 impl WorkerShared {
@@ -53,7 +56,6 @@ impl WorkerShared {
             custom_cancels: Mutex::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
             pending_elicitations: Mutex::new(HashMap::new()),
-            next_interaction_id: AtomicU64::new(1),
         }
     }
 
@@ -1620,7 +1622,7 @@ async fn request_acp_permission(
     shared: &Arc<WorkerShared>,
     review: stdio::Review,
 ) -> Option<String> {
-    let seq = shared.next_interaction_id.fetch_add(1, Ordering::Relaxed);
+    let seq = NEXT_INTERACTION_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("perm_{seq}");
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = shared.pending_permissions.lock() {
@@ -1669,7 +1671,7 @@ async fn request_acp_permission(
 }
 
 async fn request_codex_permission(shared: &Arc<WorkerShared>, approval: codex::Approval) -> bool {
-    let seq = shared.next_interaction_id.fetch_add(1, Ordering::Relaxed);
+    let seq = NEXT_INTERACTION_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("perm_{seq}");
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = shared.pending_permissions.lock() {
@@ -1713,7 +1715,7 @@ async fn request_claude_permission(
     shared: &Arc<WorkerShared>,
     approval: turnforge::runtime::ClaudeApproval,
 ) -> bool {
-    let seq = shared.next_interaction_id.fetch_add(1, Ordering::Relaxed);
+    let seq = NEXT_INTERACTION_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("perm_{seq}");
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = shared.pending_permissions.lock() {
@@ -1747,7 +1749,7 @@ async fn request_acp_form(
     shared: &Arc<WorkerShared>,
     req: stdio::CreateElicitationRequest,
 ) -> stdio::FormAnswer {
-    let seq = shared.next_interaction_id.fetch_add(1, Ordering::Relaxed);
+    let seq = NEXT_INTERACTION_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("elicit_{seq}");
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = shared.pending_elicitations.lock() {
@@ -1779,7 +1781,7 @@ async fn request_acp_form(
 }
 
 async fn request_codex_form(shared: &Arc<WorkerShared>, form: codex::McpForm) -> codex::FormAnswer {
-    let seq = shared.next_interaction_id.fetch_add(1, Ordering::Relaxed);
+    let seq = NEXT_INTERACTION_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("elicit_{seq}");
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = shared.pending_elicitations.lock() {
@@ -1808,7 +1810,7 @@ async fn request_codex_form(shared: &Arc<WorkerShared>, form: codex::McpForm) ->
 }
 
 async fn request_url_elicitation(shared: &Arc<WorkerShared>, req: UrlRequest) -> UrlDecision {
-    let seq = shared.next_interaction_id.fetch_add(1, Ordering::Relaxed);
+    let seq = NEXT_INTERACTION_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("elicit_{seq}");
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = shared.pending_elicitations.lock() {

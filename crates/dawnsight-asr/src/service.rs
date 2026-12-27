@@ -1,5 +1,7 @@
 //! AsrService — optional, on-demand transcription. No model load at startup.
 
+mod voice;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 

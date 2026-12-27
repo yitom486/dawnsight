@@ -5,6 +5,7 @@
 //! engine contract and the `acp_*` Tauri surface the frontend uses.
 
 pub mod adapter;
+pub(crate) mod audio;
 pub(crate) mod config;
 pub mod context;
 pub mod discovery;
@@ -12,6 +13,8 @@ pub mod engine;
 pub mod environment;
 pub mod error;
 pub mod isolated;
+mod main_chats;
+pub(crate) use main_chats::MainChats;
 pub mod mcp_control;
 pub mod model;
 mod native_engine;

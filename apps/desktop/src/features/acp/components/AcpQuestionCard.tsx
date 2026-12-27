@@ -75,7 +75,7 @@ function safeUrl(raw: string | undefined): URL | null {
   }
 }
 
-export function AcpQuestionCard({ question, onDone }: { question: AcpQuestion; onDone: (id: string) => void }) {
+export function AcpQuestionCard({ question, onDone, profileId }: { profileId: string; question: AcpQuestion; onDone: (id: string) => void }) {
   const titleId = useId();
   const [values, setValues] = useState<Record<string, Answer>>({});
   const [busy, setBusy] = useState(false);
@@ -119,6 +119,7 @@ export function AcpQuestionCard({ question, onDone }: { question: AcpQuestion; o
     setError(null);
     try {
       await invoke("acp_respond_elicitation", {
+        profileId,
         requestId: question.requestId,
         response: action === "accept" && question.mode === "form"
           ? { action, content: Object.fromEntries(content) }

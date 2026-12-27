@@ -57,7 +57,10 @@ pub async fn acp_session_quota(
         let Some(state) = app.try_state::<AppState>() else {
             return Err(AcpError::internal(Some("app state unavailable")));
         };
-        state.acp.session_quota(&profile_id, &session_id)
+        let Some(chat) = state.acp.get(&profile_id) else {
+            return Ok(None);
+        };
+        chat.service.session_quota(&profile_id, &session_id)
     })
     .await
     .map_err(|error| AcpError::internal(Some(&format!("acp session quota join: {error}"))))?
@@ -130,23 +133,27 @@ pub async fn acp_watch_feed(app: AppHandle) -> Result<AcpWatchFeedResponse, AcpE
 #[tauri::command]
 pub async fn acp_respond_elicitation(
     state: State<'_, AppState>,
+    profile_id: String,
     request_id: String,
     response: serde_json::Value,
 ) -> Result<(), AcpError> {
-    let acp = state.acp.clone();
-    tauri::async_runtime::spawn_blocking(move || acp.respond_elicitation(&request_id, response))
-        .await
-        .map_err(|error| AcpError::internal(Some(&format!("ACP answer join: {error}"))))?
+    let chat = state.acp.require(&profile_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        chat.service.respond_elicitation(&request_id, response)
+    })
+    .await
+    .map_err(|error| AcpError::internal(Some(&format!("ACP answer join: {error}"))))?
 }
 
 #[tauri::command]
 pub async fn acp_steer(
     state: State<'_, AppState>,
+    profile_id: String,
     turn_token: String,
     text: String,
 ) -> Result<(), AcpError> {
-    let acp = state.acp.clone();
-    tauri::async_runtime::spawn_blocking(move || acp.steer_active_turn(&turn_token, &text))
+    let chat = state.acp.require(&profile_id)?;
+    tauri::async_runtime::spawn_blocking(move || chat.service.steer_active_turn(&turn_token, &text))
         .await
         .map_err(|error| AcpError::internal(Some(&format!("ACP steer join: {error}"))))?
 }
@@ -154,6 +161,7 @@ pub async fn acp_steer(
 #[tauri::command]
 pub async fn acp_respond_permission(
     app: AppHandle,
+    profile_id: String,
     request_id: String,
     option_id: Option<String>,
 ) -> Result<(), AcpError> {
@@ -161,7 +169,11 @@ pub async fn acp_respond_permission(
         let Some(state) = app.try_state::<AppState>() else {
             return Err(AcpError::internal(Some("app state unavailable")));
         };
-        state.acp.respond_permission(&request_id, option_id)
+        state
+            .acp
+            .require(&profile_id)?
+            .service
+            .respond_permission(&request_id, option_id)
     })
     .await
     .map_err(|error| AcpError::internal(Some(&format!("acp respond permission join: {error}"))))?
@@ -177,9 +189,12 @@ pub async fn acp_connect(
     profiles: AgentProfilesHint,
     on_event: Channel<AcpEvent>,
 ) -> Result<(), AcpError> {
-    let acp = state.acp.clone();
+    let chats = state.acp.clone();
     let settings = client_settings.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
+        let chat = chats.open(&profiles, profile_id.as_deref())?;
+        let _dispatch = chat.begin()?;
+        let acp = &chat.service;
         acp.connect(
             cwd,
             profile_id,
@@ -200,12 +215,16 @@ pub async fn acp_connect(
 #[tauri::command]
 pub async fn acp_list_agent_sessions(
     state: State<'_, AppState>,
-    profile_id: Option<String>,
+    profile_id: String,
     cwd: Option<String>,
 ) -> Result<AgentSessionListResult, AcpError> {
     let acp = state.acp.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        acp.list_agent_sessions(profile_id.as_deref(), cwd.as_deref())
+        let Some(chat) = acp.get(&profile_id) else {
+            return Ok(AgentSessionListResult::default());
+        };
+        chat.service
+            .list_agent_sessions(Some(&profile_id), cwd.as_deref())
     })
     .await
     .map_err(|error| AcpError::internal(Some(&format!("acp list sessions join: {error}"))))?
@@ -214,13 +233,15 @@ pub async fn acp_list_agent_sessions(
 #[tauri::command]
 pub async fn acp_load_session(
     state: State<'_, AppState>,
-    profile_id: Option<String>,
+    profile_id: String,
     session_id: String,
     cwd: Option<String>,
 ) -> Result<Vec<LoadedTurn>, AcpError> {
-    let acp = state.acp.clone();
+    let chat = state.acp.require(&profile_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        acp.load_session_transcript(profile_id, session_id, cwd)
+        let _dispatch = chat.begin()?;
+        chat.service
+            .load_session_transcript(Some(profile_id), session_id, cwd)
     })
     .await
     .map_err(|error| AcpError::internal(Some(&format!("acp load session join: {error}"))))?
@@ -229,24 +250,37 @@ pub async fn acp_load_session(
 #[tauri::command]
 pub async fn acp_delete_session(
     state: State<'_, AppState>,
-    profile_id: Option<String>,
+    profile_id: String,
     session_id: String,
 ) -> Result<(), AcpError> {
-    let acp = state.acp.clone();
-    tauri::async_runtime::spawn_blocking(move || acp.delete_session(profile_id, session_id))
-        .await
-        .map_err(|error| AcpError::internal(Some(&format!("acp delete session join: {error}"))))?
+    let chat = state.acp.require(&profile_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _dispatch = chat.begin()?;
+        chat.service.delete_session(Some(profile_id), session_id)
+    })
+    .await
+    .map_err(|error| AcpError::internal(Some(&format!("acp delete session join: {error}"))))?
 }
 
 #[tauri::command]
 pub async fn acp_sync_mcp_capabilities(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
+    profile_id: String,
     cwd: Option<String>,
     client_settings: Option<AcpClientSettings>,
 ) -> Result<(), AcpError> {
+    let Some(chat) = state.acp.get(&profile_id) else {
+        return Ok(());
+    };
     let settings = client_settings.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        adapter::sync_mcp_capabilities(cwd.as_deref(), settings.vision_capable)
+        // A running turn owns a frozen snapshot, including its permissions.
+        let _dispatch = chat.begin()?;
+        let workspace = resolve_agent_workspace(cwd.as_deref())?;
+        adapter::sync_mcp_capabilities(
+            &chat.service.context_dir(&workspace),
+            settings.vision_capable,
+        )
     })
     .await
     .map_err(|error| {
@@ -266,6 +300,7 @@ pub async fn acp_prompt(
     profile_id: Option<String>,
     context: Option<VideoPromptContext>,
     images: Option<Vec<PromptImage>>,
+    recording: Option<crate::acp::audio::ChatRecording>,
     saved_session: Option<SavedSessionHint>,
     client_settings: Option<AcpClientSettings>,
     profiles: AgentProfilesHint,
@@ -274,12 +309,19 @@ pub async fn acp_prompt(
     visual_recall: Option<bool>,
     task_id: Option<String>,
 ) -> Result<String, AcpError> {
-    let acp = state.acp.clone();
+    let chats = state.acp.clone();
     let library = state.library.clone();
-    let snapshots = state.prompt_snapshots.clone();
     let ytdl = state.ytdl.clone();
     let settings = client_settings.unwrap_or_default();
     let recall = visual_recall.unwrap_or(false);
+    if recording.is_some()
+        && (visual_revision.is_some()
+            || recall
+            || task_id.is_some()
+            || images.as_ref().is_some_and(|v| !v.is_empty()))
+    {
+        return Err(AcpError::bad_request("请在普通对话中单独发送录音"));
+    }
     if visual_revision.is_some() || recall {
         if visual_revision.is_none()
             || task_id.is_some()
@@ -296,9 +338,12 @@ pub async fn acp_prompt(
         visual::authorize(&settings)?;
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let chat = chats.open(&profiles, profile_id.as_deref())?;
+        let _dispatch = chat.begin()?;
+        let acp = &chat.service;
         let session_cwd = resolve_agent_workspace(cwd.as_deref())?;
         let (mut snapshot, media_changed) = adapter::build_prompt_snapshot(
-            &snapshots,
+            &chat.snapshots,
             &library,
             context.as_ref(),
             settings.vision_capable,
@@ -367,8 +412,8 @@ pub async fn acp_prompt(
                 "ACP 提问锚点已写入 snapshot"
             );
         }
-        let path = adapter::write_prompt_snapshot(&session_cwd, &snapshot)?;
-        let _control = crate::acp::mcp_control::watch_prompt(&app, &path, &snapshot);
+        let path = adapter::write_prompt_snapshot(&acp.context_dir(&session_cwd), &snapshot)?;
+        let _control = crate::acp::mcp_control::watch_prompt(&app, acp.clone(), &path, &snapshot);
         let context = enrich_prompt_context(context, &snapshot, media_changed);
         let images = images.unwrap_or_default();
         if let Some(task_id) = task_id.as_deref() {
@@ -442,6 +487,7 @@ pub async fn acp_prompt(
                 settings,
                 profiles,
                 PromptKind::FreeChat,
+                recording,
                 |settings, cancel| {
                     let (prepared, images) = if let Some(revision) = visual_revision {
                         let (epoch, prepared, frames) =
@@ -452,7 +498,7 @@ pub async fn acp_prompt(
                             || host.with_player(|p| Ok(p.local_media())).ok().flatten();
                         let dialogue = local_media().and_then(|(epoch, media)| {
                             crate::mcp::replay::ReplayOffer::prepare_for_chat(
-                                &snapshots,
+                                &chat.snapshots,
                                 &snapshot,
                                 &media,
                                 epoch,
@@ -788,12 +834,14 @@ pub struct AcpTaskContract {
 }
 
 #[tauri::command]
-pub async fn acp_cancel(app: AppHandle) -> Result<(), AcpError> {
+pub async fn acp_cancel(app: AppHandle, profile_id: String) -> Result<(), AcpError> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(state) = app.try_state::<AppState>() else {
             return Err(AcpError::internal(Some("app state unavailable")));
         };
-        state.acp.request_cancel();
+        if let Some(chat) = state.acp.get(&profile_id) {
+            chat.service.request_cancel();
+        }
         Ok(())
     })
     .await
@@ -803,17 +851,20 @@ pub async fn acp_cancel(app: AppHandle) -> Result<(), AcpError> {
 #[tauri::command]
 pub async fn acp_set_session_model(
     state: State<'_, AppState>,
+    profile_id: String,
     model_id: Option<String>,
     reasoning_effort: Option<String>,
     on_event: Channel<AcpEvent>,
 ) -> Result<crate::acp::AcpSessionModelOptions, AcpError> {
-    let acp = state.acp.clone();
+    let chat = state.acp.require(&profile_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        acp.set_session_model(model_id, reasoning_effort, |event| {
-            if let Err(error) = on_event.send(event) {
-                tracing::warn!(%error, "failed to send ACP set session model event");
-            }
-        })
+        let _dispatch = chat.begin()?;
+        chat.service
+            .set_session_model(model_id, reasoning_effort, |event| {
+                if let Err(error) = on_event.send(event) {
+                    tracing::warn!(%error, "failed to send ACP set session model event");
+                }
+            })
     })
     .await
     .map_err(|error| AcpError::internal(Some(&format!("acp set session model join: {error}"))))?
@@ -825,13 +876,15 @@ pub async fn acp_set_session_model(
 #[tauri::command]
 pub async fn acp_set_session_config(
     state: State<'_, AppState>,
+    profile_id: String,
     config_id: String,
     value: String,
     on_event: Channel<AcpEvent>,
 ) -> Result<crate::acp::AcpSessionModelOptions, AcpError> {
-    let acp = state.acp.clone();
+    let chat = state.acp.require(&profile_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        acp.set_session_config(config_id, value, |event| {
+        let _dispatch = chat.begin()?;
+        chat.service.set_session_config(config_id, value, |event| {
             if let Err(error) = on_event.send(event) {
                 tracing::warn!(%error, "failed to send ACP set session config event");
             }
@@ -850,11 +903,13 @@ pub async fn acp_new_chat(
     profiles: AgentProfilesHint,
     on_event: Channel<AcpEvent>,
 ) -> Result<(), AcpError> {
-    let acp = state.acp.clone();
-    let snapshots = state.prompt_snapshots.clone();
+    let chats = state.acp.clone();
     let settings = client_settings.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        adapter::reset_prompt_snapshot_state(&snapshots);
+        let chat = chats.open(&profiles, profile_id.as_deref())?;
+        let _dispatch = chat.begin()?;
+        let acp = &chat.service;
+        adapter::reset_prompt_snapshot_state(&chat.snapshots);
         acp.new_chat(cwd, profile_id, settings, profiles, |event| {
             if let Err(error) = on_event.send(event) {
                 tracing::warn!(%error, "failed to send ACP new chat event");
@@ -879,11 +934,13 @@ pub async fn acp_switch_session(
     profiles: AgentProfilesHint,
     on_event: Channel<AcpEvent>,
 ) -> Result<(), AcpError> {
-    let acp = state.acp.clone();
-    let snapshots = state.prompt_snapshots.clone();
+    let chats = state.acp.clone();
     let settings = client_settings.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        adapter::reset_prompt_snapshot_state(&snapshots);
+        let chat = chats.open(&profiles, profile_id.as_deref())?;
+        let _dispatch = chat.begin()?;
+        let acp = &chat.service;
+        adapter::reset_prompt_snapshot_state(&chat.snapshots);
         acp.switch_session(
             cwd,
             profile_id,
@@ -902,14 +959,12 @@ pub async fn acp_switch_session(
 }
 
 #[tauri::command]
-pub async fn acp_close(app: AppHandle) -> Result<(), AcpError> {
+pub async fn acp_close(app: AppHandle, profile_id: String) -> Result<(), AcpError> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(state) = app.try_state::<AppState>() else {
             return Err(AcpError::internal(Some("app state unavailable")));
         };
-        let result = state.acp.close_session();
-        adapter::reset_prompt_snapshot_state(&state.prompt_snapshots);
-        result
+        state.acp.close(&profile_id)
     })
     .await
     .map_err(|error| AcpError::internal(Some(&format!("acp close join: {error}"))))?

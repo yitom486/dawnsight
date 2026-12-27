@@ -22,6 +22,8 @@ export type AssistantComposerProps = {
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  /** Keep a local draft editable without allowing dispatch or queuing. */
+  sendDisabled?: boolean;
   busy?: boolean;
   queue?: QueuedPrompt[];
   onRemoveQueued?: (id: string) => void;
@@ -55,6 +57,7 @@ export const AssistantComposer = forwardRef<
     onChange,
     placeholder = "输入问题…",
     disabled,
+    sendDisabled,
     busy,
     queue = [],
     onRemoveQueued,
@@ -95,10 +98,9 @@ export const AssistantComposer = forwardRef<
 
   const hasText = value.trim().length > 0;
   const hasImages = attachments.length > 0;
-  const canSendIdle = !disabled && !busy && (hasText || hasImages);
-  const canEnqueue = !disabled && Boolean(busy) && (hasText || hasImages);
+  const canPrimarySend = !disabled && !sendDisabled && (hasText || hasImages);
+  const canEnqueue = canPrimarySend && Boolean(busy);
   const canBargeIn = canEnqueue && Boolean(onBargeIn);
-  const canPrimarySend = busy ? canEnqueue : canSendIdle;
 
   const queueHeader =
     queue.length > 0 ? (
@@ -236,7 +238,7 @@ export const AssistantComposer = forwardRef<
                 size="sm"
                 type="button"
                 className="h-8 shrink-0 rounded-md border border-border px-2 text-[length:var(--text-chat-meta)] disabled:opacity-50"
-                disabled={disabled || !hasText || hasImages || steeringPending}
+                disabled={disabled || sendDisabled || !hasText || hasImages || steeringPending}
                 aria-label="纠偏当前回合"
                 title="把这段文字发送给当前回合，不打断也不新开回合"
                 onClick={onSteer}

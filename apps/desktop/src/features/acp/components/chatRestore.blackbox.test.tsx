@@ -522,7 +522,7 @@ describe("chat restore blackbox: instant render + auto resume", () => {
       useAcpSessionStore.getState().savedSessionFor("claude")?.sessionId,
     ).toBe("claude-thread");
 
-    // 切回 codex：自家快照与 hint 都在，直接 resume。
+    // 切回 codex 时复用热会话，无需再次 resume。
     await act(async () => {
       useAcpProfilesStore.setState({ activeProfileId: "codex" });
     });
@@ -531,17 +531,8 @@ describe("chat restore blackbox: instant render + auto resume", () => {
       useAcpSessionStore.getState().savedSessionFor("codex")?.sessionId,
     ).toBe("codex-thread");
 
-    // 三次 connect 带的都是当时世界的自家 hint，绝不串台。
-    await waitFor(() => {
-      expect(
-        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_connect"),
-      ).toHaveLength(3);
-    });
-    expect(connectSessionIds()).toEqual([
-      "codex-thread",
-      "claude-thread",
-      "codex-thread",
-    ]);
+    expect(connectSessionIds()).toEqual(["codex-thread", "claude-thread"]);
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "acp_close")).toBe(false);
   });
 
   it("reloads the resumed thread text when the panel has no cached snapshot", async () => {

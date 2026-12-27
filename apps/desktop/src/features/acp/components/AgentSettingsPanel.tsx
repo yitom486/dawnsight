@@ -95,9 +95,8 @@ export function AgentSettingsPanel({
                 size="sm"
                 className="w-full"
                 value={activeProfileId}
-                disabled={controlsDisabled}
                 onChange={(e) => {
-                  if (e.target.value === activeProfileId || controlsDisabled) return;
+                  if (e.target.value === activeProfileId) return;
                   switchActiveProfileId(e.target.value);
                   // Model ids are agent-specific (e.g. GPT-5.6 belongs to
                   // Codex); never leak a saved selection into another agent.
@@ -185,6 +184,7 @@ export function AgentSettingsPanel({
                     patchSettings({ visionCapable: nextVisionCapable });
                     if (sessionConnected) {
                       void acpSyncMcpCapabilities({
+                        profileId: activeProfileId,
                         cwd: sessionCwd,
                         clientSettings: clientSettingsFromStore({
                           ...useAcpSettingsStore.getState(),

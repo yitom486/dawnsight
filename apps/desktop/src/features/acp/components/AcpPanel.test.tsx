@@ -284,12 +284,7 @@ describe("AcpPanel", () => {
       expect(useAcpProfilesStore.getState().activeProfileId).toBe("cursor");
     });
     expect(useAcpSettingsStore.getState().modelId).toBe("");
-    // 关旧连新同一条流：旧 codex 进程先退场，再连 cursor。
-    await waitFor(() => {
-      expect(
-        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_close"),
-      ).not.toHaveLength(0);
-    });
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_close")).toHaveLength(0);
     // 新画像发起自己的 connect（自家 hint，各家记忆见 session 隔离）。
     await waitFor(() => {
       const connects = vi
@@ -305,9 +300,6 @@ describe("AcpPanel", () => {
   });
 
   it("reconnects on switch even when the old session looks alive", async () => {
-    // 绞杀回归：旧 Agent 进程还活着时 session_active 为 true（后端已按
-    // profile 收敛，但旧实现不分），切换绝不能被“已连接”短路——必须
-    // 先关旧、再连新。这里 mock 旧会话永远不死，照样要求连上 cursor。
     vi.mocked(invoke).mockImplementation((cmd: string) => {
       if (cmd === "acp_status") {
         return Promise.resolve({
@@ -329,6 +321,7 @@ describe("AcpPanel", () => {
           ],
           // 旧 codex 会话一直活着：切画像不能把它当成“已连接”。
           sessionActive: true,
+          liveProfileId: "codex",
           message: "ok",
         });
       }
@@ -347,12 +340,7 @@ describe("AcpPanel", () => {
     await waitFor(() => {
       expect(useAcpProfilesStore.getState().activeProfileId).toBe("cursor");
     });
-    // 旧进程退场 + 新画像建连，两者缺一不可。
-    await waitFor(() => {
-      expect(
-        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_close"),
-      ).not.toHaveLength(0);
-    });
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_close")).toHaveLength(0);
     await waitFor(() => {
       expect(
         vi

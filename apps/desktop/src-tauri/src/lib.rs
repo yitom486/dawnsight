@@ -148,6 +148,7 @@ pub fn run() {
             );
         })
         .manage(AppState::new())
+        .manage(commands::voice::VoiceState::default())
         .manage(commands::story::research::Workspace::default())
         .invoke_handler(tauri::generate_handler![
             player_subscribe,
@@ -249,6 +250,9 @@ pub fn run() {
             acp_set_session_model,
             acp_set_session_config,
             acp_prompt,
+            commands::voice::voice_start,
+            commands::voice::voice_stop,
+            commands::voice::voice_cancel,
             commands::acp::watched::series::acp_watched_episodes,
             commands::acp::watched::series::acp_watched_tracks,
             commands::acp::watched::acp_watched_prompt,
@@ -510,13 +514,15 @@ fn attach_native_surface(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
 }
 
 fn shutdown_backend(app: &tauri::AppHandle) {
+    if let Some(voice) = app.try_state::<commands::voice::VoiceState>() {
+        voice.shutdown();
+    }
     if let Some(state) = app.try_state::<AppState>() {
         tracing::info!("backend shutdown started");
         set_crash_phase("shutdown");
         state.mark_shutdown();
         state.acp.request_cancel();
         state.acp.close_session_for_shutdown();
-        crate::acp::adapter::reset_prompt_snapshot_state(&state.prompt_snapshots);
         state.library.stop_for_shutdown();
         state.shutdown_surface();
         let _ = state.with_player(|player| {

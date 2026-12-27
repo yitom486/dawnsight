@@ -47,7 +47,7 @@ import {
   type WorkshopJobSnapshot,
 } from "../api";
 import { listen } from "@tauri-apps/api/event";
-import { subtitleChoicesKey, transcriptKey, ytdlResolveKey } from "@dawnsight/query-keys";
+import { asrStatusKey, subtitleChoicesKey, transcriptKey, ytdlResolveKey } from "@dawnsight/query-keys";
 import { TranscriptResearch } from "./TranscriptResearch";
 import { OnlineSubtitleSection } from "./OnlineSubtitleSection";
 import { useSubtitleWorkshopModels } from "../useSubtitleWorkshopModels";
@@ -151,7 +151,7 @@ export function TranscriptPanel({
   });
 
   const asrStatusQuery = useQuery({
-    queryKey: ["asrStatus"],
+    queryKey: asrStatusKey(),
     queryFn: getAsrStatus,
     staleTime: 60_000,
     retry: false,
@@ -477,7 +477,7 @@ export function TranscriptPanel({
           setInstallError(event.payload.message);
         }
       });
-      await queryClient.invalidateQueries({ queryKey: ["asrStatus"] });
+      await queryClient.invalidateQueries({ queryKey: asrStatusKey() });
       setInstallProgress("转写组件已就绪，可生成字幕");
     } catch (error) {
       const message = errorMessage(error);

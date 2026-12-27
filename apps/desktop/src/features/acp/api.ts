@@ -102,18 +102,22 @@ export function acpDeleteSession(options: {
 export function respondAcpPermission(
   requestId: string,
   optionId: string | null,
+  profileId: string,
 ): Promise<void> {
   return invoke("acp_respond_permission", {
     requestId,
     optionId,
+    profileId,
   });
 }
 
-export async function acpSyncMcpCapabilities(options?: {
+export async function acpSyncMcpCapabilities(options: {
+  profileId: string;
   cwd?: string;
   clientSettings?: AcpClientSettings;
 }): Promise<void> {
   await invoke("acp_sync_mcp_capabilities", {
+    profileId: options.profileId,
     cwd: options?.cwd ?? null,
     clientSettings: options?.clientSettings ?? null,
   });
@@ -127,6 +131,7 @@ export async function acpPrompt(
     profileId?: string;
     context?: VideoPromptContext;
     images?: PromptImageInput[];
+    recording?: { data: string; sessionId: string; modelId: string | null };
     savedSession?: SavedSessionHint | null;
     clientSettings?: AcpClientSettings;
     visualRevision?: number;
@@ -145,6 +150,7 @@ export async function acpPrompt(
     profileId: options?.profileId ?? null,
     context: options?.context ?? null,
     images: options?.images ?? null,
+    ...(options?.recording ? { recording: options.recording } : {}),
     savedSession: options?.savedSession ?? null,
     clientSettings: options?.clientSettings ?? null,
     ...(options?.visualRecall ? { visualRecall: true } : {}),
@@ -155,16 +161,16 @@ export async function acpPrompt(
   });
 }
 
-export function acpSteer(turnToken: string, text: string): Promise<void> {
-  return invoke("acp_steer", { turnToken, text });
+export function acpSteer(turnToken: string, text: string, profileId: string): Promise<void> {
+  return invoke("acp_steer", { turnToken, text, profileId });
 }
 
-export function acpCancel(): Promise<void> {
-  return invoke("acp_cancel");
+export function acpCancel(profileId: string): Promise<void> {
+  return invoke("acp_cancel", { profileId });
 }
 
-export function acpClose(): Promise<void> {
-  return invoke("acp_close");
+export function acpClose(profileId: string): Promise<void> {
+  return invoke("acp_close", { profileId });
 }
 
 export async function acpNewChat(
@@ -215,6 +221,7 @@ export async function acpSwitchSession(
 
 export async function acpSetSessionModel(
   options: {
+    profileId: string;
     modelId?: string | null;
     reasoningEffort?: string | null;
   },
@@ -225,6 +232,7 @@ export async function acpSetSessionModel(
     channel.onmessage = onEvent;
   }
   return invoke<AcpSessionModelOptions>("acp_set_session_model", {
+    profileId: options.profileId,
     modelId: options.modelId ?? null,
     reasoningEffort: options.reasoningEffort ?? null,
     onEvent: channel,
@@ -238,6 +246,7 @@ export async function acpSetSessionModel(
  */
 export async function acpSetSessionConfig(
   options: {
+    profileId: string;
     configId: string;
     value: string;
   },
@@ -248,6 +257,7 @@ export async function acpSetSessionConfig(
     channel.onmessage = onEvent;
   }
   return invoke<AcpSessionModelOptions>("acp_set_session_config", {
+    profileId: options.profileId,
     configId: options.configId,
     value: options.value,
     onEvent: channel,

@@ -15,3 +15,7 @@ export function transcriptKey(
 export function subtitleChoicesKey(path: string | null | undefined) {
   return ["subtitleChoices", path] as const;
 }
+
+export function asrStatusKey() {
+  return ["asrStatus"] as const;
+}

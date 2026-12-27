@@ -98,7 +98,7 @@ import { AgentSettingsPanel } from "./AgentSettingsPanel";
 import { ChatHistorySheet } from "@dawnsight/chat-ui/components/ChatHistorySheet";
 import { ChatShell } from "@dawnsight/chat-ui/components/ChatShell";
 import { ChatColumn } from "@dawnsight/chat-ui/components/ChatShell";
-import { ChatToolbar } from "./ChatToolbar";
+import { ChatToolbar, type ProfileActivity } from "./ChatToolbar";
 import { AcpQuotaBadge } from "./AcpQuotaBadge";
 import { CompanionHeaderPanel } from "./CompanionHeaderPanel";
 import {
@@ -114,7 +114,8 @@ import {
   type ChatMessageListHandle,
   type ChatScrollSnapshot,
 } from "@dawnsight/chat-ui/components/chat/ChatThread";
-import { AssistantComposer, type AssistantComposerHandle } from "@dawnsight/chat-ui/components/chat/Composer";
+import { VoiceComposer } from "./VoiceComposer";
+import type { AssistantComposerHandle } from "@dawnsight/chat-ui/components/chat/Composer";
 import { ContextView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 import { ChatEmptyState } from "@yitom/chat-ui";
 import { ChatMarkdownLazy } from "./ChatMarkdownLazy";
@@ -201,14 +202,73 @@ function isStoryWriteToolTitle(title: string | null | undefined): boolean {
 }
 
 /** Kept mounted in ChatDock after first open; hide ≠ unmount. */
-export function AcpPanel() {
+export function AcpPanel({ visible = true }: { visible?: boolean }) {
+  // 任务契约唯一源头是后端提示词仓库：挂载即同步版本表，
+  // 快捷任务解析不再依赖前端硬编码（离线/失败时保留 fallback）。
+  useSyncTaskContracts();
+
+  // 卸载/切后台/关页面前把 trailing 写完：flush 是异步（先内存后 DB），
+  // 这里一律 void 调用，不阻塞卸载路径；DB 失败回队，下次启动迁移重试。
+  useEffect(() => {
+    const flush = () => {
+      void flushChatRestore();
+    };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", flush);
+      void flushChatRestore();
+    };
+  }, []);
+
+  const selected = useAcpProfilesStore((s) => s.activeProfileId);
+  const [opened, setOpened] = useState([selected]);
+  const [activity, setActivity] = useState<Record<string, ProfileActivity>>({});
+  const report = useCallback((id: string, next: ProfileActivity) => {
+    setActivity((old) => old[id] === next ? old : { ...old, [id]: next });
+  }, []);
+  // The dock can be collapsed while a background turn needs attention.
+  useEffect(() => {
+    const states = Object.entries(activity)
+      .filter(([id]) => !visible || id !== selected)
+      .map(([, state]) => state);
+    const priority = ["等待确认", "回答失败", "新回复", "正在回答"] as const;
+    const backgroundActivity = priority.find((state) => states.includes(state)) ?? null;
+    useChatUiStore.setState({ backgroundActivity });
+  }, [activity, selected, visible]);
+  useEffect(() => () => { useChatUiStore.setState({ backgroundActivity: null }); }, []);
+
+  if (!opened.includes(selected)) setOpened([...opened, selected]);
+  // Leave each visited controller mounted. Only the foreground thread renders
+  // its message list, dialogs and composer. No unopened profile is started.
+  return opened.map((id) => (
+    <ProfileChat
+      key={id}
+      activeProfileId={id}
+      foreground={id === selected}
+      visible={visible && id === selected}
+      activity={activity}
+      report={report}
+    />
+  ));
+}
+
+function ProfileChat({ activeProfileId, foreground, visible, activity, report }: {
+  activeProfileId: string;
+  foreground: boolean;
+  visible: boolean;
+  activity: Record<string, ProfileActivity>;
+  report: (profileId: string, state: ProfileActivity) => void;
+}) {
   const queryClient = useQueryClient();
   const currentFile = usePlayerStore((s) => s.currentFile);
   const visualEnabled = useAcpSettingsStore((s) => s.visionCapable && s.allowVideoClips !== false);
   const canSample = usePlayerStore((s) =>
     !s.isSeeking && !s.replay && (s.status === "Playing" || s.status === "Paused") && s.durationMs > 0,
   );
-  const activeProfileId = useAcpProfilesStore((s) => s.activeProfileId);
+  const [unread, setUnread] = useState<"新回复" | "回答失败" | null>(null);
+  const selectedModel = useAcpSettingsStore((s) => s.modelId);
   const profilesSig = useAcpProfilesStore((s) => profilesSignature(s.profiles));
   // 会话 hint 按 agent 分键：当前 profile 只读自家键。切到 claude/cursor
   // 时 codex 的 hint 原样躺在 "codex" 键里，切回即 resume，谁也不删谁的。
@@ -226,15 +286,12 @@ export function AcpPanel() {
     queryFn: () => {
       const state = useAcpProfilesStore.getState();
       return getAcpStatus(
-        profilesHintFromStore(state.activeProfileId, state.profiles),
+        profilesHintFromStore(activeProfileId, state.profiles),
       );
     },
+    enabled: foreground,
     staleTime: 15_000,
   });
-
-  // 任务契约唯一源头是后端提示词仓库：挂载即同步版本表，
-  // 快捷任务解析不再依赖前端硬编码（离线/失败时保留 fallback）。
-  useSyncTaskContracts();
 
   const idSeq = useState(() => ({ n: 0 }))[0];
   const listKey = useId();
@@ -257,7 +314,7 @@ export function AcpPanel() {
   // reseeding，绝不闪别的世界的旧内容）。只认当前 profile 自家键的快照；对账信息进 restoreRef，
   // 由 sessionSaved 与 resume 尝试做一次新旧会话对账（第 2 层）。
   const [{ session, initialRestore }] = useState(() => {
-    const mountProfileId = useAcpProfilesStore.getState().activeProfileId;
+    const mountProfileId = activeProfileId;
     const restored = readChatRestore(mountProfileId);
     return {
       initialRestore: restored,
@@ -303,8 +360,9 @@ export function AcpPanel() {
     setSteeringToken(null);
   };
   const drainLockRef = useRef(false);
-  const [promptQueue, setPromptQueue] = useState<QueuedPrompt[]>([]);
-  const promptQueueRef = useRef<QueuedPrompt[]>([]);
+  type PendingTurn = QueuedPrompt & { scope: ReturnType<typeof captureScope> };
+  const [promptQueue, setPromptQueue] = useState<PendingTurn[]>([]);
+  const promptQueueRef = useRef<PendingTurn[]>([]);
   const [questions, setQuestions] = useState<AcpQuestion[]>([]);
   const dismissQuestion = useCallback((requestId: string) => {
     setQuestions((current) => current.filter((question) => question.requestId !== requestId));
@@ -379,11 +437,14 @@ export function AcpPanel() {
   draftRef.current = draft;
 
   const available = statusQuery.data?.available ?? false;
-  const sessionActive = statusQuery.data?.sessionActive ?? false;
+  const live = statusQuery.data;
+  const sessionActive = Boolean(live?.sessionActive &&
+    (live.liveProfileId ?? live.activeProfileId) === activeProfileId &&
+    (!live.liveSessionId || !savedSession || live.liveSessionId === savedSession.sessionId));
   const sessionCwd = workspaceCwdFromMedia(currentFile);
-  useEffect(() => { setQuestions([]); }, [activeProfileId, sessionCwd]);
 
-  const videoContext = useVideoPromptContext();
+
+  const videoContext = useVideoPromptContext(foreground);
   const {
     handleDraftChange,
     clearTypingAnchor,
@@ -403,19 +464,47 @@ export function AcpPanel() {
     [session],
   );
 
-  const syncPromptQueue = (next: QueuedPrompt[]) => {
+  const syncPromptQueue = (next: PendingTurn[]) => {
     promptQueueRef.current = next;
     setPromptQueue(next);
   };
 
+  // B3 水合：effect 里异步回填（SQLite 主层），首渲染不阻塞。
+  // 回调只在面板仍空白时 reseeding（水合回来的是用户还没动过的旧世界），
+  // 用户已输入/已有 turns 一律不覆盖；同时补对账基线（冷启动同步路径
+  // 建不出基线，新会话落定时靠它清掉旧 turns 防僵尸恢复）；切换 epoch 由 hook 内 seq 守卫。
+  const hydrated = useChatStoreHydrate({
+    queryClient,
+    profileId: activeProfileId,
+    sessionId: savedSession?.sessionId ?? null,
+    onSnapshotHydrated: (snapshot) => {
+      if (
+        session.getTurnCount(activeProfileIdRef.current) > 0 ||
+        draftRef.current.trim().length > 0
+      ) {
+        return;
+      }
+      connection.seedRestoreBaseline(snapshot);
+      seedHandledProposals(snapshot.turns);
+      session.hydrateTurns(activeProfileIdRef.current, snapshot.turns, {
+        clearNotices: false,
+      });
+      setDraft(snapshot.draft);
+    },
+  });
+
   // 连接域：connect/close、会话落定对账、新建/切换会话 mutation。
   const connection = useAcpConnection({
+    activeProfileId,
+    foreground,
     queryClient,
     sessionCwd,
     profilesSig,
     available,
     sessionActive,
-    statusLoading: statusQuery.isLoading,
+    liveSessionId: live?.liveSessionId,
+    liveCwd: live?.liveCwd,
+    statusLoading: statusQuery.isLoading || !hydrated,
     promptBusy: busy,
     turnsRef,
     idSeq,
@@ -457,7 +546,7 @@ export function AcpPanel() {
     sessionCwd,
     activeProfileId,
     sessionActive,
-    connected: connection.connectionState === "connected",
+    connected: foreground && connection.connectionState === "connected",
     composerBusy,
     promptBusy: busy,
     newChatPending: connection.newChatPending,
@@ -524,6 +613,7 @@ export function AcpPanel() {
   );
 
   useEffect(() => {
+    if (!hydrated) return;
     const input = {
       profileId: activeProfileId,
       sessionId: savedSession?.sessionId ?? "",
@@ -536,67 +626,7 @@ export function AcpPanel() {
     } else {
       scheduleClearChatRestore(activeProfileId, savedSession?.sessionId ?? "");
     }
-  }, [persistTurns, draft, activeProfileId, sessionCwd, savedSession?.sessionId]);
-  // 卸载/切后台/关页面前把 trailing 写完：flush 是异步（先内存后 DB），
-  // 这里一律 void 调用，不阻塞卸载路径；DB 失败回队，下次启动迁移重试。
-  useEffect(() => {
-    const flush = () => {
-      void flushChatRestore();
-    };
-    window.addEventListener("pagehide", flush);
-    window.addEventListener("beforeunload", flush);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      window.removeEventListener("beforeunload", flush);
-      void flushChatRestore();
-    };
-  }, []);
-
-  // B3 水合：effect 里异步回填（SQLite 主层），首渲染不阻塞。
-  // 回调只在面板仍空白时 reseeding（水合回来的是用户还没动过的旧世界），
-  // 用户已输入/已有 turns 一律不覆盖；同时补对账基线（冷启动同步路径
-  // 建不出基线，新会话落定时靠它清掉旧 turns 防僵尸恢复）；切换 epoch 由 hook 内 seq 守卫。
-  useChatStoreHydrate({
-    queryClient,
-    profileId: activeProfileId,
-    sessionId: savedSession?.sessionId ?? null,
-    onSnapshotHydrated: (snapshot) => {
-      if (
-        session.getTurnCount(activeProfileIdRef.current) > 0 ||
-        draftRef.current.trim().length > 0
-      ) {
-        return;
-      }
-      connection.seedRestoreBaseline(snapshot);
-      seedHandledProposals(snapshot.turns);
-      session.hydrateTurns(activeProfileIdRef.current, snapshot.turns, {
-        clearNotices: false,
-      });
-      setDraft(snapshot.draft);
-    },
-  });
-
-  // 换 Agent = 换世界。本地草稿与标题覆盖在渲染期同步重置，
-  // 对话线程由 `@yitom/chat-session` 按 profileId/runtimeId 分桶持久化，
-  // 不在渲染期写外部 store。
-  const [renderedProfileId, setRenderedProfileId] = useState(activeProfileId);
-  if (renderedProfileId !== activeProfileId) {
-    setRenderedProfileId(activeProfileId);
-    const snapshot = readChatRestore(activeProfileId);
-    setDraft(snapshot?.draft ?? "");
-    connection.setTitleOverrides({});
-  }
-
-  useEffect(() => {
-    session.ensureProfile(activeProfileId, true);
-    if (session.getTurnCount(activeProfileId) === 0) {
-      const snapshot = readChatRestore(activeProfileId);
-      if (snapshot?.turns.length) {
-        session.hydrateTurns(activeProfileId, snapshot.turns);
-      }
-    }
-  }, [activeProfileId, session]);
-
+  }, [hydrated, persistTurns, draft, activeProfileId, sessionCwd, savedSession?.sessionId]);
   const handlePasteImages = (files: File[]) => {
     const { accepted, rejected } = pickAcceptableFiles(files, attachments.length);
     for (const reason of rejected) pushSystem(reason);
@@ -631,7 +661,7 @@ export function AcpPanel() {
 
   // P6-M3 shortcut-ask: seed the anchor at the asked-about time BEFORE the
   // draft change, so the idle window keeps it instead of re-anchoring live.
-  const askAboutRequest = useAskAboutStore((s) => s.request);
+  const askAboutRequest = useAskAboutStore((s) => foreground ? s.request : null);
   useEffect(() => {
     if (!askAboutRequest) return;
     seedAnchorPositionMs(askAboutRequest.anchorMs);
@@ -663,53 +693,23 @@ export function AcpPanel() {
   );
 
   useEffect(() => {
+    if (!visible) return;
     setAcpResponding(composerBusy);
     return () => setAcpResponding(false);
-  }, [composerBusy, setAcpResponding]);
+  }, [visible, composerBusy, setAcpResponding]);
 
-  // 表头一键换 Agent：与“Agent 设置”里的下拉同规则——画像归属各家，
-  // 切换即清模型选择（codex 的模型绝不漏进 cursor），各家会话记忆
-  // 按 profile 分键保留，切回即 resume（见 session 隔离）。
-  // 唯一入口恒走 switchActiveProfileId（裸 setActiveProfileId 只留给
-  // 非切换场景）；ChatToolbar 下拉经本回调间接受益，无需直连 store。
+  const attention = Boolean(pendingPermission || questions.length);
+  useEffect(() => {
+    if (visible && unread) setUnread(null);
+    report(activeProfileId,
+      attention ? "等待确认" : busy ? "正在回答" : unread && !visible ? unread :
+      connection.connectionState === "connected" ? "已连接" :
+      connection.connectionState === "connecting" ? "正在连接" : "未连接",
+    );
+  }, [visible, activeProfileId, attention, busy, unread, connection.connectionState, report]);
+
   const handleSwitchProfile = (id: string) => {
-    // busy/composerBusy 守卫保留：回合进行中（对标隔壁 prompting）拒绝切换，
-    // promptQueue 非空即隐含 busy，本清队列只是防竞态的兜底。
-    if (id === activeProfileId || composerBusy) return;
-    // 切换三清（对标隔壁 99-101 行清空旧家遗留）：旧世界的瞬态绝不漏进新世界。
-    // 取消 in-flight turn controller、清 permission 弹窗、清 progress 行与 seal。
-    session.turnController.invalidateSend();
-    activeTurnIdRef.current = null;
-    session.clearPermission();
-    connection.setProgress(null);
-    if (connection.progressOwnerRef.current) {
-      connection.progressOwnerRef.current = sealProgressOwner(
-        connection.progressOwnerRef.current,
-        connection.progressOwnerRef.current.turnId,
-      );
-    }
-    // 排队与打断锁、proposal 账本、粘贴附件全部清空。
-    drainLockRef.current = false;
-    syncPromptQueue([]);
-    handledProposalIdsRef.current.clear();
-    proposalTurnByIdRef.current.clear();
-    proposalBindingsRef.current = createProposalBindings();
-    setAttachments([]);
-    // 立即确保并按需水合目标 profile 的 ChatSessionStore 线程。
-    session.ensureProfile(id, true);
-    if (session.getTurnCount(id) === 0) {
-      const targetSnapshot = readChatRestore(id);
-      if (targetSnapshot?.turns.length) {
-        session.hydrateTurns(id, targetSnapshot.turns);
-      }
-    }
-    // F2：切 profile 进新世界前同样停 hook（各家消息随后水合替换内容）。
-    stopChatFollow();
-    useAcpProfilesStore.getState().switchActiveProfileId(id);
-    // switchActiveProfileId restores this profile's own model/effort selection.
-    // savedSessions hint 与 chatRestore 快照按 profile 分键故意保留：
-    // 切回即 resume，本路径绝不删别家键（也不调 scheduleClear/discard）。
-    void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+    if (id !== activeProfileId) useAcpProfilesStore.getState().switchActiveProfileId(id);
   };
 
   const tryLoadAnnotationProposal = useCallback(async (turnId: string) => {
@@ -870,6 +870,8 @@ export function AcpPanel() {
           }
         }
         if (event.type === "finished" || event.type === "failed") {
+          if (activeTurnIdRef.current === turnId)
+            setUnread(event.type === "finished" ? "新回复" : "回答失败");
           // 气泡更新上面已做；清行 + seal 只有归属者能做，且只做一次。
           // 迟到的 finished 不许清掉新一轮的行，finished 之后的迟到
           // progress 会被 seal 挡掉（“回答结束还在发送”的根因）。
@@ -882,7 +884,7 @@ export function AcpPanel() {
             connection.setProgress(null);
           }
           storyWriteToolIdsRef.current.clear();
-          void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+          void queryClient.invalidateQueries({ queryKey: ["acp-status", activeProfileId] });
           invalidateStoryArchive();
         }
         break;
@@ -912,20 +914,47 @@ export function AcpPanel() {
     clearSteering();
     drainLockRef.current = false;
     setBusy(false);
+    session.clearPermission();
     setQuestions([]);
     connection.setProgress(null);
     connection.progressOwnerRef.current = null;
     storyWriteToolIdsRef.current.clear();
-    void queryClient.invalidateQueries({ queryKey: ["acp-status"] });
+    void queryClient.invalidateQueries({ queryKey: ["acp-status", activeProfileId] });
     invalidateStoryArchive();
     window.setTimeout(() => composerRef.current?.focusInput(), 0);
     window.setTimeout(() => composerRef.current?.focusInput(), 120);
   };
 
+  // A queue item can run after another profile becomes visible. Keep its
+  // model, permissions, subtitle track and playback anchor from submission.
+  function captureScope(anchorPositionMs: number) {
+    const settings = useAcpSettingsStore.getState();
+    return {
+      media: currentFile,
+      clientSettings: clientSettingsFromStore(settings),
+      profilesHint: profilesHintFromStore(activeProfileId, useAcpProfilesStore.getState().profiles),
+      thinkingLevel: settings.thinkingLevel,
+      frozenContext: buildAnchoredVideoPromptContext({
+        base: videoContext,
+        anchorPositionMs,
+        durationMs: usePlayerStore.getState().durationMs,
+      }),
+    };
+  }
+
+  function queuedTurn(text: string, anchor: number, images: ChatImageAttachment[]): PendingTurn {
+    return {
+      ...createQueuedPrompt(text, anchor, undefined, images),
+      scope: captureScope(anchor),
+    };
+  }
+
   const launchTurn = ({
     text,
     anchorPositionMs,
     images,
+    scope = captureScope(anchorPositionMs),
+    recording,
     taskId,
     visualRevision,
     visualRecall,
@@ -933,6 +962,8 @@ export function AcpPanel() {
     text: string;
     anchorPositionMs: number;
     images: ChatImageAttachment[];
+    scope?: ReturnType<typeof captureScope>;
+    recording?: { data: string; sessionId: string; modelId: string | null };
     taskId?: AcpTaskId;
     visualRevision?: number;
     visualRecall?: boolean;
@@ -948,18 +979,11 @@ export function AcpPanel() {
           connection.setProgress(null);
           session.clearPermission();
 
-          const player = usePlayerStore.getState();
-          const frozenContext = buildAnchoredVideoPromptContext({
-            base: videoContext,
-            anchorPositionMs,
-            durationMs: player.durationMs,
-          });
+          const { frozenContext, thinkingLevel: level } = scope;
           const evidenceMediaPath = localEvidenceSource(frozenContext?.mediaPath);
-          const profileState = useAcpProfilesStore.getState();
-          const profileId = profileState.activeProfileId;
-          const level = useAcpSettingsStore.getState().thinkingLevel;
+          const profileId = activeProfileId;
           const turnId = session.beginTurn(profileId, {
-            text,
+            text: recording ? (text ? "语音消息 · " + text : "语音消息") : text,
             images,
             anchorMs: anchorPositionMs,
             shortcutTaskId: taskId,
@@ -983,20 +1007,15 @@ export function AcpPanel() {
           return {
             profileId,
             turnId,
-            text,
+            text: recording && !text ? "请听录音并回复。" : text,
             taskId,
             frozenContext,
             promptImages,
             savedSessionHint: useAcpSessionStore
               .getState()
               .savedSessionFor(profileId),
-            clientSettings: clientSettingsFromStore(
-              useAcpSettingsStore.getState(),
-            ),
-            profilesHint: profilesHintFromStore(
-              profileId,
-              profileState.profiles,
-            ),
+            clientSettings: scope.clientSettings,
+            profilesHint: scope.profilesHint,
             thinkingLevel: level,
             streamBuffer,
           };
@@ -1011,6 +1030,7 @@ export function AcpPanel() {
               cwd: sessionCwd,
               context: target.frozenContext,
               images: target.promptImages,
+              recording,
               visualRevision,
               visualRecall,
               savedSession: target.savedSessionHint,
@@ -1027,7 +1047,7 @@ export function AcpPanel() {
         },
         onError: (target, error) => {
           if (target) {
-            session.clearPermission();
+            setUnread("回答失败");
             target.streamBuffer.close();
             const message = errorMessage(error);
             const code =
@@ -1116,27 +1136,29 @@ export function AcpPanel() {
     }
     if (!available || connection.connectionState !== "connected") return;
     const { next, rest } = dequeuePrompt(promptQueueRef.current);
-    if (!next) return;
+    if (!next || next.scope.media !== currentFile) return;
     drainLockRef.current = true;
     busyRef.current = true;
     syncPromptQueue(rest);
     launchTurn({
       text: next.text,
+      scope: next.scope,
       anchorPositionMs: next.anchorPositionMs,
       images: next.images ?? [],
     });
   };
 
   useEffect(() => {
-    if (busy || composerBusy || pendingPermission) return;
+    if (busy || composerBusy || attention) return;
     if (!available || connection.connectionState !== "connected") return;
     if (promptQueue.length === 0) return;
     launchNextQueuedPrompt();
   }, [
+    currentFile,
     available,
     busy,
     composerBusy,
-    pendingPermission,
+    attention,
     connection.connectionState,
     promptQueue,
   ]);
@@ -1156,7 +1178,7 @@ export function AcpPanel() {
       syncPromptQueue(
         enqueuePrompt(
           promptQueueRef.current,
-          createQueuedPrompt(text, anchorPositionMs, undefined, images),
+          queuedTurn(text, anchorPositionMs, images),
         ),
       );
       setDraft("");
@@ -1203,7 +1225,7 @@ export function AcpPanel() {
     steeringSending.current = true;
     setSteeringInFlight(true);
     try {
-      await acpSteer(token, text);
+      await acpSteer(token, text, activeProfileId);
       if (steeringOwner.current === token) {
         if (draftRef.current === original) clearTypingAnchor();
         setDraft((latest) => latest === original ? "" : latest);
@@ -1235,7 +1257,7 @@ export function AcpPanel() {
     syncPromptQueue(
       bargeInPrompt(
         promptQueueRef.current,
-        createQueuedPrompt(text, anchorPositionMs, undefined, images),
+        queuedTurn(text, anchorPositionMs, images),
       ),
     );
     setDraft("");
@@ -1249,7 +1271,7 @@ export function AcpPanel() {
       isCurrent: (target) =>
         activeProfileIdRef.current === target.profileId &&
         activeTurnIdRef.current === target.turnId,
-      execute: () => acpCancel(),
+      execute: () => acpCancel(activeProfileId),
       onResult: () => {},
       onError: () => {},
     });
@@ -1269,7 +1291,7 @@ export function AcpPanel() {
       isCurrent: (target) =>
         activeProfileIdRef.current === target.profileId &&
         activeTurnIdRef.current === target.turnId,
-      execute: () => acpCancel(),
+      execute: () => acpCancel(activeProfileId),
       onResult: () => {},
       onError: () => {},
     });
@@ -1328,7 +1350,9 @@ export function AcpPanel() {
         ? `回合进行中…（已排队 ${promptQueue.length} 条）`
         : "回合进行中…"
       : promptQueue.length > 0
-        ? `排队 ${promptQueue.length} 条，即将发送…`
+        ? promptQueue[0]?.scope.media !== currentFile
+          ? "排队已暂停，请回到原视频或移除排队消息"
+          : `排队 ${promptQueue.length} 条，即将发送…`
         : connection.connectionState === "connected" && sessionCwd
         ? `工作目录：${sessionCwd}${sessionResolutionText ? ` · ${sessionResolutionText}` : ""}${dawnsightToolCalls > 0 ? ` · Dawnsight 工具已调用 ${dawnsightToolCalls} 次` : ""}`
         : connection.connectionState === "connecting"
@@ -1413,6 +1437,32 @@ export function AcpPanel() {
     ],
   );
 
+  if (!foreground) return null;
+
+  // The first status arrives before session/open returns its model list.
+  // Do not launch a second discovery process while that list is on the way.
+  // Standalone settings and chapter discovery remain independent.
+  const waitingForSessionOptions = available && !live?.sessionActive &&
+    connection.connectionState !== "error" && connection.connectionState !== "unavailable";
+  const liveModel = live?.sessionModelOptions?.currentModelId ?? null;
+  const nativeAudio = Boolean(sessionActive && live?.audioPrompts && live.liveSessionId
+    && (!selectedModel || selectedModel === liveModel) && !attention);
+  const sendAudio = (data: string) => {
+    if (!visible || !nativeAudio || !live?.liveSessionId || composerBusy || busyRef.current ||
+        attachments.length || promptQueueRef.current.length || connection.connectionState !== "connected" ||
+        useAcpProfilesStore.getState().activeProfileId !== activeProfileId) return;
+    const anchorPositionMs = consumeAnchorPositionMs();
+    history.setStickToEnd(true);
+    scrollViewportToBottom();
+    setDraft("");
+    launchTurn({
+      text: draft.trim(),
+      anchorPositionMs,
+      images: [],
+      recording: { data, sessionId: live.liveSessionId, modelId: liveModel },
+    });
+  };
+
   const welcomeTitle = currentFile ? "想问哪一段？" : "开始对话";
   const welcomeNode = (
     <>
@@ -1436,10 +1486,11 @@ export function AcpPanel() {
   const composerNode = (
     <div className="flex flex-col gap-2">
       {questions.map((question) => (
-        <AcpQuestionCard key={question.requestId} question={question} onDone={dismissQuestion} />
+        <AcpQuestionCard profileId={activeProfileId} key={question.requestId} question={question} onDone={dismissQuestion} />
       ))}
       {pendingPermission ? (
         <PermissionPrompt
+          profileId={activeProfileId}
           queue={permissionQueue}
           onDone={session.clearPermission}
         />
@@ -1474,7 +1525,11 @@ export function AcpPanel() {
           </Button>
         </div>
       )}
-      <AssistantComposer
+      <VoiceComposer
+        active={visible}
+        scopeKey={JSON.stringify([activeProfileId, live?.liveSessionId, savedSession?.sessionId, currentFile, selectedModel, liveModel, viewportEpoch])}
+        nativeAudio={nativeAudio}
+        onSendAudio={sendAudio}
         ref={composerRef}
         value={draft}
         disabled={!available || connection.connectionState !== "connected"}
@@ -1509,7 +1564,7 @@ export function AcpPanel() {
         controls={
           <ComposerModelControls
             status={statusQuery.data}
-            busy={composerBusy}
+            busy={composerBusy || waitingForSessionOptions}
             sessionConnected={connection.connectionState === "connected"}
           />
         }
@@ -1538,6 +1593,7 @@ export function AcpPanel() {
             connectionState={connection.connectionState}
             profiles={statusQuery.data?.profiles}
             activeProfileId={activeProfileId}
+            activity={activity}
             onSwitchProfile={handleSwitchProfile}
             statusLine={statusLine}
             statusError={
@@ -1630,7 +1686,7 @@ export function AcpPanel() {
 
       <AgentSettingsPanel
         status={statusQuery.data}
-        busy={composerBusy}
+        busy={composerBusy || waitingForSessionOptions}
         sessionConnected={connection.connectionState === "connected"}
         sessionCwd={sessionCwd}
       />

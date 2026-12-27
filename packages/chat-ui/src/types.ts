@@ -81,7 +81,9 @@ export type AcpStatus = {
   sessionActive: boolean;
   busy: boolean;
   sessionModelOptions?: AcpSessionModelOptions | null;
-  /** Product id of the live session's runtime, if one is open (any profile). */
+  audioPrompts?: boolean;
+  liveSessionId?: string | null;
+  liveCwd?: string | null;
   liveProfileId?: string | null;
 };
 

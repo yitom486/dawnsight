@@ -6,6 +6,7 @@ import type { PendingPermission } from "../types";
 import { ApprovalView } from "@dawnsight/chat-ui/components/chat/ToolViews";
 
 type Props = {
+  profileId: string;
   queue: readonly PendingPermission[];
   onDone: (requestId: string) => void;
 };
@@ -14,7 +15,7 @@ type Props = {
  * 审批提示：同样的 `PendingPermission` 契约（allow 前缀批准、
  * reject/deny 否决，缺名回退文案），视觉走社区 Approval 卡。
  */
-export function PermissionPrompt({ queue, onDone }: Props) {
+export function PermissionPrompt({ queue, onDone, profileId }: Props) {
   const [selected, select] = useState<string>();
   const index = Math.max(
     0,
@@ -25,6 +26,7 @@ export function PermissionPrompt({ queue, onDone }: Props) {
   return (
     <RequestCard
       key={pending.requestId}
+      profileId={profileId}
       pending={pending}
       index={index}
       queue={queue}
@@ -35,6 +37,7 @@ export function PermissionPrompt({ queue, onDone }: Props) {
 }
 
 function RequestCard({
+  profileId,
   pending,
   index,
   queue,
@@ -63,10 +66,10 @@ function RequestCard({
     const requestId = pending.requestId;
     setBusy(true);
     setError(null);
-    void respondAcpPermission(requestId, optionId)
+    void respondAcpPermission(requestId, optionId, profileId)
       .then(() => {
-        if (mounted.current && currentRequest.current === requestId)
-          onDone(requestId);
+        // The profile controller outlives its card when the user switches away.
+        onDone(requestId);
       })
       .catch((err) => {
         if (mounted.current && currentRequest.current === requestId)

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { errorMessage } from "@/lib/format";
@@ -42,11 +42,13 @@ export function useChatStoreHydrate(input: {
   profileId: string;
   sessionId: string | null;
   onSnapshotHydrated?: HydratedSnapshotHandler;
-}): void {
+}): boolean {
+  const [hydrated, setHydrated] = useState(false);
   const { queryClient, profileId, sessionId, onSnapshotHydrated } = input;
   const handlerRef = useRef(onSnapshotHydrated);
   handlerRef.current = onSnapshotHydrated;
   const seqRef = useRef(0);
+  const checkedHint = useRef<string | null>(null);
 
   useEffect(() => {
     const key = profileId.trim();
@@ -66,6 +68,7 @@ export function useChatStoreHydrate(input: {
       handlerRef.current?.(snapshot);
     };
 
+    const initialHint = useAcpSessionStore.getState().savedSessionFor(key);
     void (async () => {
       try {
         await migrateLegacyChatStoreOnce();
@@ -74,13 +77,17 @@ export function useChatStoreHydrate(input: {
       }
       if (cancelled || !isFresh()) return;
       try {
-        const hint = await fetchHintFromStore(key);
+        // After startup sessionSaved and explicit switches own the hint. A
+        // previous SQLite write can still be in flight when the ID changes.
+        const hint = checkedHint.current === key ? null : await fetchHintFromStore(key);
         if (cancelled || !isFresh()) return;
-        if (hint) {
+        checkedHint.current = key;
+        if (hint && useAcpSessionStore.getState().savedSessionFor(key) === initialHint) {
           queryClient.setQueryData(chatStoreQueryKeys.hint(key), hint);
           const current = useAcpSessionStore.getState().savedSessionFor(key);
           if (current?.sessionId !== hint.sessionId) {
             useAcpSessionStore.getState().setSavedSessionFor(key, hint);
+            return;
           }
         }
       } catch (error) {
@@ -106,10 +113,15 @@ export function useChatStoreHydrate(input: {
       if (cancelled || !isFresh()) return;
       applySnapshot(fallback);
       backfillSnapshotToStore(key, sessionKey, fallback);
-    })();
+    })().finally(() => {
+      if (!cancelled && isFresh() && useAcpSessionStore.getState().savedSessionFor(key)?.sessionId === (sessionId ?? undefined)) {
+        setHydrated(true);
+      }
+    });
 
     return () => {
       cancelled = true;
     };
   }, [queryClient, profileId, sessionId]);
+  return hydrated;
 }

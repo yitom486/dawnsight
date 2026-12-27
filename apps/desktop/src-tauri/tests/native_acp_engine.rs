@@ -332,6 +332,24 @@ fn native_codex_fixture_covers_model_audio_capability_and_in_turn_steering() {
             .call("session/capabilities", json!({ "sessionId": session_id }))
             .expect("session/capabilities");
         assert_eq!(live["capabilities"]["audioPrompts"], want_audio);
+
+        // Exercise the actual native encoder on both sides of the model switch.
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let pcm = [0.125; 4_000];
+        let wav = dawnsight_media::alhazen_audio::encode_wav_pcm16_mono(&pcm, 16_000).unwrap();
+        let response = engine.call(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "promptText": "listen",
+                "blocks": [{ "type": "audio", "mimeType": "audio/wav", "data": STANDARD.encode(wav) }]
+            }),
+        );
+        if want_audio {
+            assert_eq!(response.unwrap()["result"]["stopReason"], "end_turn");
+        } else {
+            assert!(response.is_err(), "must refuse audio on the text model");
+        }
     }
 
     // Steering outside an active turn must fail.

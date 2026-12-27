@@ -44,6 +44,22 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "turn/start":
       assert.equal(active, false);
       assert.equal(params.threadId, threadId);
+      if (params.input[0].text === "listen") {
+        assert.equal(params.model, "av");
+        assert.deepEqual(params.input.map(item => item.type), ["text", "audio"]);
+        const { url } = params.input[1];
+        assert.ok(url.startsWith("data:audio/wav;base64,"));
+        const wav = Buffer.from(url.split(",")[1], "base64");
+        assert.equal(wav.length, 44 + 4000 * 2);
+        assert.equal(wav.toString("ascii", 0, 4), "RIFF");
+        assert.equal(wav.readUInt32LE(24), 16000);
+        result = { turn: { id: "audio-turn", status: "inProgress" } };
+        setTimeout(() => notice("turn/completed", {
+          threadId, turn: { id: "audio-turn", status: "completed" },
+        }), 10);
+        break;
+      }
+      assert.deepEqual(params.input.map(item => item.type), ["text"]);
       active = true;
       result = { turn: { id: turnId, status: "inProgress" } };
       setTimeout(() => notice("item/agentMessage/delta", { threadId, turnId, itemId: "msg-1", delta: "STEER_READY" }), 30);

@@ -8,6 +8,7 @@ edition = "2021"
 dawnsight-media.workspace = true
 dawnsight-subtitle.workspace = true
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 tracing = "0.1"
 ureq = { version = "3.1", features = ["json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }

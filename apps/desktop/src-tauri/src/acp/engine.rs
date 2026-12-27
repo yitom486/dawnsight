@@ -208,7 +208,16 @@ impl SidecarEngine {
         }
     }
 
-    /// Terminate the engine worker (app shutdown). Best effort.
+    /// Disallow restarts by outstanding clones after closing a main chat.
+    pub(super) fn retire(&self) {
+        match &self.inner {
+            EngineInner::Native(native) => native.retire(),
+            #[cfg(test)]
+            EngineInner::Subprocess(sub) => sub.shutdown(),
+        }
+    }
+
+    /// Stop the current worker, allowing explicit reuse by other domains.
     pub fn shutdown(&self) {
         match &self.inner {
             EngineInner::Native(native) => native.shutdown(),
