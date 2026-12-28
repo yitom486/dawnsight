@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-## 0.6.0 候选版架构
+## 0.6.1 候选版架构
 
 Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
 - `apps/desktop/`：Tauri 2 桌面应用壳（React 前端 + `src-tauri` 原生窗口 / 命令胶水）
@@ -22,6 +22,8 @@ React 负责布局、控制和状态展示。Rust 负责原生窗口、解码器
 - Tauri 的 [AppState](apps/desktop/src-tauri/src/state/app_state.rs) 持有播放服务和桌面显示表面。[原生呈现层](apps/desktop/src-tauri/src/player/underlay/mod.rs) 接收解码画面，按前端提供的视频矩形绘制。支持画面下置的平台允许在画面上显示控制栏，X11 子窗口模式保留独立控制区。
 - [进度条与章节预览](apps/desktop/src-tauri/src/commands/player/preview.rs) 和 [MCP 截图](crates/dawnsight-mcp/src/tools/stills/history.rs) 各自按需读取本地媒体，不移动正片播放位置。两者分别核验媒体版本和请求范围，互不共享缓存。
 - [进程内 ACP 引擎](apps/desktop/src-tauri/src/acp/native_engine/mod.rs) 按需连接助手。主聊天、章节和已看问答分别校验会话与工具权限。详见 [MCP 并行执行与复用边界](docs/tools/02-mcp-parallel-tool-execution.md)。
+- [主聊天](apps/desktop/src-tauri/src/acp/main_chats.rs)按助手隔离。单独开启的[本片陪看](apps/desktop/src/features/story/companion.ts)独立计次，播放器隐藏时暂停发起自动提醒。
+- [录音](apps/desktop/src-tauri/src/commands/voice.rs)由 Rust 按需采集。本地转写只回填草稿，选择原声时可在[输入框](apps/desktop/src/features/acp/components/VoiceComposer.tsx)临时试听 WAV，用户确认后才交给当前支持音频的会话。试听不占用正片播放器。
 
 构建和验证参见 [Alhazen 播放内核](README.md#alhazen-播放内核) 和 [CI 检查脚本](scripts/test-alhazen.mjs)。候选版安装包不再捆绑 libmpv、FFmpeg 或 ffprobe。
 

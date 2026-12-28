@@ -1,8 +1,8 @@
 # Dawnsight — AI Video Reader
 
-> 最新正式版 [0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5) · Windows x64 / macOS arm64 / Linux x64
+> 正式版下载 · [Windows x64 和 Linux x64 0.6.0](https://github.com/yitom486/dawnsight/releases/tag/v0.6.0) · [macOS arm64 0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5)
 >
-> 下文介绍尚未正式发布的 **0.6.0 候选版**。本次更新包括 Alhazen 播放内核、[播放器新布局与原片预览](ui/README.md)和[本地 AI 取证优化](docs/tools/02-mcp-parallel-tool-execution.md)。
+> 下文介绍尚未正式发布的 **0.6.1 候选版**。本次更新包括[本片陪看与追问](docs/ai-native-video-player.md#主动陪看本片单独开启)、[语音输入和多助手切换](docs/ai-native-video-player.md#普通对话的热切换与语音输入)，以及 macOS 播放与 MP4 字幕修复。
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 
@@ -25,7 +25,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 - 在支持画面下置的窗口播放本地视频时，悬停或拖动进度条可预览最多五张画面。默认只预览正片位置及以前的画面，预览不会增加已看记录。需要查看后续内容时可在时间轴中打开「显示后续」。
 - 支持本地视频，也可按需用 `yt-dlp` 解析在线视频。HTTP(S) 直链支持音视频合一或分开传输。切换清晰度时，原视频继续播放或保持暂停。新画质验证失败时保留原画质。
 - 播放直链时可分别使用视频和音频的 `User-Agent` 与 `Referer`。浏览器登录态仅供解析使用。若直链也需要登录，可导入 Netscape 格式的 `cookies.txt`。播放器仅向原页面主机及其子域的 HTTPS 直链发送匹配的 Cookie。
-- 可播放无需额外请求头的公开 HLS（`.m3u8`）。[macOS 的公开 HLS 验证](https://github.com/yitom486/dawnsight/actions/runs/51982579474/job/160722246439)曾在首帧出现前失败。暂不支持直接读取 DASH 清单（`.mpd`）或分段下载描述。
+- 可播放无需额外请求头的公开 HLS（`.m3u8`）。0.6.1 在 macOS 上对小尺寸 VP9 视频优先使用软件解码，修复首帧加载失败的问题。暂不支持直接读取 DASH 清单（`.mpd`）或分段下载描述。
 - 自动识别同目录及媒体库中的分集，方便连续观看。
 - 支持全屏 AI 侧栏：点击顶部星形按钮开关对话、拖动分隔条调节宽度，窗口与全屏模式分别记忆宽度，按 `Esc` 优先收起对话。
 
@@ -50,6 +50,9 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 
 ### 可选的多 Agent 对话与画面核对
 
+- 在「剧情档案」开启本片陪看，可以只在自己提问时调用助手，也可以定时获取提示。提醒和追问共用次数上限，点「查看原句」可以核对台词。
+- 普通对话可切换助手，分别保留草稿和消息队列。已发出的请求可能在后台继续运行和计费。
+- 点击麦克风可在本机转写语音，编辑文字后再发送。助手支持音频时也可选择录制原声、试听并确认发送。
 - 只有主动发起会话或任务时才按需启动 ACP Agent，不影响普通播放与阅读。
 - 支持 ChatGPT/Codex、Claude、Gemini、Copilot、OpenCode、Cursor、DeepSeek、agy 及自定义命令共 9 种画像，各画像独立保存会话记忆。
 - 按运行时能力提供流式交互卡片（含 `VideoMoment` 与 `FrameStrip`）、模型思考档位、额度查询、表单提问与生成途中文字纠偏；断线重连优先恢复原会话，失败时明确提示新开会话。
@@ -77,11 +80,11 @@ Dawnsight 特别适合以下场景：
 2. 下载对应系统的安装包：Windows 使用 MSI / NSIS，macOS 使用 DMG，Linux 使用 AppImage / deb；已安装的版本支持在应用内自动检查并安装更新。
 3. 安装后打开 Dawnsight，选择本地视频即可开始播放和阅读。
 
-终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.0 候选版沿用 0.5.5 的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
+终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.1 候选版沿用 0.5.5 和 0.6.0 的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
 
 ## 项目状态
 
-`0.6.0` 候选版聚焦原生播放、播放器交互和 AI 取证。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
+`0.6.1` 候选版聚焦陪看、语音和日常对话。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
 
 请以 [ROADMAP.md](ROADMAP.md) 了解阶段目标，以发布页和 [CHANGELOG.md](CHANGELOG.md) 了解具体版本变化。
 

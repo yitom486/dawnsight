@@ -3,7 +3,7 @@
 | Phase | Focus |
 |-------|--------|
 | 1 | Native Player（**完成**） |
-| 2 | 媒体探测与媒体信息面板（**完成**，0.6.0 候选版改用 Alhazen） |
+| 2 | 媒体探测与媒体信息面板（**完成**，0.6.0 起改用 Alhazen） |
 | 3 | Subtitle / Transcript（**完成** — 文本字幕文稿 + 点击 seek） |
 | 4 | ASR（**完成** — 按需 whisper-cli，不预加载） |
 | 5 | Codex ACP（按需本机 CLI；未配置不影响播放） |
@@ -18,7 +18,7 @@
 
 优先让用户从回答中核对本地原片，按实际观看范围查找台词，并在回看后继续看剧。后续推进语义时间轴、可持续交互的 GenUI、主动开启的陪看、多模态搜索和个人视频知识库。详见 [AI 原生播放器计划与验收条件](docs/ai-native-video-player.md)。
 
-## 版本计划（2026-12-27 更新）
+## 版本计划（2026-12-28 更新）
 
 | 版本 | 状态 | 范围 |
 | --- | --- | --- |
@@ -29,7 +29,8 @@
 | [0.5.3](https://github.com/yitom486/dawnsight/releases/tag/v0.5.3) | 已发布 | 多语言字幕选轨、前集补录断点续做与逐集审核 |
 | [0.5.4](https://github.com/yitom486/dawnsight/releases/tag/v0.5.4) | 已发布 | 已看台词检索与剧情关联、跨集问答提速、ACP 会话控制 |
 | [0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5) | 已发布 | 进程内 Rust Turnforge 引擎替换 Bun sidecar、安装包瘦身、Montree Chat 0.5.1 与全平台新 Logo |
-| **0.6.0** | 发布候选 | Alhazen 原生播放、H.264 与 H.265 软件解码回退、播放器新布局、原片预览及 MCP 取证优化 |
+| [0.6.0](https://github.com/yitom486/dawnsight/releases/tag/v0.6.0) | Windows、Linux 已发布 | Alhazen 原生播放、H.264 与 H.265 软件解码回退、播放器新布局、原片预览及 MCP 取证优化 |
+| **0.6.1** | 发布候选 | 陪看追问、语音输入与试听、多助手切换、自由对话、MP4 字幕及 macOS 小尺寸 VP9 首帧修复 |
 | **0.7.0** | 计划中 | 网盘、WebDAV 与云端 NAS 播放 |
 
 跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。
@@ -47,7 +48,7 @@
 
 ## Phase 1 验收摘要
 
-- 0.6.0 候选版使用 Alhazen 和原生 GPU 表面呈现视频。详见[当前架构](ARCHITECTURE.md)。
+- 0.6.0 起使用 Alhazen 和原生 GPU 表面呈现视频。详见[当前架构](ARCHITECTURE.md)。
 - 控制：Open / Play / Pause / Stop / Seek / Volume / Rate
 - 状态：Rust 权威，Channel → Zustand 镜像
 - 检查：`cargo check` / `clippy -D warnings` / `bun run lint`
@@ -111,14 +112,14 @@
 
 ## 0.6.0 播放内核验收
 
-候选版通过 `PlayerService` 接入 [alhazen-core](https://github.com/yitom486/alhazen-core)。AI 对话沿用 0.5.5 的进程内 Rust ACP 引擎。字幕提取、SQLite 剧情档案、笔记和观看进度保持独立。
+0.6.0 通过 `PlayerService` 接入 [alhazen-core](https://github.com/yitom486/alhazen-core)。AI 对话沿用 0.5.5 的进程内 Rust ACP 引擎。字幕提取、SQLite 剧情档案、笔记和观看进度保持独立。
 
 使用多音轨、多语言字幕 MKV 和真实长视频，核对首帧时间、跳转后画面、音画同步、字幕起止、硬解与掉帧、连续切集和退出后的资源释放。实机验证还需覆盖 GPU 合成、全屏侧栏和原片回看返回点。合成长时间轴的定位测试不能证明整片连续播放的稳定性。
 
 ## Phase 8 — Unified GPU Composition（远期）
 
 > 本节保留 [ADR-0001](docs/adr/0001-unified-gpu-composition.md) 的 libmpv 研究方案和验收目标。
-> 0.6.0 候选版已切换到 [Alhazen 原生呈现路径](apps/desktop/src-tauri/src/player/underlay/mod.rs)，下文的后端名称和接口仅适用于旧方案。
+> 0.6.0 已切换到 [Alhazen 原生呈现路径](apps/desktop/src-tauri/src/player/underlay/mod.rs)，下文的后端名称和接口仅适用于旧方案。
 
 ### 背景与目标
 
