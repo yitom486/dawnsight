@@ -4,9 +4,9 @@
 
 用户问「她为什么突然不信任他了？」时，Dawnsight 应该能给出简短解释，找出用户看过的关键镜头，让用户点一次就能回看原片，结束后继续看剧。第一批先把这个体验做完整。
 
-本计划细化 [ROADMAP.md](../ROADMAP.md) 的 Phase 6 和 Phase 7。0.5.0 已支持本地已看问答、台词搜索、同集及跨集原片回看和剧情档案校对。0.6.0 引入 Alhazen 原生播放、[播放器布局与预览](../ui/README.md)和 [MCP 取证优化](tools/02-mcp-parallel-tool-execution.md)。0.6.1 候选版完善了陪看、切换助手与语音输入。网盘、WebDAV 与云端 NAS 播放计划在 0.7.0 推进。
+本计划细化 [ROADMAP.md](../ROADMAP.md) 的 Phase 6 和 Phase 7。0.5.0 已支持本地已看问答、台词搜索、同集及跨集原片回看和剧情档案校对。0.6.0 引入 Alhazen 原生播放、[播放器布局与预览](../ui/README.md)和 [MCP 取证优化](tools/02-mcp-parallel-tool-execution.md)。0.6.1 完善了陪看、切换助手与语音输入。网盘、WebDAV 与云端 NAS 播放计划在 0.7.0 推进。
 
-下文保留各批次的验收环境和结果。旧记录中的 libmpv、FFmpeg 和 ACP 边车描述对应当时的实现，当前候选版的运行依赖见[架构说明](../ARCHITECTURE.md)。
+下文保留各批次的验收环境和结果。旧记录中的 libmpv、FFmpeg 和 ACP 边车描述对应当时的实现，当前版本的运行依赖见[架构说明](../ARCHITECTURE.md)。
 
 ## 换设备后从这里继续
 

@@ -30,7 +30,7 @@
 | [0.5.4](https://github.com/yitom486/dawnsight/releases/tag/v0.5.4) | 已发布 | 已看台词检索与剧情关联、跨集问答提速、ACP 会话控制 |
 | [0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5) | 已发布 | 进程内 Rust Turnforge 引擎替换 Bun sidecar、安装包瘦身、Montree Chat 0.5.1 与全平台新 Logo |
 | [0.6.0](https://github.com/yitom486/dawnsight/releases/tag/v0.6.0) | Windows、Linux 已发布 | Alhazen 原生播放、H.264 与 H.265 软件解码回退、播放器新布局、原片预览及 MCP 取证优化 |
-| **0.6.1** | 发布候选 | 陪看追问、语音输入与试听、多助手切换、自由对话、MP4 字幕及 macOS 小尺寸 VP9 首帧修复 |
+| [0.6.1](https://github.com/yitom486/dawnsight/releases/tag/v0.6.1) | 已发布 | 陪看追问、语音输入与试听、多助手切换、自由对话、MP4 字幕及 macOS 小尺寸 VP9 首帧修复 |
 | **0.7.0** | 计划中 | 网盘、WebDAV 与云端 NAS 播放 |
 
 跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。
@@ -55,7 +55,7 @@
 
 ## Phase 3 摘要
 
-- 候选版由 Alhazen 读取内嵌文本字幕。
+- 由 Alhazen 读取内嵌文本字幕。
 - `SubtitleService`：列轨、抽出、解析 SRT/ASS/VTT
 - `TranscriptPanel`：高亮 + 点击 seek；支持外挂字幕
 - 文稿需要文本轨或 ASR。

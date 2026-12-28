@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-## 0.6.1 候选版架构
+## 0.6.1 架构
 
 Workspace 布局（`apps/desktop` + `packages/*` + `crates/*`）：
 - `apps/desktop/`：Tauri 2 桌面应用壳（React 前端 + `src-tauri` 原生窗口 / 命令胶水）
@@ -25,7 +25,7 @@ React 负责布局、控制和状态展示。Rust 负责原生窗口、解码器
 - [主聊天](apps/desktop/src-tauri/src/acp/main_chats.rs)按助手隔离。单独开启的[本片陪看](apps/desktop/src/features/story/companion.ts)独立计次，播放器隐藏时暂停发起自动提醒。
 - [录音](apps/desktop/src-tauri/src/commands/voice.rs)由 Rust 按需采集。本地转写只回填草稿，选择原声时可在[输入框](apps/desktop/src/features/acp/components/VoiceComposer.tsx)临时试听 WAV，用户确认后才交给当前支持音频的会话。试听不占用正片播放器。
 
-构建和验证参见 [Alhazen 播放内核](README.md#alhazen-播放内核) 和 [CI 检查脚本](scripts/test-alhazen.mjs)。候选版安装包不再捆绑 libmpv、FFmpeg 或 ffprobe。
+构建和验证参见 [Alhazen 播放内核](README.md#alhazen-播放内核) 和 [CI 检查脚本](scripts/test-alhazen.mjs)。安装包不再捆绑 libmpv、FFmpeg 或 ffprobe。
 
 ## 历史架构与验收记录
 
