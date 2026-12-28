@@ -12,6 +12,9 @@ export default defineConfig({
     cssTarget: ["chrome111", "firefox128", "safari16.4"],
   },
   resolve: {
+    // The host's evidence actions and the chat renderer share one React
+    // context even when Bun installs separate peer dependency trees.
+    dedupe: ["@openuidev/react-lang"],
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
       "@dawnsight/player-ui": path.resolve(import.meta.dirname, "../../packages/player-ui/src"),
@@ -80,6 +83,8 @@ export default defineConfig({
         test: {
           name: "ui",
           environment: "happy-dom",
+          // Resolve the renderer through Vite so the same dedupe applies in tests.
+          server: { deps: { inline: [/@yitom\/chat-ui\/dist\/open-ui\.js/] } },
           // Rendered blackbox flows finish in well under a second alone, but
           // full-suite parallel load pushed them past the 5s default. A hung
           // test still fails.
