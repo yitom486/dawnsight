@@ -23,7 +23,7 @@ dirs-sys = { path = "vendor/dirs-sys" }
 dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
-alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "73b0c9fe2034edacd7c2ed19124005cfde88dfb5", default-features = false, features = ["native-h26x"] }
+alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "8afb1a9a7e9cdb43e48f2cd77d2bd65f2cc591cd", default-features = false, features = ["native-h26x"] }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }
@@ -56,3 +56,14 @@ opt-level = 2
 # NVDEC also prepares planar YUV frames on the CPU during accurate seeks.
 [profile.dev.package.alhazen-core]
 opt-level = 3
+
+# Colour conversion and Lanczos resizing run on every selected full-size frame.
+[profile.dev.package.yuv]
+opt-level = 2
+
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+
+# Typed resize loops and the JPEG encoder are compiled in the media crate.
+[profile.dev.package.dawnsight-media]
+opt-level = 2

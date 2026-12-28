@@ -171,6 +171,15 @@ impl Demuxer for Pair {
         self.audio.seek(target)?;
         Ok(keyframe)
     }
+
+    fn video_seek_floor(&self, stream: u32, target: Duration) -> Option<Duration> {
+        if stream != VIDEO {
+            return None;
+        }
+        self.video
+            .input
+            .video_seek_floor(self.video.info.id, target)
+    }
 }
 
 #[cfg(test)]

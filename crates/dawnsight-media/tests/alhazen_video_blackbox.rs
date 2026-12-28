@@ -167,6 +167,26 @@ fn hevc_main10_extracts_rgb_frames_in_request_order() {
 }
 
 #[test]
+fn hevc_seek_matches_linear_capture_between_frames_and_beyond_eof() {
+    let path = player_fixture("hevc_10bit.mp4");
+    let timeout = Duration::from_secs(10);
+    let targets = [0, 717, 950, 1100];
+    let linear = extract_frames_at_timestamps(&path, &targets, timeout, || false).unwrap();
+    assert_eq!(
+        linear.iter().map(|f| f.pts_ms).collect::<Vec<_>>(),
+        [0, 733, 967, 967]
+    );
+    for (&target, expected) in targets.iter().zip(&linear).skip(1) {
+        let sought = extract_frames_at_timestamps(&path, &[target], timeout, || false).unwrap();
+        assert_eq!(sought[0].pts_ms, expected.pts_ms);
+        assert!(
+            sought[0].data == expected.data,
+            "different pixels at {target} ms"
+        );
+    }
+}
+
+#[test]
 fn silent_h264_preview_round_trips_through_native_software_decoder() {
     use alhazen_core::backend::Registry;
     use alhazen_core::decode::DecodedFrame;

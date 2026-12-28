@@ -8,12 +8,78 @@ use crate::MediaError;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const IDLE: Duration = Duration::from_secs(2);
+const UHD_IDLE: Duration = Duration::from_millis(750);
 pub(super) const NEARBY_MS: u64 = 3000;
-const MAX_PIXELS: u64 = 1920 * 1088;
+// Walking a long stretch of 4K pictures can cost more than seeking from
+// the next keyframe. Keep this tighter than the within-batch threshold.
+const UHD_FORWARD_MS: u64 = 500;
+const HD_PIXELS: u64 = 1920 * 1088;
+const UHD_PIXELS: u64 = 3840 * 2160;
+const UHD_SCRATCH_BYTES: usize = UHD_PIXELS as usize * 4;
+
+// A large decoder can retain hundreds of MiB of reference surfaces. This
+// slot limits idle owners across scopes without serializing active requests.
+static UHD_SLOT: Mutex<()> = Mutex::new(());
+
+// Take the most restrictive policy seen across the header and all selected
+// pictures, including earlier requests if the stream changes resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Retention {
+    Standard,
+    Large,
+    Disabled,
+}
+
+impl Retention {
+    pub fn for_size(width: u32, height: u32) -> Self {
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels == 0 || pixels > UHD_PIXELS || width.max(height) > 4096 {
+            Self::Disabled
+        } else if pixels > HD_PIXELS {
+            Self::Large
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn forward_ms(self) -> u64 {
+        match self {
+            Self::Standard => NEARBY_MS,
+            Self::Large => UHD_FORWARD_MS,
+            Self::Disabled => 0,
+        }
+    }
+
+    fn wait<T>(
+        self,
+        rx: &mpsc::Receiver<T>,
+        idle: Duration,
+        slot: &Mutex<()>,
+        scratch: &mut Vec<u8>,
+    ) -> Option<T> {
+        match self {
+            Self::Standard => rx.recv_timeout(idle).ok(),
+            Self::Large => {
+                let _guard = slot.try_lock().ok()?;
+                // Blank the allocation after replying, before accepting any
+                // more work. Drop oversized or partially filled allocations.
+                let start = Instant::now();
+                if scratch.len() == scratch.capacity() && scratch.len() <= UHD_SCRATCH_BYTES {
+                    scratch.fill(0);
+                } else {
+                    *scratch = Vec::new();
+                }
+                rx.recv_timeout(idle.min(UHD_IDLE).saturating_sub(start.elapsed()))
+                    .ok()
+            }
+            Self::Disabled => None,
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -24,6 +90,7 @@ thread_local! {
 pub(super) struct Cursor {
     pub session: VideoSession,
     pub position: Option<u64>,
+    pub retention: Retention,
     #[cfg(target_os = "linux")]
     pub threshold: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(target_os = "linux")]
@@ -47,6 +114,7 @@ impl Cursor {
         #[cfg(not(target_os = "linux"))]
         let session = VideoSession::open_file(media)?;
         Ok(Self {
+            retention: Retention::for_size(session.stream.width, session.stream.height),
             session,
             position: None,
             #[cfg(target_os = "linux")]
@@ -58,11 +126,7 @@ impl Cursor {
 
     pub fn can_advance(&self, target: u64) -> bool {
         self.position
-            .is_some_and(|pts| target > pts && target - pts <= NEARBY_MS)
-    }
-
-    pub fn fits(width: u32, height: u32) -> bool {
-        (1..=MAX_PIXELS).contains(&(u64::from(width) * u64::from(height)))
+            .is_some_and(|pts| target > pts && target - pts <= self.retention.forward_ms())
     }
 }
 
@@ -160,12 +224,15 @@ fn serve(media: &Path, requests: mpsc::Receiver<Request>, idle: Duration) {
     let mut next = requests.recv().ok();
     while let Some(request) = next {
         let frames = request.run(media, &mut cursor);
-        let keep = frames.is_ok() && cursor.is_some();
+        let keep = frames.is_ok();
         if request.reply.send(frames).is_err() || !keep {
             break;
         }
         drop(request);
-        next = requests.recv_timeout(idle).ok();
+        let Some(active) = &mut cursor else { break };
+        next = active
+            .retention
+            .wait(&requests, idle, &UHD_SLOT, &mut active.session.bgra_scratch);
     }
 }
 
@@ -214,9 +281,113 @@ mod tests {
             assert!(cursor.session.bgra_scratch.is_empty());
             assert!(cursor.position.unwrap() >= ms);
         }
-        assert!(Cursor::fits(1920, 1080));
-        assert!(!Cursor::fits(0, 1080));
-        assert!(!Cursor::fits(3840, 2160));
+    }
+
+    #[test]
+    fn retention_uses_the_strictest_resolution_seen() {
+        use Retention::*;
+        assert_eq!(Retention::for_size(1920, 1088), Standard);
+        assert_eq!(Retention::for_size(0, 1080), Disabled);
+        assert_eq!(Retention::for_size(2560, 1440), Large);
+        assert_eq!(Retention::for_size(3840, 2160), Large);
+        assert_eq!(Retention::for_size(2160, 3840), Large);
+        assert_eq!(Retention::for_size(3840, 2161), Disabled);
+        assert_eq!(Retention::for_size(4097, 1080), Disabled);
+        assert_eq!(Retention::for_size(u32::MAX, u32::MAX), Disabled);
+
+        let media = fixture("dual-audio.mkv");
+        let mut cursor = Cursor::open(&media).unwrap();
+        cursor.position = Some(100);
+        assert!(cursor.can_advance(3100));
+        assert!(!cursor.can_advance(3101));
+        // Simulate a previous 4K picture followed by the small fixture.
+        cursor.retention = Large;
+        assert!(!cursor.can_advance(100));
+        assert!(cursor.can_advance(600));
+        assert!(!cursor.can_advance(601));
+        let mut idle = Some(cursor);
+        capture_stills_with_cursor(
+            &media,
+            &[300],
+            &JPEG,
+            usize::MAX,
+            CAPTURE_TIMEOUT,
+            || false,
+            &mut idle,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(idle.unwrap().retention, Large);
+    }
+
+    #[test]
+    fn large_idle_slot_is_exclusive_and_never_keeps_previous_pixels() {
+        let slot = Mutex::new(());
+        let other = slot.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(1).unwrap();
+        let mut scratch = Vec::new();
+        // A second large owner exits without consuming a pending request.
+        // A standard owner is independent of the slot.
+        assert_eq!(Retention::Large.wait(&rx, IDLE, &slot, &mut scratch), None);
+        assert_eq!(
+            Retention::Standard.wait(&rx, IDLE, &slot, &mut scratch),
+            Some(1)
+        );
+        drop(other);
+
+        scratch = vec![0x55; 128];
+        let ptr = scratch.as_ptr();
+        tx.send(2).unwrap();
+        assert_eq!(
+            Retention::Large.wait(&rx, IDLE, &slot, &mut scratch),
+            Some(2)
+        );
+        assert_eq!(scratch.as_ptr(), ptr);
+        assert_eq!(scratch, [0; 128]);
+        assert!(slot.try_lock().is_ok());
+
+        scratch = vec![0; UHD_SCRATCH_BYTES + 1];
+        assert_eq!(
+            Retention::Large.wait(&rx, Duration::ZERO, &slot, &mut scratch),
+            None
+        );
+        assert_eq!(scratch.capacity(), 0);
+        assert!(slot.try_lock().is_ok());
+    }
+
+    #[test]
+    fn pipelined_stills_preserve_order_and_bill_every_copy() {
+        let media = fixture("dual-audio.mkv");
+        let times = [501, 101, 101, 102, 301];
+        let expected = capture(&media, &times, &JPEG, usize::MAX).unwrap();
+        let budget = expected.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(expected[1], expected[2]);
+        assert_ne!(expected[0], expected[1]);
+        let run = |bytes| {
+            // Exercise the multi-frame hardware branch on CPU-only CI without
+            // checking in a UHD fixture or depending on a particular driver.
+            let mut cursor = Cursor::open(&media).unwrap();
+            cursor.session.hardware = true;
+            cursor.retention = Retention::Large;
+            cursor.position = Some(0);
+            let mut idle = Some(cursor);
+            let result = capture_stills_with_cursor(
+                &media,
+                &times,
+                &JPEG,
+                bytes,
+                CAPTURE_TIMEOUT,
+                || false,
+                &mut idle,
+            )
+            .unwrap();
+            (result, idle.is_some())
+        };
+        let (images, kept) = run(budget);
+        assert!(images.unwrap() == expected);
+        assert!(kept);
+        assert!(matches!(run(budget - 1), (Err(StillError::Budget), false)));
     }
 
     #[test]

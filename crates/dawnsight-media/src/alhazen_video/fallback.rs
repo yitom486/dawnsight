@@ -139,6 +139,12 @@ impl VideoDecoder for FirstFrame {
         }
     }
 
+    fn discard_output_before(&mut self, pts: std::time::Duration) {
+        // Only suppress output. Keep the compressed startup prefix intact
+        // in case the driver rejects this stream and it needs a full replay.
+        self.decoder.discard_output_before(pts);
+    }
+
     fn flush(&mut self) {
         self.decoder.flush();
         self.replay = Prefix::default();

@@ -39,6 +39,10 @@ impl Demuxer for Input {
             .unwrap_or(self.times.len());
         Ok(target)
     }
+
+    fn video_seek_floor(&self, stream: u32, target: Duration) -> Option<Duration> {
+        (stream == 42).then_some(target)
+    }
 }
 
 fn track(kind: StreamKind, times: &'static [u64], fail_seek: bool) -> Track {
@@ -99,7 +103,10 @@ fn distinct_ids_keep_decode_order_and_both_tails() {
     pair.seek(Duration::ZERO).unwrap();
     assert_eq!(pair.next_packet().unwrap().unwrap().stream, AUDIO);
     // The prefetched video at 0 must be gone after the seek.
-    pair.seek(Duration::from_millis(100)).unwrap();
+    let target = Duration::from_millis(100);
+    pair.seek(target).unwrap();
+    assert_eq!(pair.video_seek_floor(VIDEO, target), Some(target));
+    assert_eq!(pair.video_seek_floor(AUDIO, target), None);
     assert_eq!(drain(&mut pair), [(AUDIO, 100), (VIDEO, 120), (AUDIO, 125)]);
 }
 

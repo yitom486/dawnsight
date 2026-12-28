@@ -3,6 +3,7 @@ import argparse
 import base64
 from collections import defaultdict
 from contextlib import contextmanager
+from functools import partial
 from itertools import count
 import json
 from math import ceil
@@ -146,6 +147,38 @@ def measure_frames(exe, home, codec, media, samples):
         samples[f"{codec} / 3 calls / total"].append(sum(latencies))
         samples[f"{codec} / calls 2+3 / total"].append(sum(latencies[1:]))
     return reference
+
+
+def benchmark_series(versions, home, rounds, results, *, clip, start_ms):
+    """Exercise short decoder reuse on a local 12-second fixture, including UHD."""
+    media = home / ("series" + clip.suffix)
+    shutil.copyfile(clip, media)
+    snapshot = home / "snapshot.json"
+    anchor = {"mediaPath": str(media), "positionMs": 12000, "durationMs": 12000, "sentAtMs": 1}
+    snapshot.write_text(json.dumps({"schemaVersion": 5, "anchor": anchor,
+                                    "capabilities": {"visionCapable": True}, "updatedAtMs": 1}))
+    first = (400, 800, 1200, 1600)
+    cases = {
+        f"100 ms @ {start_ms}": [(start_ms + delta,) for delta in range(0, 1200, 100)],
+        "sliding": [first, first] + [tuple(t + delta for t in first) for delta in first],
+        "four new": [(3100, 3500, 3700, 3900), (4200, 4600, 5000, 5400),
+                     (5600, 6000, 6400, 6800), (7000, 7400, 7800, 8200)],
+        "jump": [(t,) for t in (1600, 4100, 5600, 8100, 10600)],
+    }
+    expected = {}
+    for case, batches in cases.items():
+        for i in range(rounds):
+            for label, exe in (versions[::-1] if i % 2 else versions):
+                with server_session(exe, home, snapshot, "chat",
+                                    ("get_playback_context", "capture_frames")) as server:
+                    exchange(server, tool("get_playback_context"))
+                    for j, batch in enumerate(batches):
+                        (dt, reply), = exchange(server, tool("capture_frames", timestampsMs=batch))
+                        for ms, frame in zip(batch, images(reply, len(batch))):
+                            if expected.setdefault(ms, frame) != frame:
+                                raise SystemExit(f"{case} JPEG differs at {ms} ms")
+                        phase = "first" if j == 0 else "repeat" if batch == batches[j - 1] else "next"
+                        results[label][f"{case} / {phase}"].append(dt)
 
 
 def benchmark_batches(versions, home, rounds, results):
@@ -514,7 +547,11 @@ if __name__ == "__main__":
     parser.add_argument("server", type=Path, help="Path to dawnsight-mcp-stdio-test-server")
     parser.add_argument("--baseline", type=Path, help="Alternate order with this earlier build")
     parser.add_argument("--rounds", type=int, default=30)
+    parser.add_argument("--series-start-ms", type=int,
+                        help="Start the 100 ms sampling case here (default 2700 ms)")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--series-clip", type=Path, metavar="FILE",
+                       help="Compare cold, adjacent, overlapping and jump captures on a 12s clip")
     group.add_argument("--batch-only", action="store_const", dest="run", const=benchmark_batches,
                        help="Compare forward and overlapping H.264 and HEVC still batches")
     group.add_argument("--seek-only", action="store_const", dest="run", const=benchmark_seeks,
@@ -532,6 +569,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.rounds < 1 or not args.server.is_file() or (args.baseline and not args.baseline.is_file()):
         parser.error("Provide a built server and a positive round count")
+    if args.series_start_ms is not None and (not args.series_clip or not 0 <= args.series_start_ms < 10900):
+        parser.error("--series-start-ms requires --series-clip and a start from 0 to 10899")
+    if args.series_clip:
+        if not args.series_clip.is_file():
+            parser.error("Provide a local 12-second video fixture")
+        start = 2700 if args.series_start_ms is None else args.series_start_ms
+        args.run = partial(benchmark_series, clip=args.series_clip.resolve(), start_ms=start)
     try:
         with tempfile.TemporaryDirectory(prefix="dawnsight-bench-") as directory:
             benchmark(args.server.resolve(), Path(directory).resolve(), args.rounds,

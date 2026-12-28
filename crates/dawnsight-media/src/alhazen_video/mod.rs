@@ -10,9 +10,10 @@ mod fallback;
 pub mod jpeg;
 #[cfg(target_os = "linux")]
 mod nvdec;
+mod pipeline;
 mod preview;
 pub(crate) mod sequence;
-use sequence::{Cursor, NEARBY_MS};
+use sequence::{Cursor, Retention, NEARBY_MS};
 
 pub use preview::{seek_preview_jpeg, SeekPreview};
 
@@ -26,7 +27,8 @@ use alhazen_core::demux::{self, Demuxer, Packet, StreamInfo, StreamKind};
 use alhazen_core::output::OutputPrefs;
 use alhazen_core::source::{FileSource, MediaSource, MemorySource};
 use alhazen_core::{FfmpegConfig, Source};
-use fast_image_resize::images::{Image, ImageRef};
+use fast_image_resize::images::{Image, TypedCroppedImage, TypedImageRef};
+use fast_image_resize::pixels::{U8x3, U8x4};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
 use crate::error::MediaError;
@@ -100,6 +102,7 @@ struct VideoSession {
     demuxer: Box<dyn Demuxer>,
     decoder: Box<dyn VideoDecoder>,
     stream: StreamInfo,
+    hardware: bool,
     bgra_scratch: Vec<u8>,
 }
 
@@ -199,26 +202,40 @@ impl VideoSession {
             demuxer,
             decoder,
             stream,
+            hardware: backend != "native",
             bgra_scratch: Vec::new(),
         })
     }
 
-    fn seek_at_or_before(&mut self, target: Duration) {
-        if target.is_zero() {
+    fn seek_at_or_before(&mut self, target: Duration) -> bool {
+        let landed = self.demuxer.seek(target).is_ok_and(|pts| pts <= target);
+        if !landed && !target.is_zero() {
             let _ = self.demuxer.seek(Duration::ZERO);
-            self.decoder.flush();
-            return;
         }
-        match self.demuxer.seek(target) {
-            Ok(landed) if landed <= target => {
-                self.decoder.flush();
-            }
-            _ => {
-                // Fallback to stream start if seek landed past target or is unsupported.
-                let _ = self.demuxer.seek(Duration::ZERO);
-                self.decoder.flush();
-            }
+        self.decoder.flush();
+        landed
+    }
+
+    fn seek_for_capture(&mut self, target: Duration) {
+        if self.seek_at_or_before(target) {
+            self.skip_before_capture(target);
         }
+    }
+
+    fn skip_before_capture(&mut self, target: Duration) {
+        // Stills match rounded milliseconds. Keep the first eligible picture
+        // and an indexed predecessor for EOF, even between adjacent requests.
+        let earliest = target.saturating_sub(Duration::from_micros(500));
+        if let Some(floor) = self.demuxer.video_seek_floor(self.stream.id, earliest) {
+            self.decoder.discard_output_before(floor);
+        }
+    }
+
+    // A sample at t - 0.5 ms rounds to t. Backends may ignore the hint,
+    // so callers still check every decoded PTS before converting pixels.
+    fn skip_until_sample(&mut self, ms: u64) {
+        let earliest = Duration::from_millis(ms).saturating_sub(Duration::from_micros(500));
+        self.decoder.discard_output_before(earliest);
     }
 
     fn next_video_packet(&mut self) -> Result<Option<Packet>, MediaError> {
@@ -229,42 +246,117 @@ impl VideoSession {
             .map_err(|error| MediaError::internal(Some(&format!("alhazen video pkt: {error}"))))
     }
 
+    fn area_preview(
+        &mut self,
+        frame: &DecodedFrame,
+        resizer: &mut Resizer,
+        width: u32,
+        height: u32,
+    ) -> Option<RgbFrame> {
+        let view = self.frame_bgra(frame)?;
+        let bounds = [0, 0, view.width, view.height];
+        view.resize(resizer, bounds, (width, height), ResizeMode::Area)
+    }
+
     fn frame_to_rgb(&mut self, frame: &DecodedFrame) -> Option<RgbFrame> {
-        let pts_ms = duration_to_ms_rounded(frame.pts());
-        match frame {
+        self.frame_bgra(frame).map(BgraFrame::into_rgb)
+    }
+
+    fn frame_bgra<'a>(&'a mut self, frame: &'a DecodedFrame) -> Option<BgraFrame<'a>> {
+        BgraFrame::from_decoded(frame, &mut self.bgra_scratch)
+    }
+}
+
+/// Borrow the decoder output or the session's colour-conversion buffer. No
+/// source pixels are retained by a still after the render callback returns.
+struct BgraFrame<'a> {
+    pts_ms: u64,
+    width: u32,
+    height: u32,
+    data: &'a [u8],
+}
+
+impl<'a> BgraFrame<'a> {
+    fn from_decoded(frame: &'a DecodedFrame, scratch: &'a mut Vec<u8>) -> Option<Self> {
+        let (width, height, data) = match frame {
             DecodedFrame::Yuv(yuv) => {
-                convert::frame_to_bgra(yuv, &mut self.bgra_scratch).ok()?;
-                let rgb = bgra_to_rgb24(&self.bgra_scratch);
-                Some(RgbFrame {
-                    pts_ms,
-                    width: yuv.width,
-                    height: yuv.height,
-                    data: rgb,
-                })
+                convert::frame_to_bgra(yuv, scratch).ok()?;
+                (yuv.width, yuv.height, scratch.as_slice())
             }
             DecodedFrame::Bgra {
                 width,
                 height,
                 bgra,
                 ..
-            } => Some(RgbFrame {
-                pts_ms,
-                width: *width,
-                height: *height,
-                data: bgra_to_rgb24(bgra),
-            }),
-            _ => None,
+            } => (*width, *height, bgra.as_ref()),
+            _ => return None,
+        };
+        Some(BgraFrame {
+            pts_ms: duration_to_ms_rounded(frame.pts()),
+            width,
+            height,
+            data,
+        })
+    }
+
+    fn into_rgb(self) -> RgbFrame {
+        RgbFrame {
+            pts_ms: self.pts_ms,
+            width: self.width,
+            height: self.height,
+            data: bgra_to_rgb24(self.data),
         }
+    }
+
+    fn still(
+        self,
+        resizer: &mut Resizer,
+        max_width: Option<u32>,
+        crop: Option<[f64; 4]>,
+    ) -> Option<RgbFrame> {
+        let [x, y, w, h] = match crop {
+            Some(rect) => normalized_bounds(self.width, self.height, rect)?,
+            None => [0, 0, self.width, self.height],
+        };
+        let (width, height) = fit_dimensions(w, h, max_width.unwrap_or(w), None, false)?;
+        if (width, height) == (self.width, self.height) {
+            return Some(self.into_rgb());
+        }
+        self.resize(resizer, [x, y, w, h], (width, height), ResizeMode::Lanczos)
+    }
+
+    fn resize(
+        self,
+        resizer: &mut Resizer,
+        [x, y, w, h]: [u32; 4],
+        (width, height): (u32, u32),
+        mode: ResizeMode,
+    ) -> Option<RgbFrame> {
+        // A bounded view clamps the Lanczos kernel to the same edges as an
+        // independent crop. The fourth channel is padding, never opacity.
+        let src = TypedImageRef::<U8x4>::from_buffer(self.width, self.height, self.data).ok()?;
+        let view = TypedCroppedImage::new(src, x, y, w, h).ok()?;
+        let mut dst = Image::new(width, height, PixelType::U8x4);
+        let options = ResizeOptions::new()
+            .resize_alg(mode.algorithm())
+            .use_alpha(false);
+        resizer
+            .resize_typed(&view, &mut dst.typed_image_mut::<U8x4>()?, &options)
+            .ok()?;
+        Some(RgbFrame {
+            pts_ms: self.pts_ms,
+            width,
+            height,
+            data: bgra_to_rgb24(dst.buffer()),
+        })
     }
 }
 
 fn bgra_to_rgb24(bgra: &[u8]) -> Vec<u8> {
-    let pixels = bgra.len() / 4;
-    let mut rgb = Vec::with_capacity(pixels * 3);
-    for px in bgra.as_chunks::<4>().0 {
-        rgb.push(px[2]); // R
-        rgb.push(px[1]); // G
-        rgb.push(px[0]); // B
+    let src = bgra.as_chunks::<4>().0;
+    let mut rgb = vec![0; src.len() * 3];
+    for (p, out) in src.iter().zip(rgb.as_chunks_mut::<3>().0) {
+        *out = [p[2], p[1], p[0]];
     }
     rgb
 }
@@ -299,22 +391,27 @@ pub fn encode_png_rgb(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Me
 }
 
 /// Crop an RGB24 frame using normalized `[x, y, w, h]` coordinates in `[0.0, 1.0]`.
-pub fn crop_rgb_normalized(frame: &RgbFrame, [x, y, w, h]: [f64; 4]) -> Option<RgbFrame> {
-    if frame.width == 0 || frame.height == 0 {
+pub fn crop_rgb_normalized(frame: &RgbFrame, rect: [f64; 4]) -> Option<RgbFrame> {
+    let [x, y, w, h] = normalized_bounds(frame.width, frame.height, rect)?;
+    crop_rgb_pixels(frame, x, y, w, h)
+}
+
+fn normalized_bounds(width: u32, height: u32, [x, y, w, h]: [f64; 4]) -> Option<[u32; 4]> {
+    if width == 0 || height == 0 {
         return None;
     }
-    let cx = (f64::from(frame.width) * x).floor().max(0.0) as u32;
-    let cy = (f64::from(frame.height) * y).floor().max(0.0) as u32;
-    if cx >= frame.width || cy >= frame.height {
+    let cx = (f64::from(width) * x).floor().max(0.0) as u32;
+    let cy = (f64::from(height) * y).floor().max(0.0) as u32;
+    if cx >= width || cy >= height {
         return None;
     }
-    let cw = ((f64::from(frame.width) * w).floor() as u32)
+    let cw = ((f64::from(width) * w).floor() as u32)
         .max(1)
-        .min(frame.width - cx);
-    let ch = ((f64::from(frame.height) * h).floor() as u32)
+        .min(width - cx);
+    let ch = ((f64::from(height) * h).floor() as u32)
         .max(1)
-        .min(frame.height - cy);
-    crop_rgb_pixels(frame, cx, cy, cw, ch)
+        .min(height - cy);
+    Some([cx, cy, cw, ch])
 }
 
 /// Crop an RGB24 frame using per-mille `[x, y, w, h]` coordinates in `0..=1000`.
@@ -367,10 +464,12 @@ pub fn resize_rgb_exact(
     if frame.width == dst_w && frame.height == dst_h {
         return Some(frame.clone());
     }
-    let src = ImageRef::new(frame.width, frame.height, &frame.data, PixelType::U8x3).ok()?;
+    let src = TypedImageRef::<U8x3>::from_buffer(frame.width, frame.height, &frame.data).ok()?;
     let mut dst = Image::new(dst_w, dst_h, PixelType::U8x3);
     let opts = ResizeOptions::new().resize_alg(mode.algorithm());
-    resizer.resize(&src, &mut dst, &opts).ok()?;
+    resizer
+        .resize_typed(&src, &mut dst.typed_image_mut::<U8x3>()?, &opts)
+        .ok()?;
     Some(RgbFrame {
         pts_ms: frame.pts_ms,
         width: dst_w,
@@ -389,23 +488,34 @@ pub fn downscale_rgb_fit(
     even_dims: bool,
     mode: ResizeMode,
 ) -> Option<RgbFrame> {
-    if frame.width == 0 || frame.height == 0 || max_w == 0 {
+    let (width, height) = fit_dimensions(frame.width, frame.height, max_w, max_h, even_dims)?;
+    resize_rgb_exact(resizer, frame, width, height, mode)
+}
+
+fn fit_dimensions(
+    width: u32,
+    height: u32,
+    max_w: u32,
+    max_h: Option<u32>,
+    even_dims: bool,
+) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 || max_w == 0 {
         return None;
     }
-    let scale_w = f64::from(max_w) / f64::from(frame.width);
+    let scale_w = f64::from(max_w) / f64::from(width);
     let scale_h = max_h
         .filter(|&h| h > 0)
-        .map(|h| f64::from(h) / f64::from(frame.height))
+        .map(|h| f64::from(h) / f64::from(height))
         .unwrap_or(f64::INFINITY);
     let scale = scale_w.min(scale_h);
 
     let (mut tw, mut th) = if scale < 1.0 {
         (
-            (f64::from(frame.width) * scale).round().max(1.0) as u32,
-            (f64::from(frame.height) * scale).round().max(1.0) as u32,
+            (f64::from(width) * scale).round().max(1.0) as u32,
+            (f64::from(height) * scale).round().max(1.0) as u32,
         )
     } else {
-        (frame.width, frame.height)
+        (width, height)
     };
     if even_dims {
         if tw > 1 {
@@ -414,13 +524,10 @@ pub fn downscale_rgb_fit(
         if th > 1 {
             th &= !1;
         }
-        tw = tw.max(2).min(frame.width.max(2));
-        th = th.max(2).min(frame.height.max(2));
+        tw = tw.max(2).min(width.max(2));
+        th = th.max(2).min(height.max(2));
     }
-    if tw == frame.width && th == frame.height {
-        return Some(frame.clone());
-    }
-    resize_rgb_exact(resizer, frame, tw, th, mode)
+    Some((tw, th))
 }
 
 /// Extract an 8-bit grayscale luma ROI directly from a decoded YUV frame's Y plane
@@ -520,6 +627,24 @@ pub fn luma_roi_change_score(a: &LumaRoi, b: &LumaRoi) -> f32 {
     changed as f32 / a.luma.len() as f32
 }
 
+/// Packet PTS can jump ahead of a B picture that still belongs to the
+/// window. Allow a bounded number of extra reference packets even at low
+/// frame rates. Only decoded picture timestamps determine eligibility.
+fn packet_window(end: Duration) -> impl FnMut(Duration) -> bool {
+    let cutoff = end.saturating_add(Duration::from_millis(500));
+    let mut extra = 16;
+    move |pts| {
+        if pts <= cutoff {
+            return true;
+        }
+        if extra == 0 {
+            return false;
+        }
+        extra -= 1;
+        true
+    }
+}
+
 /// Scan the subtitle luma ROI over `[start_ms, end_ms)` at `step_ms` cadence
 /// directly from decoded Y-planes (zero full-frame RGB conversion).
 pub fn scan_subtitle_roi(
@@ -538,7 +663,7 @@ pub fn scan_subtitle_roi(
     let mut session = VideoSession::open_file(media_path)?;
     let start = Duration::from_millis(start_ms);
     let end = Duration::from_millis(end_ms);
-    let stop_pkt = end.saturating_add(Duration::from_millis(500));
+    let mut accept_packet = packet_window(end);
     if start_ms > 0 {
         session.seek_at_or_before(start);
     }
@@ -594,7 +719,7 @@ pub fn scan_subtitle_roi(
         let Some(packet) = session.next_video_packet()? else {
             break;
         };
-        if packet.pts > stop_pkt {
+        if !accept_packet(packet.pts) {
             break;
         }
         session
@@ -661,7 +786,13 @@ fn first_frame(
     packet_limit: usize,
     stopped: impl Fn() -> bool,
 ) -> Result<Option<RgbFrame>, MediaError> {
-    let stop_pkt = end.saturating_add(Duration::from_millis(500));
+    // Previews and watched ranges never fall back to an earlier picture.
+    // This hint only saves conversion work. Keep both PTS checks below for
+    // decoders that ignore the hint or restart on another backend.
+    if !start.is_zero() {
+        session.decoder.discard_output_before(start);
+    }
+    let mut accept_packet = packet_window(end);
     let stream = session.stream.id;
     for _ in 0..packet_limit {
         // A long run of audio after the last video packet must also yield to
@@ -678,7 +809,9 @@ fn first_frame(
                 })?;
             match step {
                 demux::PacketStep::Skipped => continue,
-                demux::PacketStep::Packet(p) if p.packet.pts <= stop_pkt => break Some(p.packet),
+                demux::PacketStep::Packet(p) if accept_packet(p.packet.pts) => {
+                    break Some(p.packet)
+                }
                 _ => break None,
             }
         };
@@ -725,7 +858,7 @@ pub fn extract_frames_at_timestamps(
         times_ms,
         timeout,
         cancelled,
-        Ok,
+        |frame| Ok(frame.into_rgb()),
         |_| Ok(()),
         &mut None,
     )
@@ -733,13 +866,13 @@ pub fn extract_frames_at_timestamps(
 
 // Consume selected frames as we go. Keep only one unconverted candidate for the
 // ordinary stills EOF fallback. The strict watched/review path never uses it.
-fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
+fn map_frames_at_timestamps<T: Clone + Send, E: From<MediaError> + Send>(
     media_path: &Path,
     times_ms: &[u64],
     timeout: Duration,
     cancelled: impl Fn() -> bool,
-    mut render: impl FnMut(RgbFrame) -> Result<T, E>,
-    mut charge: impl FnMut(&T) -> Result<(), E>,
+    mut render: impl FnMut(BgraFrame<'_>) -> Result<T, E> + Send,
+    mut charge: impl FnMut(&T) -> Result<(), E> + Send,
     idle: &mut Option<Cursor>,
 ) -> Result<Vec<T>, E> {
     // Take ownership before the first check so errors and cancellation
@@ -762,35 +895,90 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
     let mut order: Vec<_> = times_ms.iter().copied().enumerate().collect();
     order.sort_by_key(|&(_, ms)| ms);
     let mut output: Vec<(usize, T)> = Vec::with_capacity(order.len());
+    let mut cursor = match prior.filter(|cursor| cursor.can_advance(order[0].1)) {
+        Some(cursor) => cursor,
+        None => Cursor::open(media_path)?,
+    };
+    let mut scratch = std::mem::take(&mut cursor.session.bgra_scratch);
+    // Avoid competing with a software decoder for CPU time. Only batches
+    // with more than one requested time can overlap any work.
+    let parallel = cursor.session.hardware
+        && cursor.retention == Retention::Large
+        && order[0].1 != order[order.len() - 1].1;
+    let mut next = pipeline::run(
+        parallel,
+        check,
+        |emit, check| select_frames(media_path, cursor, &order, check, emit),
+        |selection| {
+            // Multiple timestamps can share a picture, including the final
+            // picture already consumed before EOF. Charge for every copy.
+            let value = match selection.picture {
+                Some(frame) => {
+                    let view = BgraFrame::from_decoded(&frame, &mut scratch)
+                        .ok_or_else(|| MediaError::internal(Some("invalid capture picture")))?;
+                    render(view)?
+                }
+                None => output
+                    .last()
+                    .map(|(_, v)| v.clone())
+                    .ok_or_else(|| MediaError::internal(Some("missing final picture")))?,
+            };
+            for _ in 1..selection.copies {
+                charge(&value)?;
+                output.push((order[output.len()].0, value.clone()));
+            }
+            charge(&value)?;
+            output.push((order[output.len()].0, value));
+            Ok::<_, E>(())
+        },
+    )?;
+    check()?;
+    if let Some(active) = &mut next {
+        if active.retention == Retention::Large {
+            active.session.bgra_scratch = scratch;
+        }
+    }
+    *idle = next;
+    output.sort_unstable_by_key(|&(index, _)| index);
+    Ok(output.into_iter().map(|(_, v)| v).collect())
+}
+
+fn select_frames<E: From<MediaError>>(
+    media_path: &Path,
+    cursor: Cursor,
+    order: &[(usize, u64)],
+    check: impl Fn() -> Result<(), MediaError>,
+    emit: &mut pipeline::Emit<'_, E>,
+) -> Result<Option<Cursor>, E> {
     let Cursor {
         mut session,
         mut position,
+        mut retention,
         #[cfg(target_os = "linux")]
         threshold,
         #[cfg(target_os = "linux")]
         mut last_seek,
-    } = match prior.filter(|cursor| cursor.can_advance(order[0].1)) {
-        Some(cursor) => cursor,
-        None => Cursor::open(media_path)?,
-    };
-    let mut fits = Cursor::fits(session.stream.width, session.stream.height);
+    } = cursor;
     let mut eof = false;
-    while output.len() < order.len() {
-        let target = order[output.len()].1;
+    let mut index = 0;
+    while index < order.len() {
+        let target = order[index].1;
         #[cfg(target_os = "linux")]
         threshold.store(target, std::sync::atomic::Ordering::Relaxed);
         if position.map_or(target > 0, |pos| target.saturating_sub(pos) > NEARBY_MS) {
-            session.seek_at_or_before(Duration::from_millis(target));
+            session.seek_for_capture(Duration::from_millis(target));
             position = None;
             #[cfg(target_os = "linux")]
             {
                 last_seek = Some(Duration::from_millis(target));
             }
             eof = false;
+        } else if !eof && position.is_some() {
+            session.skip_before_capture(Duration::from_millis(target));
         }
 
         let mut previous = None;
-        let (value, through) = loop {
+        let (picture, through) = loop {
             check()?;
             // Drain queued pictures before submitting another packet, including
             // the delayed pictures released by the one EOF signal.
@@ -802,22 +990,25 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
                     previous = Some(frame);
                     continue;
                 }
-                if let Some(rgb) = session.frame_to_rgb(&frame) {
-                    position = Some(pts);
-                    fits &= Cursor::fits(rgb.width, rgb.height);
-                    break (render(rgb)?, pts);
-                }
+                let size = match &frame {
+                    DecodedFrame::Yuv(yuv) => (yuv.width, yuv.height),
+                    DecodedFrame::Bgra { width, height, .. } => (*width, *height),
+                    _ => continue,
+                };
+                position = Some(pts);
+                retention = retention.max(Retention::for_size(size.0, size.1));
+                break (Some(frame), pts);
             } else if eof {
                 // A previous request may have consumed the final picture
                 // before the decoder ever saw EOF. Replay from this target
                 // once, without retaining or reusing the previous pixels.
-                if output.is_empty() && position.is_some() && previous.is_none() {
+                if index == 0 && position.is_some() && previous.is_none() {
                     drop(session);
                     session = VideoSession::open_file(media_path)?;
-                    session.seek_at_or_before(Duration::from_millis(target));
+                    session.seek_for_capture(Duration::from_millis(target));
                     position = None;
                     eof = false;
-                    fits = false;
+                    retention = Retention::Disabled;
                     continue;
                 }
                 // A packet can contain the final picture even before flushing.
@@ -834,17 +1025,13 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
                     eof = false;
                     continue;
                 }
-                let last = match previous.as_ref().and_then(|f| session.frame_to_rgb(f)) {
-                    Some(rgb) => render(rgb)?,
-                    None => output
-                        .last()
-                        .filter(|_| position.is_some())
-                        .map(|(_, v)| v.clone())
-                        .ok_or_else(|| {
-                            MediaError::internal(Some("no video frame decoded at target timestamp"))
-                        })?,
-                };
-                break (last, u64::MAX);
+                if previous.is_none() && (index == 0 || position.is_none()) {
+                    return Err(MediaError::internal(Some(
+                        "no video frame decoded at target timestamp",
+                    ))
+                    .into());
+                }
+                break (previous, u64::MAX);
             } else {
                 let stream = session.stream.id;
                 match session
@@ -875,33 +1062,28 @@ fn map_frames_at_timestamps<T: Clone, E: From<MediaError>>(
             }
         };
 
-        // Multiple points can share one presentation. Render only once, but
-        // account for every image delivered, including repeats at EOF.
-        while order
-            .get(output.len() + 1)
-            .is_some_and(|&(_, t)| t <= through)
-        {
-            charge(&value)?;
-            output.push((order[output.len()].0, value.clone()));
+        let first = index;
+        index += 1;
+        while order.get(index).is_some_and(|&(_, t)| t <= through) {
+            index += 1;
         }
-        charge(&value)?;
-        output.push((order[output.len()].0, value));
+        check()?;
+        emit(pipeline::Selection {
+            picture,
+            copies: index - first,
+        })?;
     }
-    check()?;
-    if fits && !eof {
-        // No pixel conversion buffers should remain resident between requests.
-        session.bgra_scratch = Vec::new();
-        *idle = Some(Cursor {
+    Ok(
+        (retention != Retention::Disabled && !eof).then_some(Cursor {
             session,
             position,
+            retention,
             #[cfg(target_os = "linux")]
             threshold,
             #[cfg(target_os = "linux")]
             last_seek,
-        });
-    }
-    output.sort_unstable_by_key(|&(index, _)| index);
-    Ok(output.into_iter().map(|(_, v)| v).collect())
+        }),
+    )
 }
 
 /// Capture up to `sample_times_sec.len()` JPEG frames (`<= 640px` wide, q=5) to `output_dir`
@@ -929,15 +1111,9 @@ pub fn capture_frames_native(
         timeout,
         &cancelled,
         |frame| {
-            let scaled = downscale_rgb_fit(
-                &mut resizer,
-                &frame,
-                max_width,
-                None,
-                false,
-                ResizeMode::Lanczos,
-            )
-            .ok_or_else(|| MediaError::internal(Some("resize frame failed")))?;
+            let scaled = frame
+                .still(&mut resizer, Some(max_width), None)
+                .ok_or_else(|| MediaError::internal(Some("resize frame failed")))?;
             jpeg::encode_rgb24(&scaled.data, scaled.width, scaled.height, quality)
         },
         |_| Ok(()),
@@ -994,22 +1170,9 @@ fn capture_stills_with_cursor(
         timeout,
         cancelled,
         |frame| {
-            let cropped = match options.crop {
-                Some(crop) => crop_rgb_normalized(&frame, crop).ok_or(StillError::Capture)?,
-                None => frame,
-            };
-            let image = match options.width {
-                Some(max_w) => downscale_rgb_fit(
-                    &mut resizer,
-                    &cropped,
-                    max_w,
-                    None,
-                    false,
-                    ResizeMode::Lanczos,
-                )
-                .ok_or(StillError::Capture)?,
-                None => cropped,
-            };
+            let image = frame
+                .still(&mut resizer, options.width, options.crop)
+                .ok_or(StillError::Capture)?;
             let bytes = match options.encoding {
                 Encoding::Jpeg => {
                     jpeg::encode_rgb24(&image.data, image.width, image.height, jpeg_quality)?
@@ -1198,7 +1361,7 @@ pub fn window_cuts_native(
     )?;
     let start_dur = Duration::from_millis(start);
     let end_dur = Duration::from_millis(end);
-    let stop_pkt = end_dur.saturating_add(Duration::from_millis(500));
+    let mut accept_packet = packet_window(end_dur);
     if start > 0 {
         session.seek_at_or_before(start_dur);
     }
@@ -1239,7 +1402,7 @@ pub fn window_cuts_native(
         let Some(packet) = session.next_video_packet()? else {
             break;
         };
-        if packet.pts > stop_pkt {
+        if !accept_packet(packet.pts) {
             break;
         }
         session.decoder.send_packet(&packet).map_err(|error| {
@@ -1288,11 +1451,11 @@ pub fn scan_timeline_native(
     let timeout = Duration::from_secs(180);
     let step = duration.div_ceil(limit as u64).max(500);
     let keyframe_only = duration > 600_000;
+    let mut accept_packet = packet_window(Duration::from_millis(duration));
 
     let mut session = VideoSession::open_file(path)?;
     let mut resizer = Resizer::new();
     let mut previews: Vec<(u64, Vec<u8>)> = Vec::new();
-    let mut last_selected: Option<u64> = None;
     let mut reached_end = false;
 
     while !reached_end {
@@ -1310,10 +1473,13 @@ pub fn scan_timeline_native(
             if pkt_ms >= duration {
                 break;
             }
-            if last_selected.is_some_and(|prev| pkt_ms < prev.saturating_add(step)) {
+            if previews
+                .last()
+                .is_some_and(|(prev, _)| pkt_ms < prev.saturating_add(step))
+            {
                 continue;
             }
-        } else if packet.pts.as_millis() as u64 > duration.saturating_add(500) {
+        } else if !accept_packet(packet.pts) {
             break;
         }
 
@@ -1330,19 +1496,17 @@ pub fn scan_timeline_native(
         while let Some(frame) = session.decoder.receive_frame().map_err(|error| {
             MediaError::internal(Some(&format!("alhazen timeline receive: {error}")))
         })? {
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if push_timeline_preview(
-                    &mut resizer,
-                    rgb,
-                    duration,
-                    step,
-                    limit,
-                    &mut last_selected,
-                    &mut previews,
-                ) {
-                    reached_end = true;
-                    break;
-                }
+            if push_timeline_preview(
+                &mut session,
+                &frame,
+                &mut resizer,
+                duration,
+                step,
+                limit,
+                &mut previews,
+            ) {
+                reached_end = true;
+                break;
             }
         }
     }
@@ -1355,18 +1519,16 @@ pub fn scan_timeline_native(
             if cancelled() || started.elapsed() >= timeout {
                 return Ok(None);
             }
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if push_timeline_preview(
-                    &mut resizer,
-                    rgb,
-                    duration,
-                    step,
-                    limit,
-                    &mut last_selected,
-                    &mut previews,
-                ) {
-                    break;
-                }
+            if push_timeline_preview(
+                &mut session,
+                &frame,
+                &mut resizer,
+                duration,
+                step,
+                limit,
+                &mut previews,
+            ) {
+                break;
             }
         }
     }
@@ -1378,31 +1540,27 @@ pub fn scan_timeline_native(
 }
 
 fn push_timeline_preview(
+    session: &mut VideoSession,
+    frame: &DecodedFrame,
     resizer: &mut Resizer,
-    rgb: RgbFrame,
     duration: u64,
     step: u64,
     limit: usize,
-    last_selected: &mut Option<u64>,
-    previews: &mut Vec<(u64, Vec<u8>)>,
+    previews: &mut Vec<TimelinePreview>,
 ) -> bool {
-    if rgb.pts_ms >= duration {
+    let at = duration_to_ms_rounded(frame.pts());
+    if at >= duration || previews.len() >= limit {
         return true;
     }
-    if last_selected.is_some_and(|prev| rgb.pts_ms < prev.saturating_add(step)) {
+    if previews
+        .last()
+        .is_some_and(|(prev, _)| at < prev.saturating_add(step))
+    {
         return false;
     }
-    if previews.len() >= limit {
-        return true;
-    }
-    if let Some(small) = resize_rgb_exact(resizer, &rgb, 32, 18, ResizeMode::Area) {
-        if previews
-            .last()
-            .is_none_or(|(prev_at, _)| small.pts_ms > *prev_at)
-        {
-            *last_selected = Some(small.pts_ms);
-            previews.push((small.pts_ms, small.data));
-        }
+    if let Some(small) = session.area_preview(frame, resizer, 32, 18) {
+        previews.push((at, small.data));
+        session.skip_until_sample(at.saturating_add(step).min(duration));
     }
     previews.len() >= limit
 }
@@ -1478,7 +1636,7 @@ fn decode_visual_candidates_inner(
     let start = Duration::from_millis(start_ms);
     let end = Duration::from_millis(end_ms);
     let length_ms = end_ms - start_ms;
-    let stop_pkt = end.saturating_add(Duration::from_millis(500));
+    let mut accept_packet = packet_window(end);
     // When sampling directly from a high-fps source file (24/30/60fps), pace to <= ~12fps
     // so a 4s clip produces <= 48 frames (within MAX_FRAMES=60) while keeping 6/10/12fps intact.
     let min_gap_ms = if pace_to_budget {
@@ -1544,7 +1702,7 @@ fn decode_visual_candidates_inner(
         let Some(packet) = session.next_video_packet()? else {
             break;
         };
-        if packet.pts > stop_pkt {
+        if !accept_packet(packet.pts) {
             break;
         }
         session.decoder.send_packet(&packet).map_err(|error| {
@@ -1614,7 +1772,7 @@ pub fn sample_span_1fps_previews(
     let mut session = VideoSession::open_file(media).map_err(|_| SpanSampleError::Decode)?;
     let start = Duration::from_millis(start_ms);
     let end = Duration::from_millis(end_ms);
-    let stop_pkt = end.saturating_add(Duration::from_millis(500));
+    let mut accept_packet = packet_window(end);
     if start_ms > 0 {
         session.seek_at_or_before(start);
     }
@@ -1624,7 +1782,9 @@ pub fn sample_span_1fps_previews(
     let mut next_bucket = 0usize;
     let mut reached_end = false;
 
-    let mut handle = |rgb: RgbFrame, pts: Duration| -> bool {
+    session.decoder.discard_output_before(start);
+    let mut handle = |session: &mut VideoSession, frame: &DecodedFrame| -> bool {
+        let pts = frame.pts();
         if pts < start {
             return false;
         }
@@ -1645,10 +1805,13 @@ pub fn sample_span_1fps_previews(
         if bucket >= count {
             return true;
         }
-        if let Some(small) = resize_rgb_exact(&mut resizer, &rgb, 64, 36, ResizeMode::Area) {
+        if let Some(small) = session.area_preview(frame, &mut resizer, 64, 36) {
             if let Ok(arr) = <[u8; 64 * 36 * 3]>::try_from(small.data.as_slice()) {
                 out.push((bucket, arr));
                 next_bucket = bucket + 1;
+                if next_bucket < count {
+                    session.skip_until_sample(start_ms + next_bucket as u64 * 1000);
+                }
             }
         }
         next_bucket >= count
@@ -1667,7 +1830,7 @@ pub fn sample_span_1fps_previews(
         else {
             break;
         };
-        if packet.pts > stop_pkt {
+        if !accept_packet(packet.pts) {
             break;
         }
         session
@@ -1679,12 +1842,9 @@ pub fn sample_span_1fps_previews(
             .receive_frame()
             .map_err(|_| SpanSampleError::Decode)?
         {
-            let pts = frame.pts();
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if handle(rgb, pts) {
-                    reached_end = true;
-                    break;
-                }
+            if handle(&mut session, &frame) {
+                reached_end = true;
+                break;
             }
         }
     }
@@ -1702,11 +1862,8 @@ pub fn sample_span_1fps_previews(
             if Instant::now() >= deadline {
                 return Err(SpanSampleError::Timeout);
             }
-            let pts = frame.pts();
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if handle(rgb, pts) {
-                    break;
-                }
+            if handle(&mut session, &frame) {
+                break;
             }
         }
     }
@@ -1731,6 +1888,99 @@ pub enum SpanSampleError {
 mod tests {
     use super::*;
     use demux::Codec;
+
+    #[test]
+    fn packet_window_allows_reordered_references_but_bounds_lookahead() {
+        let mut accept = packet_window(Duration::from_millis(600));
+        // 2 fps AVC, packet order differs from presentation order.
+        for ms in [0, 1500, 500, 1000] {
+            assert!(accept(Duration::from_millis(ms)));
+        }
+        for _ in 1..16 {
+            assert!(accept(Duration::from_secs(2)));
+        }
+        assert!(!accept(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn still_pixels_match_crop_then_lanczos_in_rgb() {
+        let mut resizer = Resizer::new();
+        for (width, height) in [(1, 1), (13, 7), (193, 119), (640, 360)] {
+            // Include non-opaque padding, odd dimensions and high-contrast edges.
+            let mut bgra = Vec::new();
+            let mut rgb = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let r = (x * 97 + y * 13) as u8;
+                    let g = (y * 53) as u8;
+                    let b = if x % 2 == 0 { 255 } else { 0 };
+                    bgra.extend([b, g, r, x as u8]);
+                    rgb.extend([r, g, b]);
+                }
+            }
+            let src = RgbFrame {
+                pts_ms: 317,
+                width,
+                height,
+                data: rgb,
+            };
+            for (dw, dh) in [(32, 18), (64, 36)] {
+                let expected =
+                    resize_rgb_exact(&mut resizer, &src, dw, dh, ResizeMode::Area).unwrap();
+                let actual = BgraFrame {
+                    pts_ms: 317,
+                    width,
+                    height,
+                    data: &bgra,
+                }
+                .resize(
+                    &mut resizer,
+                    [0, 0, width, height],
+                    (dw, dh),
+                    ResizeMode::Area,
+                )
+                .unwrap();
+                assert_eq!(actual.data, expected.data);
+            }
+            for crop in [
+                None,
+                Some([0.11, 0.33, 0.79, 0.45]),
+                Some([0.95, 0.91, 0.05, 0.09]),
+            ] {
+                let reference = match crop {
+                    None => src.clone(),
+                    Some(rect) => crop_rgb_normalized(&src, rect).unwrap(),
+                };
+                for limit in [None, Some(1), Some(9), Some(77), Some(1280)] {
+                    let expected = downscale_rgb_fit(
+                        &mut resizer,
+                        &reference,
+                        limit.unwrap_or(width),
+                        None,
+                        false,
+                        ResizeMode::Lanczos,
+                    )
+                    .unwrap();
+                    let actual = BgraFrame {
+                        pts_ms: 317,
+                        width,
+                        height,
+                        data: &bgra,
+                    }
+                    .still(&mut resizer, limit, crop)
+                    .unwrap();
+                    assert_eq!(
+                        (actual.width, actual.height, actual.pts_ms),
+                        (expected.width, expected.height, expected.pts_ms)
+                    );
+                    assert!(
+                        actual.data == expected.data,
+                        "{width}x{height}, {crop:?}, {limit:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn prefer_native_only_for_known_small_vp9_dimensions() {

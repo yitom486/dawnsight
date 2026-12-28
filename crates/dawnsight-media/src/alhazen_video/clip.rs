@@ -69,7 +69,7 @@ pub(crate) fn capture(
     let mut reached_end = false;
     // Decode past the boundary if necessary to flush reordered pictures. Never
     // admit pixels by packet timestamp, seek position, or a rounded millisecond.
-    let stop_packet = end.saturating_add(Duration::from_millis(500));
+    let mut accept_packet = super::packet_window(end);
     'decode: loop {
         if stopped() {
             return None;
@@ -77,7 +77,7 @@ pub(crate) fn capture(
         let packet = session
             .next_video_packet()
             .ok()?
-            .filter(|p| p.pts <= stop_packet);
+            .filter(|p| accept_packet(p.pts));
         if let Some(packet) = &packet {
             session.decoder.send_packet(packet).ok()?;
         } else {
