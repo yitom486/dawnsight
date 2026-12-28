@@ -7,6 +7,8 @@
 #[cfg(target_os = "linux")]
 #[path = "dmabuf.rs"]
 mod dmabuf;
+#[path = "history/mod.rs"]
+pub(crate) mod history;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "readback.rs"]
 mod readback;
@@ -80,6 +82,7 @@ impl SurfaceHook for NoopHook {
 }
 
 pub(super) struct GpuPresenter {
+    pub(super) history: Option<history::Reader>,
     tx: mpsc::Sender<PresenterCmd>,
     thread: Option<JoinHandle<()>>,
     // Drop runs after shutdown has joined the renderer and released its Metal surface.
@@ -106,7 +109,7 @@ impl GpuPresenter {
         #[cfg(target_os = "macos")] view: super::macos::VideoView,
     ) -> Result<Self, PlayerError> {
         let (tx, rx) = mpsc::channel();
-        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+        let (init_tx, init_rx) = mpsc::channel::<Result<Option<history::Reader>, String>>();
         let handles = RawSurfaceHandles { display, window };
         // Metal resolves NSView to a CAMetalLayer in create_surface_unsafe.
         // AppKit requires the setup thread for that access. Only the resulting
@@ -129,7 +132,6 @@ impl GpuPresenter {
                                 direct.and_then(dmabuf::Direct::nvdec_output),
                             );
                         }
-                        let _ = init_tx.send(Ok(()));
                         state
                     }
                     Err(err) => {
@@ -137,7 +139,14 @@ impl GpuPresenter {
                         return;
                     }
                 };
-                state.run_loop(rx, frame_source);
+                let (reader, recorder) = history::connect(
+                    state.config.format,
+                    state.device_type,
+                    std::env::var("DAWNSIGHT_VISUAL_CACHE").as_deref() == Ok("1"),
+                )
+                .unzip();
+                let _ = init_tx.send(Ok(reader));
+                state.run_loop(rx, frame_source, recorder);
             })
             .map_err(|err| {
                 PlayerError::new(
@@ -148,7 +157,8 @@ impl GpuPresenter {
             })?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(history)) => Ok(Self {
+                history,
                 tx,
                 thread: Some(thread),
                 #[cfg(target_os = "macos")]
@@ -252,7 +262,57 @@ impl PresentationTotals {
     }
 }
 
+struct PresentationDevice {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    #[cfg(target_os = "linux")]
+    sharing: dmabuf::Capabilities,
+}
+
+impl PresentationDevice {
+    fn open(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        software: bool,
+    ) -> Result<Self, String> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: if software {
+                wgpu::PowerPreference::None
+            } else {
+                wgpu::PowerPreference::HighPerformance
+            },
+            compatible_surface: surface,
+            force_fallback_adapter: software,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|err| format!("request_adapter: {err}"))?;
+        let desc = video_device_descriptor(&adapter);
+        #[cfg(target_os = "linux")]
+        if !software && adapter.get_info().device_type != wgpu::DeviceType::Cpu {
+            if let Some((device, queue, sharing)) = dmabuf::open(&adapter, &desc) {
+                return Ok(Self {
+                    adapter,
+                    device,
+                    queue,
+                    sharing,
+                });
+            }
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|err| format!("request_device: {err}"))?;
+        Ok(Self {
+            adapter,
+            device,
+            queue,
+            #[cfg(target_os = "linux")]
+            sharing: dmabuf::Capabilities::default(),
+        })
+    }
+}
+
 struct GpuState {
+    device_type: wgpu::DeviceType,
     #[cfg(target_os = "linux")]
     totals: PresentationTotals,
     // Keep platform hook alive as long as the `wgpu::Surface` lives.
@@ -281,34 +341,22 @@ impl GpuState {
                 .map_err(|err| format!("create_surface_unsafe: {err}"))?
         };
 
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|err| format!("request_adapter: {err}"))?;
-
+        let PresentationDevice {
+            adapter,
+            device,
+            queue,
+            #[cfg(target_os = "linux")]
+            sharing,
+        } = PresentationDevice::open(&instance, Some(&surface), false).or_else(|err| {
+            tracing::debug!(%err, "retrying presenter setup with a software adapter");
+            PresentationDevice::open(&instance, Some(&surface), true)
+        })?;
         let info = adapter.get_info();
         tracing::info!(
             adapter = %info.name,
             backend = ?info.backend,
             "wgpu underlay presenter adapter ready"
         );
-
-        let desc = video_device_descriptor(&adapter);
-        #[cfg(target_os = "linux")]
-        let (direct_device, sharing) = match dmabuf::open(&adapter, &desc) {
-            Some((device, queue, sharing)) => (Some((device, queue)), sharing),
-            None => (None, dmabuf::Capabilities::default()),
-        };
-        #[cfg(not(target_os = "linux"))]
-        let direct_device = None;
-        let (device, queue) = match direct_device {
-            Some(pair) => pair,
-            None => pollster::block_on(adapter.request_device(&desc))
-                .map_err(|err| format!("request_device: {err}"))?,
-        };
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -347,6 +395,7 @@ impl GpuState {
         };
 
         Ok(Self {
+            device_type: info.device_type,
             surface,
             #[cfg(target_os = "linux")]
             totals: PresentationTotals::default(),
@@ -366,7 +415,12 @@ impl GpuState {
         })
     }
 
-    fn run_loop(&mut self, rx: mpsc::Receiver<PresenterCmd>, frame_source: AlhazenFrameSource) {
+    fn run_loop(
+        &mut self,
+        rx: mpsc::Receiver<PresenterCmd>,
+        frame_source: AlhazenFrameSource,
+        mut recorder: Option<history::Recorder>,
+    ) {
         loop {
             let timeout = if self.visible && frame_source.is_playing() {
                 Duration::from_millis(4)
@@ -415,8 +469,19 @@ impl GpuState {
                 self.apply_bounds(bounds, &frame_source);
             }
 
-            if self.visible && self.configured {
-                self.tick_frame(&frame_source);
+            let epoch = recorder.as_ref().and_then(|_| frame_source.visual_epoch());
+            if let Some(history) = recorder.as_mut() {
+                history.tick(&self.video, epoch.as_ref());
+            }
+            if self.visible && self.configured && self.tick_frame(&frame_source) {
+                if let (Some(history), Some(epoch)) = (recorder.as_mut(), epoch.as_ref()) {
+                    if frame_source
+                        .visual_epoch()
+                        .is_some_and(|now| now.matches(epoch))
+                    {
+                        history.presented(&self.video, epoch);
+                    }
+                }
             }
         }
     }
@@ -468,12 +533,14 @@ impl GpuState {
         self.dirty = true;
     }
 
-    fn tick_frame(&mut self, frame_source: &AlhazenFrameSource) {
-        self.dirty |= self.video.update(frame_source.current_frame());
+    fn tick_frame(&mut self, frame_source: &AlhazenFrameSource) -> bool {
+        let changed = self.video.update(frame_source.current_frame());
+        self.dirty |= changed;
         if self.dirty {
             // A paused frame has no new timestamp to trigger another redraw.
             self.dirty = !self.render();
         }
+        changed && !self.dirty
     }
 
     fn render(&mut self) -> bool {
@@ -824,6 +891,10 @@ impl VideoRenderer {
     }
 
     fn draw_to(&self, view: &wgpu::TextureView) -> bool {
+        self.draw_region(view, self.viewport)
+    }
+
+    fn draw_region(&self, view: &wgpu::TextureView, viewport: Option<Viewport>) -> bool {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -834,10 +905,10 @@ impl VideoRenderer {
             let target = view.texture();
             // A suboptimal swapchain image may still have the previous size.
             let size = (target.width(), target.height());
-            if self.viewport.is_some_and(|area| !area.fits(size)) {
+            if viewport.is_some_and(|area| !area.fits(size)) {
                 return false;
             }
-            let (surface_w, surface_h) = self.viewport.map_or(size, Viewport::size);
+            let (surface_w, surface_h) = viewport.map_or(size, Viewport::size);
             let uniforms = VideoUniforms {
                 scale: fit_aspect_scale(width, height, surface_w, surface_h),
                 srgb_output: u32::from(format_is_srgb(target.format())),
@@ -857,7 +928,7 @@ impl VideoRenderer {
                 &mut encoder,
                 view,
                 Some((&self.pipeline, &active.group)),
-                self.viewport,
+                viewport,
             );
         } else {
             draw_video(&mut encoder, view, None);

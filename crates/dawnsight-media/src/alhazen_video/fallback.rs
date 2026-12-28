@@ -276,6 +276,77 @@ mod tests {
         assert!(decoder.receive_frame().unwrap().is_none());
     }
 
+    fn software_session() -> super::super::VideoSession {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dawnsight-player/tests/fixtures/hevc_10bit.mp4");
+        super::super::VideoSession::open_using(
+            &path,
+            Registry::empty_with_native(),
+            OutputPrefs::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn visual_retry_discards_incomplete_driver_output_and_restarts_in_software() {
+        use super::super::{decode_visual_candidates_inner, sample_with_fallback};
+        let sample = |session| {
+            decode_visual_candidates_inner(
+                session,
+                0,
+                1000,
+                60,
+                true,
+                Some((854, 480)),
+                std::time::Instant::now(),
+                Duration::from_secs(5),
+                || false,
+            )
+        };
+        let reference = sample(software_session()).unwrap().unwrap();
+        for accepts in [2, 100] {
+            let mut session = software_session();
+            session.hardware = true;
+            // One black picture followed by a device error or a silent stall.
+            session.decoder = driver(accepts, true);
+            let actual = sample_with_fallback(session, || Ok(software_session()), || false, sample)
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual.previews_rgb, reference.previews_rgb);
+            assert_eq!(actual.frames.len(), reference.frames.len());
+            for (a, b) in actual.frames.iter().zip(&reference.frames) {
+                assert_eq!((a.pts_ms, &a.data), (b.pts_ms, &b.data));
+            }
+        }
+    }
+
+    #[test]
+    fn visual_retry_stops_on_cancellation_or_software_failure() {
+        use super::super::sample_with_fallback;
+        let stopped = std::cell::Cell::new(false);
+        let mut session = software_session();
+        assert!(!session.hardware);
+        let failed = sample_with_fallback(
+            session,
+            || panic!("no second software pass"),
+            || false,
+            |_| Err(crate::MediaError::internal(None)),
+        );
+        assert!(failed.is_err());
+        session = software_session();
+        session.hardware = true;
+        let cancelled = sample_with_fallback(
+            session,
+            || panic!("cancelled before retry"),
+            || stopped.get(),
+            |_| {
+                stopped.set(true);
+                Ok(None)
+            },
+        );
+        assert!(cancelled.unwrap().is_none());
+    }
+
     #[test]
     fn no_retry_for_native_other_codecs_or_an_already_visible_picture() {
         let (_, packets) = hevc();

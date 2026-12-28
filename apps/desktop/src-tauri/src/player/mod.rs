@@ -18,6 +18,10 @@ impl DesktopSurface {
         Self(surface)
     }
 
+    pub(crate) fn visual_reader(&self) -> Option<underlay::VisualReader> {
+        self.0.visual_reader()
+    }
+
     pub fn set_bounds(
         &self,
         x: f64,

@@ -231,3 +231,50 @@ fn visual_cancel_stops_before_decoding() {
     let bytes = include_bytes!("../../../../dawnsight-player/tests/fixtures/seek.webm");
     assert!(sample_for_search(bytes, 1000, &cancel).is_none());
 }
+
+#[test]
+fn presented_frames_read_only_selected_images_and_respect_bounds() {
+    let previews = states(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let selected = |indices: [usize; 4]| {
+        indices.map(|i| RgbFrame {
+            pts_ms: i as u64 * 100,
+            width: 2,
+            height: 2,
+            data: vec![0; 12],
+        })
+    };
+    let sample =
+        VisualSample::from_presented(&previews, 1000, || false, |indices| Some(selected(indices)))
+            .unwrap();
+    assert_eq!(
+        sample.frames.each_ref().map(|f| f.offset_ms),
+        [0, 300, 600, 900]
+    );
+    for (length, stopped) in [(999, false), (4001, false), (1000, true)] {
+        assert!(VisualSample::from_presented(
+            &previews,
+            length,
+            || stopped,
+            |_| panic!("unexpected readback")
+        )
+        .is_none());
+    }
+    for bad in 0..4 {
+        assert!(VisualSample::from_presented(
+            &previews,
+            1000,
+            || false,
+            |indices| {
+                let mut frames = selected(indices);
+                match bad {
+                    0 => frames[1].pts_ms = 0,
+                    1 => frames[3].pts_ms = 1000,
+                    2 => frames[2].width = u32::MAX,
+                    _ => frames[0].data.clear(),
+                }
+                Some(frames)
+            }
+        )
+        .is_none());
+    }
+}

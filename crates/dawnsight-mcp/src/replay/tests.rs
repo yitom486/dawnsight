@@ -1007,6 +1007,26 @@ fn visual_chat_native_alhazen_without_ffmpeg() {
             .expect("prepare_visual natively via alhazen-core without ffmpeg");
     assert_eq!(frames.len(), 4);
     assert!(frames.iter().all(|frame| frame.starts_with("/9j/")));
+    // A busy or incomplete presenter must leave the ordinary, offline
+    // answer and its authorized time range unchanged.
+    let mut requested = None;
+    let (fallback, images) = ReplayOffer::visual_question_with_history(
+        &f.snapshot,
+        &f.active,
+        &revision,
+        &watched,
+        true,
+        false,
+        &std::sync::atomic::AtomicBool::new(false),
+        |start, end| {
+            requested = Some((start, end));
+            None
+        },
+    )
+    .unwrap();
+    assert_eq!(requested, Some((2500, 6500)));
+    assert_eq!(images, frames);
+    assert!(fallback.visual_covered(&watched));
     assert!(!offer.hint.contains("episode.mkv"));
     assert!(offer.visual_covered(&watched));
     let (preview, plan) = offer.bind(&f.active, "回看 7000–9000 ms").unwrap();
@@ -1016,4 +1036,101 @@ fn visual_chat_native_alhazen_without_ffmpeg() {
     );
     let plan = plan.unwrap();
     assert_eq!(plan.recheck(&f.active, None).unwrap(), vec![(2500, 6500)]);
+}
+
+#[test]
+fn presented_frames_require_authorized_watched_media_and_recheck_after_read() {
+    use dawnsight_media::{alhazen_video::RgbFrame, frame_capture::VisualSample};
+    use std::sync::atomic::AtomicBool;
+    let mut f = Fixture::new("visual-presented");
+    f.snapshot.capabilities = Some(crate::AgentCapabilities {
+        vision_capable: true,
+        subtitle_workshop_enabled: false,
+        video_annotations_enabled: false,
+    });
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([("a", false, 500, 8000)]).unwrap();
+    let watched = db.watched("a").unwrap();
+    let revision = f.turn().revision;
+    let cancel = AtomicBool::new(false);
+    let present = |start, end| {
+        assert_eq!((start, end), (2500, 6500));
+        VisualSample::from_presented(
+            &vec![0; 4 * 64 * 36 * 3],
+            4000,
+            || false,
+            |indices| {
+                Some(indices.map(|i| RgbFrame {
+                    pts_ms: i as u64 * 1000,
+                    width: 2,
+                    height: 2,
+                    data: vec![42; 12],
+                }))
+            },
+        )
+    };
+    // The placeholder file is deliberately not decodable.
+    let (offer, images) = ReplayOffer::visual_question_with_history(
+        &f.snapshot,
+        &f.active,
+        &revision,
+        &watched,
+        true,
+        false,
+        &cancel,
+        present,
+    )
+    .unwrap();
+    assert!(offer.visual_covered(&watched));
+    assert_eq!(images.len(), 4);
+    assert!(images.iter().all(|image| image.starts_with("/9j/")));
+    for (allowed, coverage, reason) in [
+        (false, &watched, Reason::Unauthorized),
+        (
+            true,
+            &db.watched("other").unwrap(),
+            Reason::InsufficientViewing,
+        ),
+    ] {
+        let result = ReplayOffer::visual_question_with_history(
+            &f.snapshot,
+            &f.active,
+            &revision,
+            coverage,
+            allowed,
+            false,
+            &cancel,
+            |_, _| panic!("not authorized"),
+        );
+        assert_eq!(result.err(), Some(reason));
+    }
+    let result = ReplayOffer::visual_question_with_history(
+        &f.snapshot,
+        &f.active,
+        &revision,
+        &watched,
+        true,
+        false,
+        &cancel,
+        |_, _| {
+            cancel.store(true, Ordering::Relaxed);
+            None
+        },
+    );
+    assert_eq!(result.err(), Some(Reason::VisualSearchCancelled));
+    cancel.store(false, Ordering::Relaxed);
+    let result = ReplayOffer::visual_question_with_history(
+        &f.snapshot,
+        &f.active,
+        &revision,
+        &watched,
+        true,
+        false,
+        &cancel,
+        |start, end| {
+            fs::write(f.dir.join("episode.mkv"), b"changed").unwrap();
+            present(start, end)
+        },
+    );
+    assert_eq!(result.err(), Some(Reason::MediaChanged));
 }

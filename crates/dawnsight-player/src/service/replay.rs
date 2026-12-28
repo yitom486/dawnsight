@@ -90,6 +90,7 @@ impl PlayerService {
         if !self.surface_fullscreen {
             return None;
         }
+        self.watch.clear_visual();
         self.watch.interrupt();
         if let Some(id) = self.snapshot.replay.as_ref().map(|s| s.id) {
             return self.control_replay(id, ReplayAction::TakeOver).ok();
@@ -170,6 +171,7 @@ impl PlayerService {
             // Even a completed trip replaces the original media instance and its cache.
             self.subtitle_request = self.subtitle_request.wrapping_add(1);
         }
+        self.watch.clear_visual();
         let target = ranges[0].0;
         self.snapshot.revision += 1;
         self.snapshot.replay = Some(ReplayStatus {
@@ -492,6 +494,37 @@ mod tests {
 
     pub(super) fn ticket(player: &PlayerService) -> Ticket {
         player.replay_ticket(player.media_epoch).unwrap().0
+    }
+
+    #[test]
+    fn history_requires_normal_playback_and_expires_on_drag_replay_and_close() {
+        let mut p = PlayerService::new();
+        let source = p.attach_headless_alhazen_backend().unwrap();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dual-audio.mkv");
+        p.open(path.to_string_lossy().into_owned()).unwrap();
+        until(&mut p, |p| {
+            let _ = source.current_frame();
+            p.get_position() > 150 && p.get_duration() >= 4000
+        });
+        assert!(source.visual_epoch().is_none());
+        p.track_presented_frames(Some(source.clone()));
+        until(&mut p, |p| p.visual_epoch().is_some());
+        let epoch = p.visual_epoch().unwrap();
+        p.pause().unwrap();
+        assert!(epoch.matches(&p.visual_epoch().unwrap()));
+        let rev = p.snapshot().revision;
+        p.set_seek_preview(rev, true);
+        assert!(source.visual_epoch().is_none());
+        p.set_seek_preview(rev, false);
+        p.play().unwrap();
+        until(&mut p, |p| p.visual_epoch().is_some());
+        assert!(!epoch.matches(&p.visual_epoch().unwrap()));
+        p.start_replay(ticket(&p), 2600, vec![(500, 2000)]).unwrap();
+        assert!(source.visual_epoch().is_none());
+        p.shutdown();
+        assert!(source.visual_epoch().is_none());
+        assert!(p.visual_epoch().is_none());
     }
 
     #[test]

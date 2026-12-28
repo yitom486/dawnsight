@@ -36,13 +36,13 @@ pub(super) fn prepare(
                         && s.replay.is_none()
                         && media.playback_target() == anchor.media_path
                         && s.current_time_ms >= anchor.position_ms)
-                        .then_some((epoch, media, p.watch_revision()?))
+                        .then_some((epoch, media, p.watch_revision()?, p.visual_epoch()))
                 }))
             })
             .map_err(|_| stale())?
             .ok_or_else(stale)
     };
-    let (epoch, media, file) = active()?;
+    let (epoch, media, file, visual) = active()?;
     state
         .flush_watched()
         .map_err(|_| AcpError::visual_unavailable("无法保存观看记录，请稍后重试"))?;
@@ -53,14 +53,31 @@ pub(super) fn prepare(
             .watched(&media_key(&file))
             .map_err(|_| unavailable())
     };
-    let (offer, frames) =
-        ReplayOffer::visual_question(snapshot, &media, &file, &coverage()?, clips, recall, cancel)
-            .map_err(|reason| AcpError::visual_unavailable(reason.message()))?;
+    let (offer, frames) = ReplayOffer::visual_question_with_history(
+        snapshot,
+        &media,
+        &file,
+        &coverage()?,
+        clips,
+        recall,
+        cancel,
+        |start, end| {
+            let ticket = visual.as_ref()?;
+            let reader = state.with_surface(|s| Ok(s.visual_reader())).ok()??;
+            reader.sample(ticket, start, end, cancel)
+        },
+    )
+    .map_err(|reason| AcpError::visual_unavailable(reason.message()))?;
     if !offer.visual_covered(&coverage()?) {
         return Err(unavailable());
     }
-    let (current, _, version) = active()?;
-    if current != epoch || version != file {
+    let (current, _, version, current_visual) = active()?;
+    if current != epoch
+        || version != file
+        || visual
+            .as_ref()
+            .is_some_and(|id| current_visual.as_ref().is_none_or(|now| !id.matches(now)))
+    {
         return Err(stale());
     }
     let images = frames

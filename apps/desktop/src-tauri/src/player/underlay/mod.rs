@@ -11,6 +11,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 mod presenter;
+pub(crate) use presenter::history::Reader as VisualReader;
 mod viewport;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -114,6 +115,10 @@ impl UnderlaySurface {
                 format!("display={other_d:?}, window={other_w:?}"),
             )),
         }
+    }
+
+    pub(crate) fn visual_reader(&self) -> Option<VisualReader> {
+        self.presenter.lock().ok()?.as_ref()?.history.clone()
     }
 
     /// True when React overlays composite directly above live video pixels.

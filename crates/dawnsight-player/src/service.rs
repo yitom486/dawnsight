@@ -83,6 +83,7 @@ impl PlayerService {
 
     pub fn shutdown(&mut self) {
         self.change_media();
+        self.track_presented_frames(None);
         self.shutdown = true;
         if let Some(backend) = self.backend.take() {
             backend.shutdown();

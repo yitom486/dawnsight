@@ -1,7 +1,8 @@
-//! Select four observations from one already-authorized, transcoded MP4.
-//! No source paths or elapsed wall-clock estimates are used for frame times.
+//! Select four observations from one authorized interval of local video.
+//! Frame times always come from presentation timestamps.
 
 use super::{VideoClipPreset, CAPTURE_TIMEOUT};
+use crate::alhazen_video::RgbFrame;
 #[cfg(test)]
 use crate::{process::command, tools::resolve_ffmpeg};
 #[cfg(test)]
@@ -112,17 +113,70 @@ fn build_visual_sample(
     }
     let selection = select(&candidates.previews_rgb)?;
     let previews = candidates.previews_rgb.as_chunks::<RGB_BYTES>().0;
+    if previews.len() != candidates.frames.len() {
+        return None;
+    }
+    encode_selection(
+        previews,
+        selection,
+        selection.map(|(i, _)| &candidates.frames[i]),
+        length_ms,
+        cancelled,
+    )
+}
+
+impl VisualSample {
+    /// The host supplies small RGB previews for a continuous, already
+    /// authorized interval. Only the four chosen pictures need a readback.
+    pub fn from_presented(
+        previews_rgb: &[u8],
+        length_ms: u64,
+        cancelled: impl Fn() -> bool,
+        read: impl FnOnce([usize; 4]) -> Option<[RgbFrame; 4]>,
+    ) -> Option<Self> {
+        if !(1000..=4000).contains(&length_ms) || cancelled() {
+            return None;
+        }
+        let selection = select(previews_rgb)?;
+        let frames = read(selection.map(|(i, _)| i))?;
+        if cancelled()
+            || frames.windows(2).any(|p| p[0].pts_ms >= p[1].pts_ms)
+            || frames.iter().any(|f| {
+                !(1..=854).contains(&f.width)
+                    || !(1..=480).contains(&f.height)
+                    || f.data.len() != (f.width * f.height * 3) as usize
+                    || f.pts_ms >= length_ms
+            })
+        {
+            return None;
+        }
+        encode_selection(
+            previews_rgb.as_chunks::<RGB_BYTES>().0,
+            selection,
+            frames.each_ref(),
+            length_ms,
+            cancelled,
+        )
+    }
+}
+
+fn encode_selection(
+    previews: &[[u8; RGB_BYTES]],
+    selection: [(usize, bool); 4],
+    frames: [&RgbFrame; 4],
+    length_ms: u64,
+    cancelled: impl Fn() -> bool,
+) -> Option<VisualSample> {
     let comparisons = links::find(
         selection.map(|(i, _)| &previews[i]),
         selection.map(|(_, changed)| changed),
     );
     let quality = crate::alhazen_video::jpeg::ffmpeg_q_to_jpeg_quality(3);
     let mut photos = Vec::with_capacity(4);
-    for ((index, changed), comparison) in selection.into_iter().zip(comparisons) {
+    for (((_, changed), comparison), frame) in selection.into_iter().zip(comparisons).zip(frames) {
         if cancelled() {
             return None;
         }
-        let frame = candidates.frames.get(index)?;
         if frame.pts_ms >= length_ms {
             return None;
         }
@@ -145,6 +199,9 @@ fn build_visual_sample(
             abrupt_change: changed,
             comparison,
         });
+    }
+    if cancelled() {
+        return None;
     }
     let photos: [ClipFrame; 4] = photos.try_into().ok()?;
     Some(VisualSample {

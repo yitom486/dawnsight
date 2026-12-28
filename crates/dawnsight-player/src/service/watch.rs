@@ -1,4 +1,4 @@
-//! Observations come only from mpv, never a requested seek or saved resume point.
+//! Observations come from playback, never a requested seek or saved resume point.
 use dawnsight_core::media_source::FileRevision;
 use std::{sync::Arc, time::Instant};
 
@@ -22,6 +22,7 @@ struct Sample {
 #[derive(Default)]
 pub(super) struct Tracker {
     media: Option<Arc<FileRevision>>,
+    frames: Option<crate::AlhazenFrameSource>,
     last: Option<Sample>,
     preview: bool,
     pending: Vec<PlayedSpan>,
@@ -29,9 +30,16 @@ pub(super) struct Tracker {
 
 impl Tracker {
     pub(super) fn bind(&mut self, revision: Option<FileRevision>) {
+        self.clear_visual();
         self.preview = false;
         self.media = revision.map(Arc::new);
         self.interrupt();
+    }
+
+    pub(super) fn clear_visual(&self) {
+        if let Some(frames) = &self.frames {
+            frames.track_visual(false);
+        }
     }
 
     pub(super) fn interrupt(&mut self) {
@@ -66,6 +74,9 @@ impl Tracker {
         {
             return;
         }
+        if let Some(frames) = &self.frames {
+            frames.track_visual(!replay && !self.preview);
+        }
         if let Some(last) = self.pending.last_mut() {
             if Arc::ptr_eq(&last.media, media)
                 && last.replay == replay
@@ -85,11 +96,26 @@ impl Tracker {
 }
 
 impl PlayerService {
+    /// The host opts in when attaching a native surface. Only confirmed
+    /// normal playback can start a history, never a seek or a replay.
+    pub fn track_presented_frames(&mut self, source: Option<crate::AlhazenFrameSource>) {
+        self.watch.clear_visual();
+        self.watch.frames = source;
+    }
+
+    pub fn visual_epoch(&self) -> Option<crate::alhazen_backend::VisualEpoch> {
+        if !self.watch.active() || self.replaying() || self.local_media().is_none() {
+            return None;
+        }
+        self.watch.frames.as_ref()?.visual_epoch()
+    }
+
     /// A slider may own playback for many ticks before it submits a seek.
     /// Reject a late start from a prior seek or media generation.
     pub fn set_seek_preview(&mut self, revision: u64, active: bool) {
         if self.snapshot.revision == revision {
             self.watch.interrupt();
+            self.watch.clear_visual();
             self.watch.preview = active;
         }
     }

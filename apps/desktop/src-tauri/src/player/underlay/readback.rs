@@ -555,3 +555,99 @@ fn nvdec_hdr_keeps_ten_bit_texture_fallback() {
     let pixels = readback(&video, w, h);
     assert_eq!(max_color_error(&pixels, &pixels), Some(0));
 }
+
+#[test]
+#[ignore = "requires NVDEC, Vulkan and a >= 6s 24fps DAWNSIGHT_DMABUF_FIXTURE"]
+fn presented_history_uses_actual_player_frames_and_invalidates_on_seek() {
+    use dawnsight_player::PlayerService;
+    use std::sync::atomic::AtomicBool;
+    let mut video = hardware_renderer();
+    let (reader, mut recorder) =
+        history::connect(FORMAT, wgpu::DeviceType::DiscreteGpu, true).unwrap();
+    let mut player = PlayerService::new();
+    let source = player.attach_headless_alhazen_backend().unwrap();
+    player.track_presented_frames(Some(source.clone()));
+    source.set_gpu_outputs(
+        None,
+        Some(
+            video
+                .direct
+                .as_ref()
+                .and_then(dmabuf::Direct::nvdec_output)
+                .unwrap(),
+        ),
+    );
+    player
+        .open(nvdec_fixture().to_string_lossy().into_owned())
+        .unwrap();
+    let output = target(&video.device, 1280, 720, FORMAT).create_view(&Default::default());
+    let started = Instant::now();
+    let mut count = 0;
+    loop {
+        assert!(started.elapsed() < TIMEOUT);
+        player.poll_tick();
+        let epoch = source.visual_epoch();
+        recorder.tick(&video, epoch.as_ref());
+        if video.update(source.current_frame()) {
+            let frame = &video.current.as_ref().unwrap().frame;
+            assert!(matches!(frame, VideoFrame::Native(_)));
+            assert!(video.draw_to(&output));
+            if let Some(epoch) = epoch {
+                recorder.presented(&video, &epoch);
+            }
+            count += 1;
+            if frame.pts() >= Duration::from_millis(5200) {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
+    player.pause().unwrap();
+    let epoch = player.visual_epoch().unwrap();
+    let cancel = AtomicBool::new(false);
+    let (sample, elapsed) = thread::scope(|scope| {
+        let work = scope.spawn(|| {
+            let start = Instant::now();
+            let sample = reader.sample(&epoch, 1000, 5000, &cancel);
+            (sample, start.elapsed())
+        });
+        while !work.is_finished() {
+            recorder.tick(&video, Some(&epoch));
+            // Match the visible, paused desktop presenter's polling cadence.
+            thread::sleep(Duration::from_millis(20));
+        }
+        work.join().unwrap()
+    });
+    let sample = sample.unwrap_or_else(|| panic!("history miss after {count} frames, {elapsed:?}"));
+    let offsets = sample.frames.each_ref().map(|f| f.offset_ms);
+    eprintln!("rendered {count} frames; offsets {offsets:?}, read and JPEG {elapsed:?}");
+    assert!(offsets[0] <= 100 && offsets[3] >= 3900 && offsets[3] < 4000);
+    assert!(offsets.windows(2).all(|t| t[0] < t[1]));
+    assert!(sample
+        .frames
+        .iter()
+        .all(|f| f.jpeg.starts_with(&[255, 216])));
+    player.seek(500).unwrap();
+    assert!(player.visual_epoch().is_none());
+    recorder.tick(&video, source.visual_epoch().as_ref());
+    assert!(reader.sample(&epoch, 1000, 5000, &cancel).is_none());
+}
+
+#[test]
+#[ignore = "requires a Vulkan software implementation such as lavapipe"]
+fn software_adapter_presents_native_yuv_without_enabling_history() {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let opened = PresentationDevice::open(&instance, None, true).unwrap();
+    let info = opened.adapter.get_info();
+    eprintln!("software renderer: {}", info.name);
+    assert_eq!(info.device_type, wgpu::DeviceType::Cpu);
+    assert!(!opened.sharing.dma && !opened.sharing.native);
+    assert!(history::connect(FORMAT, info.device_type, true).is_none());
+    let mut video = VideoRenderer::new(opened.device, opened.queue, FORMAT, opened.sharing);
+    let frame = first_frame(fixture(), Registry::empty_with_native(), "native");
+    assert!(video.update(Some(frame)));
+    let image = readback(&video, 64, 48);
+    assert_eq!(max_color_error(&image, &image), Some(0));
+}

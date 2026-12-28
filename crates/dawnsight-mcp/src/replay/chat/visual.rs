@@ -39,13 +39,16 @@ impl ReplayTurn {
         span: (u64, u64),
         coverage: &WatchCoverage,
         cancel: &AtomicBool,
+        presented: impl FnOnce(u64, u64) -> Option<VisualSample>,
     ) -> Result<Observation, Reason> {
         check(cancel)?;
         let (start, end) = span;
         if !coverage.covers(start, end) {
             return Err(Reason::Unauthorized);
         }
-        if let Some((source, sample)) = self.sample_video_native_cancellable(start, end, cancel)? {
+        if let Some((source, sample)) =
+            self.sample_video_native_cancellable(start, end, cancel, presented)?
+        {
             check(cancel)?;
             return Ok(Observation { source, sample });
         }
@@ -97,6 +100,31 @@ impl ReplayOffer {
         recall: bool,
         cancel: &AtomicBool,
     ) -> Result<(Self, Vec<String>), Reason> {
+        Self::visual_question_with_history(
+            snapshot,
+            active,
+            file,
+            coverage,
+            allow_clips,
+            recall,
+            cancel,
+            |_, _| None,
+        )
+    }
+
+    /// Only the desktop can supply presented frames. The provider receives
+    /// the authorized interval after all normal chat and source checks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn visual_question_with_history(
+        snapshot: &DawnsightMcpSnapshot,
+        active: &MediaSource,
+        file: &FileRevision,
+        coverage: &WatchCoverage,
+        allow_clips: bool,
+        recall: bool,
+        cancel: &AtomicBool,
+        presented: impl FnOnce(u64, u64) -> Option<VisualSample>,
+    ) -> Result<(Self, Vec<String>), Reason> {
         if !allow_clips
             || !snapshot
                 .capabilities
@@ -120,7 +148,13 @@ impl ReplayOffer {
         } else {
             vec![]
         };
-        let recent = turn.observe(span, coverage, cancel)?;
+        let recent = turn.observe(span, coverage, cancel, |start, end| {
+            if recall {
+                None
+            } else {
+                presented(start, end)
+            }
+        })?;
         turn.check_media(active)?;
         if !recall {
             let frames = recent.sample.frames;
@@ -151,7 +185,7 @@ impl ReplayOffer {
             })?;
         turn.check_media(active)?;
         for window in windows {
-            let earlier = turn.observe(window, coverage, cancel)?;
+            let earlier = turn.observe(window, coverage, cancel, |_, _| None)?;
             turn.check_media(active)?;
             if let Some((matched, kind)) = recent.sample.confirm_earlier(&earlier.sample) {
                 check(cancel)?;

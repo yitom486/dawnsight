@@ -115,6 +115,27 @@ impl VideoSession {
         media_path: &Path,
         skip: Option<impl Fn(Duration) -> bool + Send + Sync + 'static>,
     ) -> Result<Self, MediaError> {
+        let registry = Registry::with_options(
+            &FfmpegConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            true,
+        );
+        let prefs = OutputPrefs {
+            native: cfg!(target_os = "linux") && skip.is_some(),
+            ..OutputPrefs::default()
+        };
+        #[cfg(target_os = "linux")]
+        let registry = nvdec::with_readback_filter(registry, skip);
+        Self::open_using(media_path, registry, prefs)
+    }
+
+    fn open_using(
+        media_path: &Path,
+        registry: Registry,
+        prefs: OutputPrefs,
+    ) -> Result<Self, MediaError> {
         if !media_path.is_file() {
             return Err(MediaError::file_not_found(&media_path.to_string_lossy()));
         }
@@ -125,13 +146,6 @@ impl VideoSession {
             .map_err(|error| MediaError::internal(Some(&format!("alhazen probe video: {error}"))))?
             .ok_or_else(|| MediaError::invalid_media(Some("unsupported video container")))?;
 
-        let registry = Registry::with_options(
-            &FfmpegConfig {
-                enabled: false,
-                ..Default::default()
-            },
-            true,
-        );
         let demuxer = registry
             .open_demuxer(
                 &Source::File(media_path.to_path_buf()),
@@ -142,12 +156,6 @@ impl VideoSession {
             .map_err(|error| {
                 MediaError::internal(Some(&format!("alhazen demux video: {error}")))
             })?;
-        let prefs = OutputPrefs {
-            native: cfg!(target_os = "linux") && skip.is_some(),
-            ..OutputPrefs::default()
-        };
-        #[cfg(target_os = "linux")]
-        let registry = nvdec::with_readback_filter(registry, skip);
         Self::from_demuxer(&registry, demuxer, prefs)
     }
 
@@ -326,7 +334,7 @@ impl<'a> BgraFrame<'a> {
     }
 
     fn resize(
-        self,
+        &self,
         resizer: &mut Resizer,
         [x, y, w, h]: [u32; 4],
         (width, height): (u32, u32),
@@ -1601,24 +1609,59 @@ pub fn decode_visual_candidates_from_range(
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<VisualCandidates>, MediaError> {
     let started = Instant::now();
-    if end_ms <= start_ms || cancelled() {
+    if end_ms <= start_ms || max_frames < 4 || timeout.is_zero() || cancelled() {
         return Ok(None);
     }
-    let mut session = VideoSession::open_file(media)?;
-    if start_ms > 0 {
-        session.seek_at_or_before(Duration::from_millis(start_ms));
-    }
-    decode_visual_candidates_inner(
+    let session = VideoSession::open_file(media)?;
+    sample_with_fallback(
         session,
-        start_ms,
-        end_ms,
-        max_frames,
-        true,
-        Some((854, 480)),
-        started,
-        timeout,
-        cancelled,
+        || VideoSession::open_using(media, Registry::empty_with_native(), OutputPrefs::default()),
+        || cancelled() || started.elapsed() >= timeout,
+        |mut session| {
+            if start_ms > 0 {
+                session.seek_at_or_before(Duration::from_millis(start_ms));
+            }
+            decode_visual_candidates_inner(
+                session,
+                start_ms,
+                end_ms,
+                max_frames,
+                true,
+                Some((854, 480)),
+                started,
+                timeout,
+                &cancelled,
+            )
+        },
     )
+}
+
+// A device can fail after returning valid frames, beyond the startup
+// decoder's replay window. Release that session and all partial images
+// before a single software retry. Both attempts share the original deadline.
+fn sample_with_fallback(
+    session: VideoSession,
+    software: impl FnOnce() -> Result<VideoSession, MediaError>,
+    stopped: impl Fn() -> bool,
+    sample: impl Fn(VideoSession) -> Result<Option<VisualCandidates>, MediaError>,
+) -> Result<Option<VisualCandidates>, MediaError> {
+    if stopped() {
+        return Ok(None);
+    }
+    let hardware = session.hardware;
+    let result = sample(session);
+    if stopped() {
+        return Ok(None);
+    }
+    if !hardware || matches!(result, Ok(Some(_))) {
+        return result;
+    }
+    tracing::debug!("retrying visual sample with software decoding");
+    let native = software()?;
+    if stopped() {
+        return Ok(None);
+    }
+    sample(native)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1633,7 +1676,13 @@ fn decode_visual_candidates_inner(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<VisualCandidates>, MediaError> {
+    if max_frames < 4 {
+        return Ok(None);
+    }
     let start = Duration::from_millis(start_ms);
+    if pace_to_budget {
+        session.decoder.discard_output_before(start);
+    }
     let end = Duration::from_millis(end_ms);
     let length_ms = end_ms - start_ms;
     let mut accept_packet = packet_window(end);
@@ -1652,7 +1701,8 @@ fn decode_visual_candidates_inner(
     let mut reached_end = false;
     let mut overflowed = false;
 
-    let mut push = |mut rgb: RgbFrame, pts: Duration| -> bool {
+    let mut push = |session: &mut VideoSession, frame: &DecodedFrame| -> bool {
+        let pts = frame.pts();
         if pts < start {
             return false;
         }
@@ -1678,20 +1728,39 @@ fn decode_visual_candidates_inner(
             overflowed = true;
             return true;
         }
-        let Some(preview) = resize_rgb_exact(&mut resizer, &rgb, 64, 36, ResizeMode::Area) else {
+        // Filter by PTS before touching pixels. Both resizes use the original
+        // view so the selection previews do not depend on the JPEG dimensions.
+        let Some(view) = session.frame_bgra(frame) else {
             return false;
         };
-        if let Some((mw, mh)) = max_frame_dims {
-            if let Some(scaled) =
-                downscale_rgb_fit(&mut resizer, &rgb, mw, Some(mh), true, ResizeMode::Lanczos)
+        let bounds = [0, 0, view.width, view.height];
+        let Some(preview) = view.resize(&mut resizer, bounds, (64, 36), ResizeMode::Area) else {
+            return false;
+        };
+        let mut rgb = if let Some((mw, mh)) = max_frame_dims {
+            let Some(dims) = fit_dimensions(view.width, view.height, mw, Some(mh), true) else {
+                return false;
+            };
+            if dims == (view.width, view.height) {
+                view.into_rgb()
+            } else if let Some(scaled) =
+                view.resize(&mut resizer, bounds, dims, ResizeMode::Lanczos)
             {
-                rgb = scaled;
+                scaled
+            } else {
+                // Never retain dozens of full-resolution frames if scaling failed.
+                return false;
             }
-        }
+        } else {
+            view.into_rgb()
+        };
         rgb.pts_ms = offset_ms;
         last_offset = Some(offset_ms);
         previews_rgb.extend_from_slice(&preview.data);
         frames.push(rgb);
+        if pace_to_budget {
+            session.skip_until_sample(abs_ms.saturating_add(min_gap_ms).min(end_ms));
+        }
         false
     };
 
@@ -1711,12 +1780,12 @@ fn decode_visual_candidates_inner(
         while let Some(frame) = session.decoder.receive_frame().map_err(|error| {
             MediaError::internal(Some(&format!("alhazen visual receive: {error}")))
         })? {
-            let pts = frame.pts();
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if push(rgb, pts) {
-                    reached_end = true;
-                    break;
-                }
+            if cancelled() || started.elapsed() >= timeout {
+                return Ok(None);
+            }
+            if push(&mut session, &frame) {
+                reached_end = true;
+                break;
             }
         }
     }
@@ -1729,16 +1798,13 @@ fn decode_visual_candidates_inner(
             if cancelled() || started.elapsed() >= timeout {
                 return Ok(None);
             }
-            let pts = frame.pts();
-            if let Some(rgb) = session.frame_to_rgb(&frame) {
-                if push(rgb, pts) {
-                    break;
-                }
+            if push(&mut session, &frame) {
+                break;
             }
         }
     }
 
-    if cancelled() || overflowed || frames.len() < 4 {
+    if cancelled() || started.elapsed() >= timeout || overflowed || frames.len() < 4 {
         return Ok(None);
     }
 

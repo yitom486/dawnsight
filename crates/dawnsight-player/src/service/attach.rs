@@ -28,6 +28,7 @@ impl PlayerService {
             return Err(PlayerError::invalid_state("attach", self.snapshot.status));
         }
         let (backend, frame_source) = AlhazenBackend::with_audio_output(audio_output);
+        self.track_presented_frames(None);
         self.snapshot.underlay = Some(true_underlay && backend.is_underlay());
         self.backend = Some(Box::new(backend));
         if matches!(self.snapshot.status, PlayerState::Error | PlayerState::Idle) {

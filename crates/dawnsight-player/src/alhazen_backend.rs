@@ -33,7 +33,19 @@ fn texture_formats() -> Vec<FrameFormat> {
     ]
 }
 
+/// A new identity for each uninterrupted local viewing session. It contains
+/// neither a decoder handle nor a path. Allocation identity survives pauses.
+#[derive(Clone)]
+pub struct VisualEpoch(Arc<()>);
+
+impl VisualEpoch {
+    pub fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 struct FrameSlot {
+    visual: Option<VisualEpoch>,
     #[cfg(target_os = "linux")]
     importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
     #[cfg(target_os = "linux")]
@@ -52,6 +64,7 @@ impl AlhazenFrameSource {
     pub(crate) fn new() -> Self {
         Self {
             slot: Arc::new(Mutex::new(FrameSlot {
+                visual: None,
                 #[cfg(target_os = "linux")]
                 importer: None,
                 #[cfg(target_os = "linux")]
@@ -59,6 +72,20 @@ impl AlhazenFrameSource {
                 player: None,
                 max_output_size: None,
             })),
+        }
+    }
+
+    pub fn visual_epoch(&self) -> Option<VisualEpoch> {
+        self.slot.lock().ok()?.visual.clone()
+    }
+
+    pub(crate) fn track_visual(&self, enabled: bool) {
+        if let Ok(mut slot) = self.slot.lock() {
+            if enabled && slot.player.is_some() {
+                slot.visual.get_or_insert_with(|| VisualEpoch(Arc::new(())));
+            } else {
+                slot.visual = None;
+            }
         }
     }
 
@@ -145,6 +172,7 @@ impl AlhazenFrameSource {
             if let (Some(p), Some(size)) = (player.as_ref(), guard.max_output_size) {
                 p.set_max_output_size(Some(size));
             }
+            guard.visual = None;
             guard.player = player;
         }
     }
@@ -445,6 +473,7 @@ impl PlaybackBackend for AlhazenBackend {
             return Err(PlayerError::playback(Some("source is not seekable")));
         }
         let target = Duration::from_millis(position_ms);
+        self.frame_source.track_visual(false);
         player.seek(player.duration().map_or(target, |end| target.min(end)));
         Ok(())
     }

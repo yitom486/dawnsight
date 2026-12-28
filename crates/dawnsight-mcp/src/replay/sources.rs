@@ -151,6 +151,7 @@ impl ReplayTurn {
         start_ms: u64,
         end_ms: u64,
         cancel: &AtomicBool,
+        presented: impl FnOnce(u64, u64) -> Option<dawnsight_media::frame_capture::VisualSample>,
     ) -> Result<Option<(Citation, dawnsight_media::frame_capture::VisualSample)>, Reason> {
         self.authorize(TOOL_CAPTURE_VIDEO_CLIP)?;
         self.range(start_ms, end_ms)?;
@@ -159,12 +160,30 @@ impl ReplayTurn {
             return Ok(None);
         }
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
-        let sample = dawnsight_media::frame_capture::sample_for_search_range(
-            Path::new(&anchor.media_path),
-            start_ms,
-            end_ms,
-            cancel,
-        );
+        let sample = match presented(start_ms, end_ms).filter(|sample| {
+            sample
+                .frames
+                .iter()
+                .all(|frame| frame.offset_ms < end_ms - start_ms)
+                && sample
+                    .frames
+                    .windows(2)
+                    .all(|pair| pair[0].offset_ms < pair[1].offset_ms)
+        }) {
+            Some(sample) => Some(sample),
+            None => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Reason::VisualSearchCancelled);
+                }
+                self.authorize(TOOL_CAPTURE_VIDEO_CLIP)?;
+                dawnsight_media::frame_capture::sample_for_search_range(
+                    Path::new(&anchor.media_path),
+                    start_ms,
+                    end_ms,
+                    cancel,
+                )
+            }
+        };
         if cancel.load(Ordering::Relaxed) {
             return Err(Reason::VisualSearchCancelled);
         }

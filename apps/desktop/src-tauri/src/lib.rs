@@ -500,7 +500,13 @@ fn attach_native_surface(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
     let state = app.state::<AppState>();
 
     let frame_source = state.with_player(|player| player.attach_alhazen_backend(true))?;
-    let surface = player::underlay::UnderlaySurface::create(&window, frame_source)?;
+    let surface = player::underlay::UnderlaySurface::create(&window, frame_source.clone())?;
+    if surface.visual_reader().is_some() {
+        state.with_player(|p| {
+            p.track_presented_frames(Some(frame_source));
+            Ok(())
+        })?;
+    }
     let true_underlay = surface.is_true_underlay();
     if !true_underlay {
         let _ = state.with_player(|player| {
