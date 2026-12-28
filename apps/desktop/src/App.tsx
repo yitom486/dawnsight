@@ -246,7 +246,7 @@ function PlayerWorkspace() {
                     )}
                   >
                     <VideoSurface onOpenOnline={openOnlineSettings} />
-                    <CompanionBar />
+                    <CompanionBar visible={playerWorkspace} />
                     <PlayerBar />
                   </div>
                 </PanelErrorBoundary>

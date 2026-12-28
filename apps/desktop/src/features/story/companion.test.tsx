@@ -22,6 +22,13 @@ const calls = () =>
   vi.mocked(invoke).mock.calls.filter(([key]) => key === "companion_next");
 const tip = { startMs: 900, text: "留意这句话", quote: "晚上见。" };
 const response = { tip, anchorMs: 2000, throughMs: 1234, track: "file-version", called: true };
+const workspace = (visible: boolean) => (
+  <>
+    <CompanionBar visible={visible} />
+    <CompanionSettings path={path} />
+  </>
+);
+let showPlayer: (visible: boolean) => void;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -43,16 +50,13 @@ beforeEach(() => {
     if (cmd === "companion_next") return response;
     return null;
   });
-  render(
-    <>
-      <CompanionBar />
-      <CompanionSettings path={path} />
-    </>,
-  );
+  const { rerender } = render(workspace(true));
+  showPlayer = (visible) => rerender(workspace(visible));
 });
 afterEach(() => {
   cleanup();
   stopCompanion();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   localStorage.clear();
 });
@@ -249,4 +253,67 @@ it("does not shorten the automatic interval when a question lacks watched eviden
   expect(calls()).toHaveLength(2);
   await tick(1000);
   expect(calls()[2]?.[1]).toMatchObject({ task: { afterMs: 1234 } });
+});
+
+it("pauses automatic calls in settings without resetting the cursor, budget or interval", async () => {
+  configure(1, 3);
+  await tick(25_000);
+  showPlayer(false);
+  act(() => usePlayerStore.setState({ currentTimeMs: 35_000 }));
+  await tick(10_000);
+  showPlayer(true);
+  await tick(10_000);
+  expect(calls()).toHaveLength(1);
+  showPlayer(false);
+  await tick(180_000);
+  expect(calls()).toHaveLength(1);
+  showPlayer(true);
+  await tick(5_000);
+  expect(calls()).toHaveLength(2);
+  expect(calls()[1]?.[1]).toMatchObject({ task: { afterMs: 1234, track: "file-version" } });
+  expect(screen.getByRole("status")).toHaveTextContent("2/3");
+  expect(screen.queryByText(tip.text)).toBeNull();
+});
+
+it("counts a reply that arrived in the background and leaves time to read it on return", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const setHidden = (value: boolean) => act(() => {
+    hidden.mockReturnValue(value);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  let finish = () => {};
+  const pending = new Promise((resolve) => { finish = () => resolve(response); });
+  configure(1, 3);
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ profiles: [{ id: "codex", kind: "codex", name: "Codex" }] })
+    .mockReturnValueOnce(pending);
+  await tick();
+  setHidden(true);
+  finish();
+  act(() => usePlayerStore.setState({ currentTimeMs: 45_000 }));
+  await tick(90_000);
+  expect(calls()).toHaveLength(1);
+  setHidden(false);
+  await tick(19_000);
+  expect(screen.getByRole("status")).toHaveTextContent("1/3");
+  expect(screen.getByText(tip.text)).toBeInTheDocument();
+  await tick(6_000);
+  expect(calls()).toHaveLength(2);
+});
+
+it("rechecks visibility after discovery before sending any subtitles", async () => {
+  let ready = () => {};
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve) => {
+    ready = () => resolve({ profiles: [{ id: "codex", kind: "codex", name: "Codex" }] });
+  }));
+  configure(1, 1);
+  await tick();
+  showPlayer(false);
+  ready();
+  await tick(65_000);
+  expect(calls()).toHaveLength(0);
+  showPlayer(true);
+  await tick(5_000);
+  expect(calls()).toHaveLength(1);
+  expect(screen.getByRole("status")).toHaveTextContent("1/1");
 });

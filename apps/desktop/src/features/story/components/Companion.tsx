@@ -109,7 +109,7 @@ export function CompanionSettings({ path }: { path: string }) {
           </div>
           <p className="break-words leading-5 text-muted-foreground">
             {minutes
-              ? "开启时检查一次，播放中定时提醒。提问和提醒共用次数，助手保持沉默也计次。"
+              ? "开启时检查一次，播放中定时提醒。播放器隐藏时暂停提醒。提问和提醒共用次数，助手保持沉默也计次。"
               : "只在你发送问题时调用。"}
             每次只发本次问题和近 45 秒内完整看过的最多 12 句字幕给 {profileId}，
             不发音画，可能产生费用。换片、换轨、调整字幕时间、拖动或回看会关闭。
@@ -178,8 +178,8 @@ function QuestionForm({ anchorMs, ask }: { anchorMs: number; ask: (text: string)
   );
 }
 
-export function CompanionBar() {
-  const ask = useCompanionRunner();
+export function CompanionBar({ visible }: { visible: boolean }) {
+  const ask = useCompanionRunner(visible);
   const { session, tip, busy, error, calls, spend, expanded, composerAt, notice } = useCompanion();
   if (!session) return null;
   const exhausted = calls >= session.maxCalls;

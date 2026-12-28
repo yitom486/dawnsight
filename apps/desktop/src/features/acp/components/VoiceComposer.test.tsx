@@ -62,6 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   localStorage.clear();
   vi.useRealTimers();
   vi.resetAllMocks();
@@ -111,6 +112,106 @@ it("requires a separate confirmation for raw audio and never stores it or sends 
   click("发送原声");
   expect(onSendAudio).toHaveBeenCalledExactlyOnceWith(recording.audioBase64);
   expect(screen.queryByText(/未发送/)).toBeNull();
+});
+
+function mockPreview() {
+  const audio = {
+    src: "",
+    play: vi.fn(async () => {}),
+    pause: vi.fn(),
+    removeAttribute: vi.fn(),
+    load: vi.fn(),
+    onended: null as (() => void) | null,
+    onerror: null as (() => void) | null,
+  };
+  vi.stubGlobal("Audio", vi.fn(function () { return audio; }));
+  return audio;
+}
+
+async function recordAudio() {
+  await open("audio");
+  click("开始录音");
+  await screen.findByText("停止录音");
+  click("停止录音");
+  await screen.findByText(/未发送/);
+}
+
+it("previews only on request and still needs explicit confirmation after listening", async () => {
+  const audio = mockPreview();
+  const { onSend, onSendAudio } = mount();
+  await recordAudio();
+  expect(audio.play).not.toHaveBeenCalled();
+  click("试听原声");
+  expect(audio.src).toBe("data:audio/wav;base64," + recording.audioBase64);
+  expect(audio.play).toHaveBeenCalledOnce();
+  click("停止试听");
+  expect(audio.pause).toHaveBeenCalledOnce();
+  expect(audio.removeAttribute).toHaveBeenCalledWith("src");
+  click("试听原声");
+  act(() => audio.onended?.());
+  expect(button("试听原声")).toBeEnabled();
+  expect(onSendAudio).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+  expect(JSON.stringify(localStorage)).not.toContain(recording.audioBase64);
+  click("试听原声");
+  click("发送原声");
+  expect(audio.pause).toHaveBeenCalledTimes(3);
+  expect(onSendAudio).toHaveBeenCalledExactlyOnceWith(recording.audioBase64);
+});
+
+it.each(["discard", "switch", "close"])("releases the preview on %s and ignores a late failure", async (reason) => {
+  const audio = mockPreview();
+  let fail = () => {};
+  audio.play.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+    fail = () => reject(new Error("private device"));
+  }));
+  const { update, onSendAudio } = mount();
+  await recordAudio();
+  click("试听原声");
+  if (reason === "discard") click("丢弃录音");
+  if (reason === "switch") update({ scopeKey: "other" });
+  if (reason === "close") update({ active: false });
+  await act(async () => fail());
+  expect(audio.pause).toHaveBeenCalledOnce();
+  expect(audio.removeAttribute).toHaveBeenCalledWith("src");
+  expect(audio.onended).toBeNull();
+  expect(audio.onerror).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(/未发送/)).toBeNull();
+  expect(onSendAudio).not.toHaveBeenCalled();
+});
+
+it("lets the user retry a failed preview without exposing device details or sending the clip", async () => {
+  const audio = mockPreview();
+  audio.play.mockRejectedValueOnce(new Error("/dev/private"));
+  const { onSendAudio } = mount();
+  await recordAudio();
+  click("试听原声");
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法试听");
+  expect(screen.queryByText(/private/)).toBeNull();
+  click("试听原声");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(audio.play).toHaveBeenCalledTimes(2);
+  expect(onSendAudio).not.toHaveBeenCalled();
+});
+
+it("does not silently replace a removed local model with the default one", async () => {
+  mount();
+  await open();
+  fireEvent.change(screen.getByLabelText("语音转写模型"), { target: { value: "large" } });
+  cleanup();
+  vi.mocked(invoke).mockResolvedValueOnce({ available: true, models: [{ id: "base" }] });
+  mount();
+  await open();
+  expect(button("开始录音")).toBeDisabled();
+  expect(screen.getByText(/请重新选择转写模型/)).toBeInTheDocument();
+  expect(calls("voice_start")).toHaveLength(0);
+  fireEvent.change(screen.getByLabelText("语音转写模型"), { target: { value: "" } });
+  click("开始录音");
+  await screen.findByText("停止并转写");
+  click("停止并转写");
+  await screen.findByText("开始录音");
+  expect(calls("voice_stop")[0]?.[1]).toMatchObject({ mode: "local", modelId: null });
 });
 
 it.each([

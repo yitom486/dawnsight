@@ -1,5 +1,5 @@
 import { type Spend } from "@dawnsight/chat-ui/spend";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
@@ -89,12 +89,27 @@ function eligible(session: Session) {
   );
 }
 
-// Mounted under the player, independently of the archive tab.
-export function useCompanionRunner() {
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+// Changing workspaces must not restart the session, erase its cursor or
+// discard the cost of a request already sent.
+export function useCompanionRunner(playerVisible: boolean) {
   const session = useCompanion((s) => s.session);
   const submit = useRef<((question: Question) => void) | null>(null);
+  const foreground = useSyncExternalStore(subscribeVisibility, () => !document.hidden);
+  const visible = playerVisible && foreground;
+  const onScreen = useRef(visible);
+  const unread = useRef<Runtime["tip"]>(undefined);
+  const tip = useCompanion((s) => s.tip);
+  useLayoutEffect(() => {
+    onScreen.current = visible;
+    if (!visible || !tip) unread.current = tip;
+  }, [visible, tip]);
   const visibleTip = useCompanion((s) =>
-    s.expanded || s.composerAt != null ? undefined : s.tip,
+    !visible || s.expanded || s.composerAt != null ? undefined : s.tip,
   );
   useEffect(() => {
     if (!visibleTip) return;
@@ -121,15 +136,14 @@ export function useCompanionRunner() {
     };
     let profiles = useAcpProfilesStore.getState().profilesHint();
     async function run(first = false, question?: Question) {
-      if (!session || !valid() || job) return;
+      if (!session || !valid() || job || !onScreen.current) return;
       const { error, calls, expanded, composerAt } = useCompanion.getState();
       if (error || calls >= session.maxCalls) return;
       const { status, currentTimeMs } = usePlayerStore.getState();
       if (!question) {
-        if (!session.minutes || composerAt != null || expanded || Date.now() < nextAt)
+        if (!session.minutes || composerAt != null || expanded || unread.current || Date.now() < nextAt)
           return;
         if (!first && (status !== "Playing" || currentTimeMs <= lastAnchor)) return;
-        lastAnchor = currentTimeMs;
       }
       const startedAt = Date.now();
       const id = crypto.randomUUID();
@@ -144,7 +158,7 @@ export function useCompanionRunner() {
       try {
         if (!profiles.profiles.length) {
           await getAcpStatus(profiles);
-          if (!valid()) return;
+          if (!valid() || (!question && !onScreen.current)) return;
           profiles = useAcpProfilesStore.getState().profilesHint();
         }
         if (!profiles.profiles.some((p) => p.id === session.profileId)) {
@@ -153,6 +167,7 @@ export function useCompanionRunner() {
           });
           return;
         }
+        if (!question) lastAnchor = currentTimeMs;
         const response = await invoke<Outcome>("companion_next", {
           task: {
             mediaPath: session.path,

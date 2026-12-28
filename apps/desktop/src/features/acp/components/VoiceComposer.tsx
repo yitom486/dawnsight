@@ -1,4 +1,4 @@
-import { forwardRef, useId, useLayoutEffect, useState } from "react";
+import { forwardRef, useId, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AudioLines, Mic, Square } from "lucide-react";
 import {
@@ -35,6 +35,53 @@ function readPreferences(): Preferences {
   }
 }
 
+// Keep the preview local to this unsent recording. No file, player service
+// or chat history is involved, and removing the clip stops playback.
+function RecordingPreview({ audioBase64 }: { audioBase64: string }) {
+  const current = useRef<HTMLAudioElement | null>(null);
+  const [status, setStatus] = useState<"idle" | "playing" | "failed">("idle");
+  function release() {
+    const audio = current.current;
+    if (!audio) return;
+    current.current = null;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  }
+  useLayoutEffect(() => release, []);
+
+  function toggle() {
+    if (current.current) {
+      release();
+      setStatus("idle");
+      return;
+    }
+    const audio = new Audio();
+    current.current = audio;
+    const finish = (failed: boolean) => {
+      if (current.current !== audio) return;
+      release();
+      setStatus(failed ? "failed" : "idle");
+    };
+    audio.onended = () => finish(false);
+    audio.onerror = () => finish(true);
+    audio.src = `data:audio/wav;base64,${audioBase64}`;
+    setStatus("playing");
+    void audio.play().catch(() => finish(true));
+  }
+
+  return (
+    <>
+      <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" onClick={toggle}>
+        {status === "playing" ? "停止试听" : "试听原声"}
+      </Button>
+      {status === "failed" && <p role="alert" className="text-destructive">无法试听，请检查声音输出后重试。</p>}
+    </>
+  );
+}
+
 /** Ordinary chat only. Local dictation edits the draft. Native audio must be
  * confirmed separately and never goes through the text queue or barge-in. */
 export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function VoiceComposer(
@@ -64,7 +111,7 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
     refetchOnWindowFocus: false,
   });
   const models = asr.data?.models ?? [];
-  const selected = models.some((m) => m.id === modelId) ? modelId : "";
+  const missingModel = Boolean(modelId && asr.data && !models.some((m) => m.id === modelId));
 
   useLayoutEffect(() => {
     setOpen(false);
@@ -79,17 +126,18 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
       // Storage can be unavailable. The current choice still works in memory.
     }
   };
-  const localUnavailable = local && !asr.data?.available;
+  const localUnavailable = local && (asr.isFetching || asr.isError || !asr.data?.available || missingModel);
   function instruction() {
     if (busy) return "当前回合结束后可使用语音输入。";
     if (local) {
-      if (asr.isPending) return "正在检查本地转写组件…";
+      if (asr.isPending || asr.isFetching) return "正在检查本地转写组件…";
       if (asr.isError) return errorMessage(asr.error);
-      if (localUnavailable) {
+      if (!asr.data?.available) {
         return asr.data?.installSupported
           ? "请在「设置 → 字幕工作坊」安装语音转写组件和模型。"
           : "请先配置本地语音转写组件和模型，再重新打开语音输入。";
       }
+      if (missingModel) return "上次使用的模型已不可用，请重新选择转写模型。";
       return "在本机转写到输入框，可以编辑后再发送。";
     }
     if (!nativeAudio) return "当前助手或模型未声明支持音频，请选择本地转写。";
@@ -117,15 +165,16 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
                     {nativeAudio ? "发送原声" : "发送原声（助手未支持）"}
                   </NativeSelectOption>
                 </NativeSelect>
-                {local && models.length > 0 && (
+                {local && (models.length > 0 || missingModel) && (
                   <NativeSelect
                     aria-label="语音转写模型"
                     size="sm"
                     className="min-w-0 flex-1 basis-24"
-                    value={selected}
+                    value={modelId}
                     onChange={(e) => configure({ ...preferences, modelId: e.target.value })}
                   >
                     <NativeSelectOption value="">默认模型</NativeSelectOption>
+                    {missingModel && <NativeSelectOption value={modelId} disabled>原模型不可用</NativeSelectOption>}
                     {models.map((m) => <NativeSelectOption key={m.id} value={m.id}>{m.id}</NativeSelectOption>)}
                   </NativeSelect>
                 )}
@@ -135,7 +184,7 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
                   size="sm"
                   className="h-8 gap-1 px-2 text-xs"
                   disabled={!enabled || localUnavailable}
-                  onClick={() => void start(mode, local && selected ? selected : null)}
+                  onClick={() => void start(mode, local && modelId ? modelId : null)}
                 >
                   <Mic className="size-3.5" aria-hidden="true" />
                   开始录音
@@ -164,6 +213,7 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
                   {local ? "停止并转写" : "停止录音"}
                 </Button>
               )}
+              {state.phase === "ready" && <RecordingPreview audioBase64={state.audioBase64} />}
               {state.phase === "ready" && (
                 <Button
                   type="button"
