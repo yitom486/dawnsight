@@ -24,3 +24,19 @@ fn reduce(@builtin(position) p: vec4f) -> @location(0) vec4f {
     let size = end - start;
     return vec4f(sum / f32(size.x * size.y), 1.0);
 }
+
+// Store the RGB bytes of four opaque pixels in three RGBA8 texels.
+// A final short group may have padding, which the reader skips per row.
+@fragment
+fn pack_rgb(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let byte_offset = u32(p.x) * 4u;
+    let x = byte_offset / 3u;
+    let next = min(x + 1u, textureDimensions(src).x - 1u);
+    let a = textureLoad(src, vec2u(x, u32(p.y)), 0);
+    let b = textureLoad(src, vec2u(next, u32(p.y)), 0);
+    switch byte_offset % 3u {
+        case 0u: { return vec4f(a.rgb, b.r); }
+        case 1u: { return vec4f(a.gb, b.rg); }
+        default: { return vec4f(a.b, b.rgb); }
+    }
+}

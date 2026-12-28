@@ -65,6 +65,7 @@ pub(super) struct SurfaceBounds {
 
 enum PresenterCmd {
     SetBounds(SurfaceBounds),
+    PollHistory,
     Shutdown,
 }
 
@@ -109,6 +110,7 @@ impl GpuPresenter {
         #[cfg(target_os = "macos")] view: super::macos::VideoView,
     ) -> Result<Self, PlayerError> {
         let (tx, rx) = mpsc::channel();
+        let wake = tx.clone();
         let (init_tx, init_rx) = mpsc::channel::<Result<Option<history::Reader>, String>>();
         let handles = RawSurfaceHandles { display, window };
         // Metal resolves NSView to a CAMetalLayer in create_surface_unsafe.
@@ -140,6 +142,7 @@ impl GpuPresenter {
                     }
                 };
                 let (reader, recorder) = history::connect(
+                    wake,
                     state.config.format,
                     state.device_type,
                     std::env::var("DAWNSIGHT_VISUAL_CACHE").as_deref() == Ok("1"),
@@ -430,11 +433,15 @@ impl GpuState {
                 Duration::from_millis(50)
             };
 
+            let timeout = recorder
+                .as_ref()
+                .map_or(timeout, |history| history.poll_interval(timeout));
             let mut latest_bounds = None;
             let mut shutdown = false;
 
             match rx.recv_timeout(timeout) {
                 Ok(PresenterCmd::SetBounds(b)) => latest_bounds = Some(b),
+                Ok(PresenterCmd::PollHistory) => {}
                 Ok(PresenterCmd::Shutdown) => shutdown = true,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => shutdown = true,
@@ -444,6 +451,7 @@ impl GpuState {
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
                     PresenterCmd::SetBounds(b) => latest_bounds = Some(b),
+                    PresenterCmd::PollHistory => {}
                     PresenterCmd::Shutdown => shutdown = true,
                 }
             }

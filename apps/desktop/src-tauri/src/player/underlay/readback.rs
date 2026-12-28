@@ -562,8 +562,9 @@ fn presented_history_uses_actual_player_frames_and_invalidates_on_seek() {
     use dawnsight_player::PlayerService;
     use std::sync::atomic::AtomicBool;
     let mut video = hardware_renderer();
+    let (wake, requests) = mpsc::channel();
     let (reader, mut recorder) =
-        history::connect(FORMAT, wgpu::DeviceType::DiscreteGpu, true).unwrap();
+        history::connect(wake, FORMAT, wgpu::DeviceType::DiscreteGpu, true).unwrap();
     let mut player = PlayerService::new();
     let source = player.attach_headless_alhazen_backend().unwrap();
     player.track_presented_frames(Some(source.clone()));
@@ -605,19 +606,23 @@ fn presented_history_uses_actual_player_frames_and_invalidates_on_seek() {
     player.pause().unwrap();
     let epoch = player.visual_epoch().unwrap();
     let cancel = AtomicBool::new(false);
-    let (sample, elapsed) = thread::scope(|scope| {
-        let work = scope.spawn(|| {
-            let start = Instant::now();
-            let sample = reader.sample(&epoch, 1000, 5000, &cancel);
-            (sample, start.elapsed())
-        });
-        while !work.is_finished() {
-            recorder.tick(&video, Some(&epoch));
-            // Match the visible, paused desktop presenter's polling cadence.
-            thread::sleep(Duration::from_millis(20));
-        }
-        work.join().unwrap()
-    });
+    let read = |recorder: &mut history::Recorder, video: &VideoRenderer, from: u64, len: u64| {
+        thread::scope(|scope| {
+            let work = scope.spawn(|| {
+                let start = Instant::now();
+                let sample = reader.sample(&epoch, from, from + len, &cancel);
+                (sample, start.elapsed())
+            });
+            while !work.is_finished() {
+                // Same wake-up and idle cadence as a visible, paused window.
+                let timeout = recorder.poll_interval(Duration::from_millis(20));
+                let _ = requests.recv_timeout(timeout);
+                recorder.tick(video, Some(&epoch));
+            }
+            work.join().unwrap()
+        })
+    };
+    let (sample, elapsed) = read(&mut recorder, &video, 1000, 4000);
     let sample = sample.unwrap_or_else(|| panic!("history miss after {count} frames, {elapsed:?}"));
     let offsets = sample.frames.each_ref().map(|f| f.offset_ms);
     eprintln!("rendered {count} frames; offsets {offsets:?}, read and JPEG {elapsed:?}");
@@ -627,10 +632,52 @@ fn presented_history_uses_actual_player_frames_and_invalidates_on_seek() {
         .frames
         .iter()
         .all(|f| f.jpeg.starts_with(&[255, 216])));
+    // A watch record almost 750 ms behind the last presented frame still fits.
+    assert!(read(&mut recorder, &video, 460, 4000).0.is_some());
+    let normal = Duration::from_millis(20);
+    assert_eq!(recorder.poll_interval(normal), normal);
+
+    // Cancel while the request is queued. A late wake must not initiate a read.
+    thread::scope(|scope| {
+        let work = scope.spawn(|| reader.sample(&epoch, 1000, 5000, &cancel));
+        assert!(matches!(
+            requests.recv_timeout(TIMEOUT),
+            Ok(PresenterCmd::PollHistory)
+        ));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(work.join().unwrap().is_none());
+    });
+    recorder.tick(&video, Some(&epoch));
+    assert_eq!(recorder.poll_interval(normal), normal);
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    // Simulate a decoder resizing its output in the same media generation.
+    // A cross-size interval must miss and a fresh one must recover.
+    for i in 0..12 {
+        let pts = Duration::from_millis(5300 + i * 100);
+        assert!(video.update(Some(VideoFrame::Bgra {
+            width: 66,
+            height: 36,
+            bgra: vec![i as u8; 66 * 36 * 4].into(),
+            pts,
+        })));
+        recorder.presented(&video, &epoch);
+        video
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(TIMEOUT),
+            })
+            .unwrap();
+        recorder.tick(&video, Some(&epoch));
+    }
+    assert!(read(&mut recorder, &video, 4800, 1400).0.is_none());
+    assert!(read(&mut recorder, &video, 5300, 1100).0.is_some());
     player.seek(500).unwrap();
     assert!(player.visual_epoch().is_none());
     recorder.tick(&video, source.visual_epoch().as_ref());
     assert!(reader.sample(&epoch, 1000, 5000, &cancel).is_none());
+    assert!(reader.sample(&epoch, 5300, 6400, &cancel).is_none());
 }
 
 #[test]
@@ -644,7 +691,7 @@ fn software_adapter_presents_native_yuv_without_enabling_history() {
     eprintln!("software renderer: {}", info.name);
     assert_eq!(info.device_type, wgpu::DeviceType::Cpu);
     assert!(!opened.sharing.dma && !opened.sharing.native);
-    assert!(history::connect(FORMAT, info.device_type, true).is_none());
+    assert!(history::connect(mpsc::channel().0, FORMAT, info.device_type, true).is_none());
     let mut video = VideoRenderer::new(opened.device, opened.queue, FORMAT, opened.sharing);
     let frame = first_frame(fixture(), Registry::empty_with_native(), "native");
     assert!(video.update(Some(frame)));

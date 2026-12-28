@@ -15,6 +15,12 @@ pub(super) fn dimensions((w, h): (u32, u32)) -> Option<(u32, u32)> {
     (size.0 >= 64 && size.1 >= 36).then_some(size)
 }
 
+// The fourth channel is unused for video. Keeping RGB24 also lets the
+// worker copy whole rows, independent of the window's BGRA/RGBA order.
+fn packed_width(width: u32) -> u32 {
+    (3 * width).div_ceil(4)
+}
+
 fn stride(width: u32) -> u32 {
     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
@@ -25,32 +31,19 @@ pub(super) fn unpack(
     start: u64,
 ) -> Option<[RgbFrame; 4]> {
     let tex = &pictures[0].texture;
-    let (width, height) = (tex.width(), tex.height());
-    let pitch = stride(width) as usize;
-    let bgra = tex.format() == wgpu::TextureFormat::Bgra8Unorm;
+    // Width is even, so at most two bytes per row are padding.
+    let (width, height) = (tex.width() * 4 / 3, tex.height());
+    let pitch = stride(tex.width()) as usize;
     let pixels = buf.slice(..).get_mapped_range().ok()?;
     let mut frames = Vec::with_capacity(4);
     for (picture, image) in pictures
         .into_iter()
         .zip(pixels.chunks_exact(pitch * height as usize))
     {
-        let mut data = vec![0u8; (width * height * 3) as usize];
-        for (row, dst) in image
-            .chunks_exact(pitch)
-            .zip(data.chunks_exact_mut(width as usize * 3))
-        {
-            for (src, pixel) in row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(dst.as_chunks_mut::<3>().0)
-            {
-                *pixel = if bgra {
-                    [src[2], src[1], src[0]]
-                } else {
-                    [src[0], src[1], src[2]]
-                };
-            }
+        let row_bytes = width as usize * 3;
+        let mut data = Vec::with_capacity(row_bytes * height as usize);
+        for row in image.chunks_exact(pitch) {
+            data.extend_from_slice(&row[..row_bytes]);
         }
         frames.push(RgbFrame {
             pts_ms: ms(picture.pts).checked_sub(start)?,
@@ -149,11 +142,12 @@ pub(super) fn read(v: &VideoRenderer, job: Read) -> bool {
 
 pub(super) struct Pool {
     pub(super) size: (u32, u32),
-    format: wgpu::TextureFormat,
+    input: wgpu::TextureView,
     resident: Vec<Arc<wgpu::Texture>>,
-    preview: wgpu::Texture,
+    preview: wgpu::TextureView,
     reduce: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    pack: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
     slots: mpsc::Receiver<wgpu::Buffer>,
     spare: mpsc::Sender<wgpu::Buffer>,
 }
@@ -170,7 +164,8 @@ impl Pool {
                 let _ = spare.send(staging(&v.device, 64 * 36 * 4));
             }
             let output = wgpu::TextureFormat::Rgba8Unorm;
-            let preview = target(&v.device, (64, 36), output);
+            let input = target(&v.device, size, format).create_view(&Default::default());
+            let preview = target(&v.device, (64, 36), output).create_view(&Default::default());
             let layout = v
                 .device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -182,17 +177,42 @@ impl Pool {
                 source: wgpu::ShaderSource::Wgsl(include_str!("preview.wgsl").into()),
             });
             let reduce = video_pipeline(&v.device, output, &layout, &shader, "reduce");
+            let pack = video_pipeline(&v.device, output, &layout, &shader, "pack_rgb");
+            let group = v.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&input),
+                }],
+            });
             Self {
                 size,
-                format,
+                input,
                 resident: vec![],
                 preview,
                 reduce,
-                layout,
+                pack,
+                group,
                 slots,
                 spare,
             }
         })
+    }
+
+    fn render(&self, v: &VideoRenderer, texture: &wgpu::Texture, buf: &wgpu::Buffer) -> bool {
+        if !v.draw_region(&self.input, None) {
+            return false;
+        }
+        let mut enc = v.device.create_command_encoder(&Default::default());
+        draw_video(&mut enc, &self.preview, Some((&self.reduce, &self.group)));
+        draw_video(
+            &mut enc,
+            &texture.create_view(&Default::default()),
+            Some((&self.pack, &self.group)),
+        );
+        copy(&mut enc, self.preview.texture(), buf, 0);
+        v.queue.submit([enc.finish()]).is_some()
     }
 
     pub(super) fn record(
@@ -207,7 +227,10 @@ impl Pool {
         let texture = if let Some(t) = self.resident.iter().find(|t| Arc::strong_count(t) == 1) {
             t.clone()
         } else if self.resident.len() < SLOTS + 2 {
-            let Some(t) = checked(&v.device, || target(&v.device, self.size, self.format)) else {
+            let size = (packed_width(self.size.0), self.size.1);
+            let Some(t) = checked(&v.device, || {
+                target(&v.device, size, wgpu::TextureFormat::Rgba8Unorm)
+            }) else {
                 return false;
             };
             let t = Arc::new(t);
@@ -219,26 +242,7 @@ impl Pool {
         let Ok(buf) = self.slots.try_recv() else {
             return true;
         };
-        let view = texture.create_view(&Default::default());
-        if !v.draw_region(&view, None) {
-            return false;
-        }
-        let group = v.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        });
-        let mut enc = v.device.create_command_encoder(&Default::default());
-        draw_video(
-            &mut enc,
-            &self.preview.create_view(&Default::default()),
-            Some((&self.reduce, &group)),
-        );
-        copy(&mut enc, &self.preview, &buf, 0);
-        if v.queue.submit([enc.finish()]).is_none() {
+        if !self.render(v, &texture, &buf) {
             return false;
         }
         if let Ok(mut w) = shared.window.lock() {
@@ -284,5 +288,79 @@ impl Pool {
                 let _ = spare.send(buf);
             });
         true
+    }
+}
+
+#[test]
+fn rgb_rows_keep_their_width_and_bound_the_resident_pixel_bytes() {
+    for width in (64..=854).step_by(2) {
+        let packed = packed_width(width);
+        assert_eq!(packed * 4 / 3, width);
+        assert!(stride(packed) >= 3 * width);
+    }
+    let resident = (SLOTS + 2) * packed_width(854) as usize * 480 * 4;
+    let scratch = 854 * 480 * 4 + 64 * 36 * 4;
+    assert!(resident + scratch < 76 * 1024 * 1024);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a Vulkan software implementation such as lavapipe"]
+fn software_adapter_checks_rgb_packing_for_both_channel_orders() {
+    use super::super::PresentationDevice;
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    for format in [Bgra8Unorm, Rgba8Unorm] {
+        // Exercise the shader directly. Desktop software adapters skip history.
+        let opened = PresentationDevice::open(&instance, None, true).unwrap();
+        let mut video = VideoRenderer::new(opened.device, opened.queue, format, opened.sharing);
+        for width in [64, 66, 852, 854] {
+            let height = 36;
+            let pixels = (0..width * height)
+                .map(|i| [i as u8, (i / 5) as u8, (i / 13) as u8, 255])
+                .collect::<Vec<_>>();
+            let expected = pixels
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0]])
+                .collect::<Vec<_>>();
+            let frame = alhazen_core::VideoFrame::Bgra {
+                width,
+                height,
+                bgra: pixels.into_flattened().into(),
+                pts: Duration::ZERO,
+            };
+            assert!(video.update(Some(frame)));
+            let pool = Pool::create(&video, (width, height), format).unwrap();
+            let tex = target(&video.device, (packed_width(width), height), Rgba8Unorm);
+            let preview = staging(&video.device, 64 * 36 * 4);
+            assert!(pool.render(&video, &tex, &preview));
+            let size = stride(tex.width()) * height;
+            let buf = staging(&video.device, size * 4);
+            let mut enc = video.device.create_command_encoder(&Default::default());
+            for i in 0..4 {
+                copy(&mut enc, &tex, &buf, i * size);
+            }
+            let submission = video.queue.submit([enc.finish()]).unwrap();
+            buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            video
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: Some(Duration::from_secs(5)),
+                })
+                .unwrap();
+            let picture = Picture {
+                pts: Duration::ZERO,
+                preview: [0; PREVIEW_BYTES],
+                texture: Arc::new(tex),
+            };
+            let frames = unpack(buf, [&picture; 4], 0).unwrap();
+            for f in frames {
+                assert_eq!((f.width, f.height), (width, height));
+                assert!(f.data == expected, "{format:?}, {width} pixels");
+            }
+        }
     }
 }
