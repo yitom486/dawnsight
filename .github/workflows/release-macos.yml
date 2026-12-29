@@ -1,0 +1,47 @@
+name: Optional macOS release
+
+# Independent so an unavailable runner cannot hold a release open.
+# A manual run on the exact candidate commit can be used by a later tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dawnsight-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Avoid a second Mac build on candidate promotion
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node .github/scripts/release-plan.mjs start-mac
+
+  macos:
+    needs: plan
+    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || needs.plan.outputs.build == 'true')"
+    uses: ./.github/workflows/release-platform.yml
+    with:
+      sha: ${{ github.sha }}
+      platform: macos
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

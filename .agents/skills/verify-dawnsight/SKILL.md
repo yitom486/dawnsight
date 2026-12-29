@@ -1,6 +1,6 @@
 ---
 name: verify-dawnsight
-description: Dawnsight 分层验证与 CI 门禁手册。在提交代码、发起/合并 PR、或验证前端、ACP sidecar、Rust workspace、MCP stdio 黑盒测试与 Windows 原生播放链路时使用。
+description: Dawnsight 分层验证与 CI 门禁手册。在提交代码、发起/合并 PR、或验证前端、原生 ACP、Rust workspace、MCP stdio 黑盒测试与 Windows 原生播放链路时使用。
 ---
 
 # Dawnsight 验证与 CI 门禁
@@ -15,15 +15,12 @@ bun run build      # Vite 生产构建
 
 - 本地若运行 Node v26+ 遇到 `happy-dom` `localStorage` 初始化异常，可在当次命令前临时加 `NODE_OPTIONS="--no-experimental-webstorage"`；不得写入仓库脚本或 CI 配置。
 
-## 2. ACP Sidecar 与下载脚本验证
+## 2. 原生 ACP 与下载脚本验证
 
 ```bash
-node scripts/build-acp-engine.mjs
-node scripts/test-acp-sidecar.mjs
+cargo test --locked -p dawnsight-app --test native_acp_engine -- --test-threads=1
 node --test scripts/fetch-pinned-archive.test.mjs
 ```
-
-- `build-acp-engine.mjs` 从 `@yitom/acp-client` 编译单文件 `bin/acp-engine`，Tauri 打包与 CI 验证前需先生成。
 
 ## 3. Rust Workspace 与 MCP 协议黑盒门禁
 
@@ -35,23 +32,22 @@ cargo test -p dawnsight-mcp --features test-support --test chapter_blackbox_stdi
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-- 平台差异：
-  - Windows / macOS：`dawnsight-player` 的 `cargo test --lib` 需使用 `--exclude dawnsight-player`（其原生 mpv 链路在 Windows 通过下述播放夹具专项验证）。
-  - 无 `webkit2gtk-4.1` / `libmpv-dev` 的本地 Linux 开发机：可先跑 `cargo test --workspace --exclude dawnsight-app --exclude dawnsight-player --lib`、`chapter_blackbox_stdio` 与对应 crate 的 `clippy`，再交由 GitHub Actions CI 覆盖全量桌面构建。
+- CI 在 Windows 和 Linux 上执行完整工作区测试。本机缺少桌面开发库时，记录未覆盖的检查并核对 CI 结果。
 
-## 4. Windows 原生加载与确定性播放验证
+## 4. 原生播放与许可验证
 
-```powershell
+```bash
+bun run check:licenses
+node scripts/test-alhazen.mjs
 node scripts/test-playback-fixture.mjs
 ```
 
-- 依次验证已暂存 `libmpv-2.dll` 加载（`windows_runtime_gate`）、合成 MP4 本地播放与 loopback HTTP 播放，不依赖外部网络。
-- 深入排查 Windows loader（如 `0xc06d007e` / `STATUS_ENTRYPOINT_NOT_FOUND`）与日志目录回退见 [windows-runtime.md](../../../docs/testing/windows-runtime.md)。
-- Headless 解码性能基线（`baseline_local_playback`）与平台手工冒烟清单见 [ARCHITECTURE.md](../../../ARCHITECTURE.md)。
+- 完整播放脚本先执行 `windows_runtime_gate`，再对 WebM、MKV、MP4 各验证本地播放与回环 HTTP 播放。`--fixture-only` 只测回环，不能代替完整验证。
 
-## 5. GitHub Actions CI 分工
+## 5. GitHub Actions 与发布
 
-- `Validate (frontend)`（Ubuntu）：Bun 依赖缓存、`fetch-pinned-archive.test.mjs`、`bun run lint:all`、`bun run test`、`bun run build`。
-- `Validate (linux|windows|macos)`：原生工具安装（`.github/actions/setup-native-tools`）、ACP sidecar 构建与冒烟、Rust 测试与 `clippy`。仅 Linux 运行 `cargo fmt --all --check`、增量更新回环测试 `delta_loopback` 与 `chapter_blackbox_stdio`。
-- `Build Windows debug installers`：手动运行时构建。推送或 PR 涉及打包、依赖、原生工具或发布配置时构建，无法比对变更时也构建。Windows 的 `test-playback-fixture.mjs` 在每次 CI 都执行。
-- `Linux bundle check`（`.github/workflows/linux-bundle-check.yml`）：涉及 Linux 打包或 `acp-engine` 改动时解包 AppImage 和 deb，校验 `/usr/share/dawnsight/acp-engine` 可启动。手动启用 `include_rpm` 可同时验证 RPM 的压缩格式、解包和 sidecar 启动。
+- 改工作流先运行 `node --test .github/scripts/*.test.mjs` 和 `actionlint .github/workflows/*.yml`。用 `.github/scripts/ci-scope.mjs` 核对改动范围。
+- 普通推送和 PR 按路径分配任务。已知文档仅检查分流逻辑，前端跑脚本、契约、静态检查、测试和生产构建，Rust 跑契约与 Windows、Linux 原生检查。依赖、打包配置、工作流或无法判断的变更触发全套必需检查。手动 CI 还会检查 RPM 和运行公网诊断，可按需选 `include_macos`。
+- Linux 安装包检查核对许可文件与动态链接，拒绝打入 FFmpeg、libmpv 和旧 ACP sidecar。需要单独排查时可手动运行 `linux-bundle-check.yml`。
+- 需要试打包时手动运行 `release.yml`，保留空标签与默认选项。候选验证签名和分块索引，不发布。正式标签优先复用同一提交的有效候选，重新验签并检查主仓草稿、旧仓更新清单。没有合格候选时完整构建。
+- `release-macos.yml` 随标签独立启动，也可在试打包时对同一提交并行启动一次。必需平台就绪时仅选取已通过的同提交 Mac 包。缺包、排队、失败时遵循 [AGENTS.md](../../../AGENTS.md) 的规则，不等、不重跑，只发布通过检查的 Windows 与 Linux。

@@ -9,42 +9,11 @@ on:
         description: "Also build and inspect the RPM package"
         type: boolean
         default: false
-  pull_request:
-    branches: [master]
-    paths:
-      - ".github/workflows/linux-bundle-check.yml"
-      - ".github/workflows/release.yml"
-      - ".github/actions/setup-native-tools/**"
-      - "apps/desktop/src-tauri/tauri*.conf.json"
-      - "apps/desktop/src-tauri/build.rs"
-      - "apps/desktop/src-tauri/src/acp/engine.rs"
-      - "apps/desktop/src-tauri/src/acp/native_engine/**"
-      - "Cargo.lock"
-      - "**/Cargo.toml"
-      - "package.json"
-      - "bun.lock"
-      - "LICENSE"
-      - "THIRD_PARTY_NOTICES.md"
-      - "licenses/**"
-      - "vendor/dirs-sys/LICENSE-MIT"
-  push:
-    branches: [master]
-    paths:
-      - ".github/workflows/linux-bundle-check.yml"
-      - ".github/workflows/release.yml"
-      - ".github/actions/setup-native-tools/**"
-      - "apps/desktop/src-tauri/tauri*.conf.json"
-      - "apps/desktop/src-tauri/build.rs"
-      - "apps/desktop/src-tauri/src/acp/engine.rs"
-      - "apps/desktop/src-tauri/src/acp/native_engine/**"
-      - "Cargo.lock"
-      - "**/Cargo.toml"
-      - "package.json"
-      - "bun.lock"
-      - "LICENSE"
-      - "THIRD_PARTY_NOTICES.md"
-      - "licenses/**"
-      - "vendor/dirs-sys/LICENSE-MIT"
+  workflow_call:
+    inputs:
+      include_rpm:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,7 +42,7 @@ jobs:
           shared-key: release-build
           key: ${{ hashFiles('apps/desktop/src-tauri/native/**/VERSION', '.github/actions/setup-native-tools/action.yml') }}
           cache-bin: 'false'
-          save-if: 'false'
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Setup native tools
         uses: ./.github/actions/setup-native-tools

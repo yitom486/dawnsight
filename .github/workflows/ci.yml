@@ -7,6 +7,10 @@ on:
     branches: [main, master]
   workflow_dispatch:
     inputs:
+      include_macos:
+        description: "Also run macOS checks in this manual run"
+        type: boolean
+        default: false
       e2e_url:
         description: "Optional public direct MP4 URL for online playback E2E (defaults to the public sample video)"
         required: false
@@ -15,13 +19,53 @@ on:
 permissions:
   contents: read
 
+# Smaller test binaries and cache entries. Keep debug assertions enabled.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 # A new revision supersedes checks for the same PR, not tags or other PRs.
 concurrency:
   group: dawnsight-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Select checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      frontend: ${{ steps.scope.outputs.frontend }}
+      native: ${{ steps.scope.outputs.native }}
+      windows: ${{ steps.scope.outputs.windows }}
+      bundles: ${{ steps.scope.outputs.bundles }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Test CI and release routing
+        run: node --test .github/scripts/*.test.mjs
+      - id: scope
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/ci-scope.mjs
+      - name: Check Rust to TypeScript contracts
+        if: steps.scope.outputs.native == 'true' && steps.scope.outputs.frontend != 'true'
+        run: node packages/contracts/scripts/check.mjs
+
+  linux-bundle:
+    needs: changes
+    if: needs.changes.outputs.bundles == 'true'
+    uses: ./.github/workflows/linux-bundle-check.yml
+    with:
+      include_rpm: ${{ github.event_name == 'workflow_dispatch' }}
+
   frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     name: Validate (frontend)
     runs-on: ubuntu-latest
     steps:
@@ -62,23 +106,17 @@ jobs:
         run: bun run build
 
   validate:
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
     name: Validate (${{ matrix.platform }})
-    runs-on: ${{ matrix.runs-on }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows
-            runs-on: windows-latest
-          - platform: macos
-            runs-on: macos-latest
-          - platform: linux
-            runs-on: ubuntu-latest
+        platform: ${{ fromJSON(inputs.include_macos && '["windows","linux","macos"]' || '["windows","linux"]') }}
 
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: ${{ matrix.platform == 'windows' && '0' || '1' }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -93,6 +131,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-ci-${{ matrix.platform }}
+          shared-key: validate
 
       - name: Cache Bun packages
         uses: actions/cache@v4
@@ -128,9 +167,6 @@ jobs:
       - name: Validate Alhazen playback, media extraction and MCP
         run: node scripts/test-alhazen.mjs
 
-      - name: Run runtime and license hygiene gates
-        run: cargo test --locked -p dawnsight-app --test windows_runtime_gate
-
       - name: Run native Rust ACP fixture tests
         run: cargo test --locked -p dawnsight-app --test native_acp_engine -- --test-threads=1
 
@@ -147,65 +183,16 @@ jobs:
       - name: Run Rust clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Verify deterministic Alhazen local and loopback HTTP playback
+      # The full fixture also runs windows_runtime_gate once before local playback.
+      - name: Verify runtime, license resources, local and loopback HTTP playback
         run: node scripts/test-playback-fixture.mjs
 
-      - name: Determine whether to build Windows debug installers
-        id: win-bundle
-        if: matrix.platform == 'windows'
-        shell: bash
-        env:
-          PUSH_BASE: ${{ github.event.before }}
-        run: |
-          case "$GITHUB_EVENT_NAME" in
-            push) base="$PUSH_BASE" ;;
-            pull_request) base='HEAD^1' ;;
-            *)
-              echo "Building Windows debug installers for $GITHUB_EVENT_NAME."
-              echo 'build=true' >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-          esac
-
-          if [[ -z "$base" ]] || ! git rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
-            echo '::warning::Change base is unavailable. Building Windows debug installers.'
-            echo 'build=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! matched=$(git diff --name-only --no-renames "$base" HEAD -- \
-            ':(glob)apps/desktop/src-tauri/tauri*.conf.json' \
-            apps/desktop/src-tauri/build.rs \
-            apps/desktop/src-tauri/windows/ \
-            apps/desktop/src-tauri/src/player/underlay/ \
-            LICENSE THIRD_PARTY_NOTICES.md licenses/ vendor/dirs-sys/LICENSE-MIT \
-            apps/desktop/src-tauri/native/ \
-            apps/desktop/src-tauri/icons/ \
-            apps/desktop/package.json \
-            package.json bun.lock Cargo.lock ':(glob)**/Cargo.toml' \
-            ':(glob)rust-toolchain*' .cargo/ \
-            scripts/fetch-pinned-archive.mjs scripts/tauri-dev.mjs \
-            .github/workflows/ci.yml .github/workflows/release.yml \
-            .github/actions/setup-native-tools/); then
-            echo '::warning::Could not inspect changes. Building Windows debug installers.'
-            echo 'build=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [[ -n "$matched" ]]; then
-            printf 'Building Windows debug installers for these changes:\n%s\n' "$matched"
-            echo 'build=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Skipping Windows debug installers for this change.'
-            echo 'build=false' >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build Windows debug installers
-        if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
+        if: matrix.platform == 'windows' && needs.changes.outputs.windows == 'true'
         run: bun run tauri build --debug --config '{"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}'
 
       - name: Upload Windows installers
-        if: matrix.platform == 'windows' && steps.win-bundle.outputs.build == 'true'
+        if: matrix.platform == 'windows' && needs.changes.outputs.windows == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Dawnsight-windows-x64-debug
