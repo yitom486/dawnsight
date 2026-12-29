@@ -38,6 +38,7 @@ struct TranscriptWindowResult {
 #[serde(rename_all = "camelCase")]
 pub(super) struct TranscriptLine {
     start_ms: u64,
+    #[serde(skip)]
     end_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     after_focus: Option<bool>,
@@ -46,8 +47,9 @@ pub(super) struct TranscriptLine {
 
 fn flag_later_lines(lines: &mut [TranscriptLine], anchor: &PromptAnchor) {
     for line in lines {
-        line.after_focus =
-            Some(anchor.evidence.cue_span(line.start_ms, line.end_ms).1 > anchor.position_ms);
+        line.after_focus = (anchor.evidence.cue_span(line.start_ms, line.end_ms).1
+            > anchor.position_ms)
+            .then_some(true);
     }
 }
 

@@ -158,14 +158,17 @@ pub(crate) fn preview(text: &str) -> (&str, bool) {
 
 fn cited_cue(cue: &Cue, scope: Option<&PromptAnchor>) -> Value {
     let (text, truncated) = preview(&cue.text);
-    json!({
+    let mut result = json!({
         "text": text,
         "textTruncated": truncated,
-        "afterFocus": scope.is_some_and(|a| a.evidence.cue_span(cue.start_ms, cue.end_ms).1 > a.position_ms),
         "startMs": cue.start_ms,
         "endMs": cue.end_ms,
         "ref": timestamp_ref(cue.start_ms),
-    })
+    });
+    if scope.is_some_and(|a| a.evidence.cue_span(cue.start_ms, cue.end_ms).1 > a.position_ms) {
+        result["afterFocus"] = json!(true);
+    }
+    result
 }
 
 #[cfg(test)]

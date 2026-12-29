@@ -951,7 +951,7 @@ impl Repository<'_> {
         scope: StorySpoilerScope,
     ) -> DatabaseResult<usize> {
         require_text(series_stable_id, "剧集标识不能为空")?;
-        let (mode, max_s, max_e, _) = scope_bounds(scope);
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
         let count: i64 = self
             .connection
             .query_row(
@@ -962,9 +962,15 @@ impl Repository<'_> {
                    AND (
                        ?2 = 2
                        OR season_number < ?3
-                       OR (season_number = ?3 AND episode_number <= ?4)
+                       OR (season_number = ?3 AND episode_number < ?4)
+                       OR (season_number = ?3 AND episode_number = ?4 AND
+                           (?2 = 1 OR EXISTS (
+                               SELECT 1 FROM subtitle_cues c
+                               WHERE c.source_id = subtitle_index_sources.id AND c.end_ms <= ?5
+                           ))
+                       )
                    )",
-                params![series_stable_id, mode, max_s, max_e],
+                params![series_stable_id, mode, max_s, max_e, max_ms],
                 |row| row.get(0),
             )
             .map_err(|error| map_read_error("count indexed subtitle episodes", error))?;
@@ -1188,6 +1194,20 @@ mod tests {
             position_ms: 10000,
         };
         let repo = db.repository();
+        let before_first_end = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 1,
+            position_ms: 1000,
+        };
+        assert_eq!(
+            repo.count_indexed_subtitle_episodes("test", before_first_end)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            repo.count_indexed_subtitle_episodes("test", scope).unwrap(),
+            1
+        );
         assert_eq!(
             repo.search_series_subtitles("test", "person", scope, 8)
                 .unwrap()

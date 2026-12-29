@@ -756,7 +756,6 @@ fn format_timestamp_ms(ms: u64) -> String {
     }
 }
 
-/// Per-turn: progress always. Episode plot only when media/episode switched.
 // The renderer supplies the subject, never an evidence ceiling. A selection
 // can only extend clip access after checking the active file and watch ledger.
 fn freeze_evidence(
@@ -812,6 +811,7 @@ fn freeze_evidence(
     Ok(())
 }
 
+/// Include the episode plot only on a media switch and within scope.
 fn enrich_prompt_context(
     context: Option<VideoPromptContext>,
     snapshot: &dawnsight_mcp::DawnsightMcpSnapshot,

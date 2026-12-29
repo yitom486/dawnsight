@@ -1646,8 +1646,9 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         text_payload(&episode_index)["episodes"]
             .as_array()
             .map(Vec::len),
-        Some(2)
+        Some(1)
     );
+    assert_eq!(text_payload(&episode_index)["episodes"][0]["episode"], 1);
 
     let local_choice = format!(
         "sidecar:{}",
@@ -1774,6 +1775,17 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         assert!(!message.contains("serde"));
         assert!(!message.contains("stack backtrace"));
     }
+    let mut full = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).unwrap();
+    full.anchor.as_mut().unwrap().max_spoiler_scope = Some("full_series".into());
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &full).unwrap();
+    let full_index = text_payload(&chat.call(
+        "dawnsight_get_episode_index",
+        json!({}),
+        "full_index",
+        &mut chat_log,
+    ));
+    assert_eq!(full_index["episodes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(full_index["episodes"][1]["episode"], 2);
     chat_log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&chat_log, "completed");
     drop(chat);
@@ -2806,7 +2818,13 @@ fn chat_followups_reapply_windows_search_pages_and_evidence_cutoffs() {
         assert_eq!(last["totalMatches"], 2);
         assert!(last["nextOffset"].is_null());
         assert_eq!(last["matches"][0]["hit"]["text"], "été 第二句");
-        assert_eq!(last["matches"][0]["before"][0], page["matches"][0]["hit"]);
+        // The same cached cue crossed the focus between the two turns.
+        let mut first_hit = page["matches"][0]["hit"].clone();
+        assert_eq!(
+            first_hit.as_object_mut().unwrap().remove("afterFocus"),
+            Some(json!(true))
+        );
+        assert_eq!(last["matches"][0]["before"][0], first_hit);
         range["throughMs"] = json!(2999);
         let cut = read(collect, range);
         assert_eq!(cut["totalCues"], 1);
@@ -4736,10 +4754,12 @@ fn chat_preview_ceiling_precedes_search_context_paging_and_frame_decode() {
             &mut log,
         ));
         assert_eq!(page["totalMatches"], 1);
+        assert_eq!(page["matches"][0]["hit"]["afterFocus"], true);
         assert!(page["nextOffset"].is_null());
         assert!(!page.to_string().contains("hidden"));
     }
     let near = text_payload(&chat.call(window, json!({"centerMs":241900}), "window", &mut log));
+    assert_eq!(near["lines"][0]["afterFocus"], true);
     assert!(near.to_string().contains("allowed"));
     assert!(!near.to_string().contains("hidden"));
     let bounded = text_payload(&chat.call(

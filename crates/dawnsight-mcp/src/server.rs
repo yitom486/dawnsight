@@ -535,7 +535,7 @@ fn tools_list_result(
                 && video_negotiated(profile, snapshot, chapter_task_enabled, params)
             {
                 tool["description"] = json!(concat!(
-                    "For motion, use beforeSec (1–7) for a silent video/mp4 clip ending at the playback anchor. ",
+                    "For motion, use beforeSec (1–7) for a silent video/mp4 clip ending at clipThroughMs. ",
                     "Optional centerMs or atSec with beforeSec/afterSec (max 7 each) must end at or before clipThroughMs. ",
                     "Add startMs to clip timestamps. Any still option requests images. Batch distinct positions in one timestampsMs array or use mode=uniform for a window. Default 768px JPEG, 1 fps, 15 frames, 6 MiB total."
                 ));
