@@ -196,6 +196,7 @@ pub fn write_chapter_task_snapshot(
                 .filter(|value| !value.is_empty())
                 .map(str::to_string),
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: Some(match chapter_task.spoiler_boundary.trim() {
                 "full_series" => "full_series".to_string(),
                 "full_media" | "episode" | "up_to_episode" => "up_to_episode".to_string(),

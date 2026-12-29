@@ -138,7 +138,7 @@ impl ReplayOffer {
         if &turn.revision != file {
             return Err(Reason::MediaChanged);
         }
-        let span = recent_interval(coverage, turn.anchor_ms)?;
+        let span = recent_interval(coverage, turn.clip_limit())?;
         let spans = if recall {
             let windows = earlier_spans(coverage, turn.anchor_ms, span.0);
             if windows.is_empty() {

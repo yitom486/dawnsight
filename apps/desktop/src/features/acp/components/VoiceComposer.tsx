@@ -25,6 +25,8 @@ type Props = AssistantComposerProps & {
   scopeKey: string;
   nativeAudio: boolean;
   onSendAudio: (base64: string) => void;
+  onRecordingStart?: () => void;
+  onDictation?: (next: string) => void;
   visual?: { ready: boolean; onSend: (recall: boolean) => void };
 };
 
@@ -93,7 +95,7 @@ function RecordingPreview({ audioBase64 }: { audioBase64: string }) {
 /** Ordinary chat only. Local dictation edits the draft. Native audio must be
  * confirmed separately and never goes through the text queue or barge-in. */
 export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function VoiceComposer(
-  { scopeKey, active, nativeAudio, onSendAudio, visual, ...props },
+  { scopeKey, active, nativeAudio, onSendAudio, onRecordingStart, onDictation, visual, ...props },
   ref,
 ) {
   const [open, setOpen] = useState(false);
@@ -107,8 +109,8 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
   const enabled = active && open && !busy && (local || audioReady);
   const { state, start, stop, cancel, elapsedMs } = useVoiceInput(scopeKey, enabled, (text) => {
     const draft = props.value;
-    props.onChange(draft && !/\s$/.test(draft) ? `${draft}\n${text}` : draft + text);
-  });
+    (onDictation ?? props.onChange)(draft && !/\s$/.test(draft) ? `${draft}\n${text}` : draft + text);
+  }, onRecordingStart);
   const inUse = state.phase !== "idle";
   const visualDisabled = !visual?.ready || !active || busy || inUse;
   const asr = useQuery({

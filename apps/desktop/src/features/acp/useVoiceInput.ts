@@ -30,7 +30,7 @@ function release(requestId: string) {
 
 // The request outlives the mic while local transcription runs. Only its
 // original, visible composer may accept the result. Raw audio stays ephemeral.
-export function useVoiceInput(scopeKey: string, enabled: boolean, onText: (text: string) => void) {
+export function useVoiceInput(scopeKey: string, enabled: boolean, onText: (text: string) => void, onStarted?: () => void) {
   const [state, setState] = useState<VoiceState>({ phase: "idle" });
   const [elapsedMs, setElapsedMs] = useState(0);
   const current = useRef<Recording | null>(null);
@@ -70,6 +70,7 @@ export function useVoiceInput(scopeKey: string, enabled: boolean, onText: (text:
       await invoke("voice_start", { requestId: job.requestId });
       // An OS permission dialog can outlast cancellation or a profile change.
       if (current.current !== job) return release(job.requestId);
+      onStarted?.();
       setState({ phase: "recording", startedAt: Date.now() });
     } catch (error) {
       if (current.current !== job) return;

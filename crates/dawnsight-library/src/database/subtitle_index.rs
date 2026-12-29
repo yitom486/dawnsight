@@ -288,7 +288,7 @@ const SPOILER_WHERE_SQL: &str = "(
     OR (?3 = 0 AND (
         c.season_number < ?4
         OR (c.season_number = ?4 AND c.episode_number < ?5)
-        OR (c.season_number = ?4 AND c.episode_number = ?5 AND c.start_ms <= ?6)
+        OR (c.season_number = ?4 AND c.episode_number = ?5 AND c.end_ms <= ?6)
     ))
 )";
 
@@ -1165,6 +1165,46 @@ mod tests {
             .expect("new search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].start_ms, 3_000);
+    }
+
+    #[test]
+    fn a_cue_straddling_the_boundary_is_absent_from_search_neighbors_and_counts() {
+        let mut db = Database::open_in_memory().unwrap();
+        db.sync_episode_subtitle_index(
+            "test",
+            1,
+            1,
+            "embedded:0",
+            "v1",
+            &[
+                cue(1, 1000, "visible person"),
+                cue(2, 9900, "hidden person"),
+            ],
+        )
+        .unwrap();
+        let scope = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 1,
+            position_ms: 10000,
+        };
+        let repo = db.repository();
+        assert_eq!(
+            repo.search_series_subtitles("test", "person", scope, 8)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            repo.aggregate_series_entity_hits("test", "person", scope)
+                .unwrap()[0]
+                .occurrences,
+            1
+        );
+        assert!(repo
+            .get_subtitle_neighbor_context("test", 1, 1, 1, scope)
+            .unwrap()
+            .1
+            .is_none());
     }
 
     #[test]

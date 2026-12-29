@@ -105,8 +105,8 @@ impl SeriesOffer {
         for (ep, offer) in &self.parts {
             for key in offer.chronological() {
                 let c = &offer.turn.entries[key].citation;
-                let after =
-                    *ep > self.current || (*ep == self.current && c.end_ms > offer.turn.anchor_ms);
+                let after = *ep > self.current
+                    || (*ep == self.current && offer.turn.cue_after_focus(c.end_ms));
                 cues.push(json!([key, ep.0, ep.1, after, c.quote]));
             }
         }

@@ -310,6 +310,11 @@ pub(crate) fn require_anchor(snapshot: &DawnsightMcpSnapshot) -> Result<&PromptA
         .as_ref()
         .filter(|anchor| !anchor.media_path.trim().is_empty())
         .ok_or_else(|| "当前没有可用的播放锚点".to_string())
+        .and_then(|a| {
+            a.media_matches()
+                .then_some(a)
+                .ok_or_else(|| "原视频已变化，请重新提问".to_string())
+        })
 }
 
 pub(super) fn resolve_database_path(chapter_task: Option<&ChapterTaskContext>) -> Option<PathBuf> {

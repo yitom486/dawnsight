@@ -64,10 +64,11 @@ export type ChatBusinessSlots = {
   ) => ReactNode;
   /** Business actions from assistant-block cards (seek / save-note / ask). */
   onAssistantAction?: (action: AssistantAction) => void;
+  onTurnAction?: (action: AssistantAction, source?: ChatTurn) => void;
   /** Annotation proposal UI (app owns workspace + card). */
   renderAnnotationProposal?: (turn: ChatTurn) => ReactNode;
   /** Anchor chip for the frozen question anchor of a user turn. */
-  renderAnchorChip?: (anchorMs: number) => ReactNode;
+  renderAnchorChip?: (anchorMs: number, turn: ChatTurn) => ReactNode;
   /** Custom rich structured answer renderer (e.g. ChapterEvidenceCard). */
   renderStructuredAnswer?: (turn: ChatTurn, text: string) => ReactNode;
   /** Extra footer controls for a done turn (e.g. SaveAnswerNote). */
@@ -175,7 +176,10 @@ export const ChatThread = memo(function ChatThread({
   const hostMarkdown = components?.renderMarkdown;
   const normalizeAnswer = components?.normalizeAnswer;
   const renderStructuredAnswer = components?.renderStructuredAnswer;
-  const onAssistantAction = components?.onAssistantAction;
+  const legacyAction = components?.onAssistantAction;
+  const onAssistantAction = useMemo(() => components?.onTurnAction ??
+    (legacyAction ? (action: AssistantAction) => legacyAction(action) : undefined),
+    [components?.onTurnAction, legacyAction]);
   const renderAnchorChip = components?.renderAnchorChip;
   const renderAnnotationProposal = components?.renderAnnotationProposal;
   const renderMessageFooterExtra = components?.renderMessageFooterExtra;
@@ -295,7 +299,7 @@ export const ChatThread = memo(function ChatThread({
         return (
           <RichBlockRenderer
             blocks={richBlocks}
-            onAction={onAssistantAction}
+            onAction={onAssistantAction && ((action) => onAssistantAction(action, turn))}
             renderMarkdown={(markdown, opts) =>
               hostMarkdown ? (
                 hostMarkdown(markdown, {
@@ -364,8 +368,9 @@ export const ChatThread = memo(function ChatThread({
   );
 
   const handleInlineGenUiAction = useCallback(
-    (action: string, payload?: Record<string, unknown>) => {
+    (source: ChatTurn | undefined, action: string, payload?: Record<string, unknown>) => {
       if (!onAssistantAction) return;
+      const dispatch = (value: AssistantAction) => onAssistantAction(value, source);
       if (action === "seek") {
         const startMs = parseTimestampMs(
           payload?.startMs ?? payload?.positionMs ?? payload?.time,
@@ -373,7 +378,7 @@ export const ChatThread = memo(function ChatThread({
         );
         if (startMs !== null) {
           const endMs = parseTimestampMs(payload?.endMs, payload?.endSec);
-          onAssistantAction({
+          dispatch({
             type: "seek",
             anchor: {
               startMs,
@@ -391,7 +396,7 @@ export const ChatThread = memo(function ChatThread({
           payload?.startSec,
         );
         if (content && startMs !== null) {
-          onAssistantAction({
+          dispatch({
             type: "save-note",
             anchor: { startMs },
             content,
@@ -407,7 +412,7 @@ export const ChatThread = memo(function ChatThread({
             payload?.startMs ?? payload?.positionMs ?? payload?.time,
             payload?.startSec,
           );
-          onAssistantAction({
+          dispatch({
             type: "ask",
             ...(startMs !== null ? { anchor: { startMs } } : {}),
             prompt,
@@ -419,9 +424,13 @@ export const ChatThread = memo(function ChatThread({
   );
 
   const renderInlineGenUi = useCallback(
-    (props: InlineGenUiRenderProps) => (
+    (props: InlineGenUiRenderProps) => {
+      // @yitom/chat-ui card ids include the originating message and byte offset.
+      const message = /^inline-gen-ui-(.+)-\d+$/.exec(props.cardId);
+      const source = message ? findTurnByMessageId(message[1]) : undefined;
+      return (
       <DawnsightGenUiProvider
-        onAction={onAssistantAction}
+        onAction={onAssistantAction && ((action) => onAssistantAction(action, source))}
         renderMarkdown={
           hostMarkdown
             ? (markdown) => hostMarkdown(markdown, { streaming: props.streaming })
@@ -432,11 +441,12 @@ export const ChatThread = memo(function ChatThread({
           {...props}
           catalog={DAWNSIGHT_GEN_UI_CATALOG}
           zoomable={false}
-          onAction={handleInlineGenUiAction}
+          onAction={(action, payload) => handleInlineGenUiAction(source, action, payload)}
         />
       </DawnsightGenUiProvider>
-    ),
-    [handleInlineGenUiAction, hostMarkdown, onAssistantAction],
+    );
+    },
+    [findTurnByMessageId, handleInlineGenUiAction, hostMarkdown, onAssistantAction],
   );
 
   const renderMessageExtras = useCallback(
@@ -444,7 +454,7 @@ export const ChatThread = memo(function ChatThread({
       const turn = findTurnByMessageId(message.id);
       if (!turn) return null;
       if (message.role === "user") {
-        return turn.anchorMs != null ? (renderAnchorChip?.(turn.anchorMs) ?? null) : null;
+        return turn.anchorMs != null ? (renderAnchorChip?.(turn.anchorMs, turn) ?? null) : null;
       }
       if (message.role === "agent") {
         if (!isPrimaryAgentMessage(message, turn)) return null;

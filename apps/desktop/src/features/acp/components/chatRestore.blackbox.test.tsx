@@ -602,6 +602,20 @@ describe("sqlite only write-through (B3)", () => {
     vi.useRealTimers();
   });
 
+  it("round trips the draft subject through SQLite independently of live playback", async () => {
+    const draftFocus = {
+      origin: "selection" as const, mediaPath: "D:/movie/a.mp4", mediaVersion: "v1",
+      positionMs: 192000, selectedEndMs: 196000, subtitleChoiceId: "embedded:3",
+      subtitleDelayMs: -300, audioStreamIndex: 2,
+    };
+    schedulePersistChatRestore({
+      profileId: "codex", sessionId: "s-focus", cwd: "D:/movie", draft: "这句？", draftFocus, turns: [],
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    resetChatStoreEphemeralState();
+    expect(await fetchSnapshotFromStore("codex", "s-focus")).toMatchObject({ draft: "这句？", draftFocus });
+  });
+
   it("writes the trailing snapshot to SQLite and memory without touching localStorage", async () => {
     schedulePersistChatRestore({
       profileId: "codex",

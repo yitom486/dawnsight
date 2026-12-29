@@ -215,6 +215,19 @@ pub struct FileRevision {
 }
 
 impl FileRevision {
+    /// Stable across restarts. Always compare together with the media path.
+    pub fn version(&self) -> String {
+        let modified = self
+            .modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|t| t.as_nanos() as i128)
+            .unwrap_or_else(|e| -(e.duration().as_nanos() as i128));
+        let version = format!("{}:{modified}", self.len);
+        #[cfg(unix)]
+        let version = format!("{version}:{}:{}", self.file_id.0, self.file_id.1);
+        version
+    }
+
     pub fn read(path: &std::path::Path) -> std::io::Result<Self> {
         let canonical = path.canonicalize()?;
         let meta = canonical.metadata()?;

@@ -10,15 +10,16 @@ import { canSeekEvidence, type ChapterEvidence } from "../chapterEvidence";
 type EvidenceCardData = {
   evidence: ChapterEvidence;
   source?: string;
+  version?: string;
 };
 
 const EvidenceCardContext = createContext<EvidenceCardData | null>(null);
 
-function ChapterBody({ evidence, source, onlyJumpable, onToggle }: EvidenceCardData & {
+function ChapterBody({ evidence, source, version, onlyJumpable, onToggle }: EvidenceCardData & {
   onlyJumpable?: boolean;
   onToggle?: () => void;
 }) {
-  const currentFile = usePlayerStore((s) => s.currentFile);
+  const currentFile = usePlayerStore((s) => (s.mediaVersion ?? undefined) === version ? s.currentFile : null);
   const durationMs = usePlayerStore((s) => s.durationMs);
   const [error, setError] = useState(false);
   const jumpable = evidence.rows.filter((row) => canSeekEvidence(source, currentFile, durationMs, row));
@@ -50,7 +51,7 @@ function ChapterBody({ evidence, source, onlyJumpable, onToggle }: EvidenceCardD
                 aria-label={`跳转到 ${row.ref}`}
                 onClick={() => {
                   const live = usePlayerStore.getState();
-                  if (canSeekEvidence(source, live.currentFile, live.durationMs, row)) {
+                  if ((live.mediaVersion ?? undefined) === version && canSeekEvidence(source, live.currentFile, live.durationMs, row)) {
                     setError(false);
                     void live.seek(row.startMs).catch(() => setError(true));
                   }
@@ -96,8 +97,8 @@ const evidenceProgram = [
   "$onlyJumpable = false",
 ].join("\n");
 
-export default function ChapterEvidenceCard({ id, evidence, source }: EvidenceCardData & { id: string }) {
-  const data = useMemo(() => ({ evidence, source }), [evidence, source]);
+export default function ChapterEvidenceCard({ id, evidence, source, version }: EvidenceCardData & { id: string }) {
+  const data = useMemo(() => ({ evidence, source, version }), [evidence, source, version]);
   return (
     <section aria-label="章节证据" className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
       <h3 className="text-sm font-medium">{evidence.title}</h3>

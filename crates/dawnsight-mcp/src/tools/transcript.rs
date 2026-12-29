@@ -38,7 +38,17 @@ struct TranscriptWindowResult {
 #[serde(rename_all = "camelCase")]
 pub(super) struct TranscriptLine {
     start_ms: u64,
+    end_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_focus: Option<bool>,
     pub(super) text: String,
+}
+
+fn flag_later_lines(lines: &mut [TranscriptLine], anchor: &PromptAnchor) {
+    for line in lines {
+        line.after_focus =
+            Some(anchor.evidence.cue_span(line.start_ms, line.end_ms).1 > anchor.position_ms);
+    }
 }
 
 pub(crate) fn current_window(
@@ -81,20 +91,26 @@ pub(super) fn transcript_window_with_cache(
     let anchor = require_anchor(snapshot)?;
     let (center_ms, before_sec, after_sec) = current_window(snapshot, anchor, args);
     let choice_id = resolve_subtitle_choice_id(args, anchor)?;
-    let lines = if let Some(online) = snapshot.online.as_ref() {
+    if center_ms > anchor.preview_through_ms() {
+        return Err("字幕窗口超出本轮取证范围".into());
+    }
+    let raw = anchor.evidence.raw_center(center_ms);
+    let mut lines = if let Some(online) = snapshot.online.as_ref() {
         let transcript = online
             .transcript
             .as_ref()
             .filter(|transcript| transcript.choice_id == choice_id)
             .ok_or_else(|| "当前在线字幕尚未缓存，请先在文稿面板选择字幕后重试".to_string())?;
-        transcript_lines_from_cues(&transcript.cues, center_ms, before_sec, after_sec)
+        transcript_lines_from_cues(&transcript.cues, raw, before_sec, after_sec)
     } else if let Some(track) = request.and_then(|r| r.track(snapshot, &choice_id)) {
-        let candidates = track?.window(center_ms, before_sec, after_sec);
-        transcript_lines_from_cues(candidates, center_ms, before_sec, after_sec)
+        let candidates = track?.window(raw, before_sec, after_sec);
+        transcript_lines_from_cues(candidates, raw, before_sec, after_sec)
     } else {
         let media_path = PathBuf::from(&anchor.media_path);
-        fetch_transcript_lines(&media_path, &choice_id, center_ms, before_sec, after_sec)?
+        fetch_transcript_lines(&media_path, &choice_id, raw, before_sec, after_sec)?
     };
+    lines.retain(|line| line.end_ms <= anchor.raw_cue_limit_ms());
+    flag_later_lines(&mut lines, anchor);
     let payload = TranscriptWindowResult {
         center_ms,
         anchor_ms: anchor.position_ms,
@@ -139,16 +155,32 @@ pub(super) fn episode_transcript(
     if !episode_media_path.is_file() {
         return Err("无法打开该集媒体文件".to_string());
     }
-    let lines: Vec<TranscriptLine> = fetch_transcript_lines(
-        &episode_media_path,
-        &choice_id,
-        center_ms,
-        before_sec,
-        after_sec,
-    )?
-    .into_iter()
-    .filter(|line| max_allowed.allows_moment(season, episode, line.start_ms))
-    .collect();
+    let current = episode_media_path == media_path
+        || (anchor.season == Some(season) && anchor.episode == Some(episode));
+    if current && center_ms > anchor.preview_through_ms() {
+        return Err("字幕窗口超出本轮取证范围".into());
+    }
+    let choice_id = if current {
+        choice_id
+    } else {
+        super::context::resolve_episode_subtitle_choice(&episode_media_path, &choice_id)
+    };
+    let raw = if current {
+        anchor.evidence.raw_center(center_ms)
+    } else {
+        center_ms
+    };
+    let mut lines: Vec<TranscriptLine> =
+        fetch_transcript_lines(&episode_media_path, &choice_id, raw, before_sec, after_sec)?
+            .into_iter()
+            .filter(|line| {
+                max_allowed.allows_moment(season, episode, line.end_ms)
+                    && (!current || line.end_ms <= anchor.raw_cue_limit_ms())
+            })
+            .collect();
+    if current {
+        flag_later_lines(&mut lines, anchor);
+    }
     let payload = TranscriptWindowResult {
         center_ms,
         anchor_ms: anchor.position_ms,
@@ -319,6 +351,8 @@ pub(super) fn fetch_transcript_lines(
         .filter(in_window(center_ms, before_sec, after_sec))
         .map(|cue| TranscriptLine {
             start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            after_focus: None,
             text: cue.text,
         })
         .collect())
@@ -335,6 +369,8 @@ pub(super) fn transcript_lines_from_cues(
         .filter(|cue| includes(cue))
         .map(|cue| TranscriptLine {
             start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            after_focus: None,
             text: cue.text.clone(),
         })
         .collect()

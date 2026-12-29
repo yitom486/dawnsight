@@ -43,11 +43,14 @@ describe("buildAnchoredVideoPromptContext", () => {
 
     const anchored = buildAnchoredVideoPromptContext({
       base,
-      anchorPositionMs: 1_500,
+      focus: {
+        origin: "typing", positionMs: 1_500, mediaPath: base?.mediaPath ?? null,
+        mediaVersion: "v1", subtitleChoiceId: "embedded:0", subtitleDelayMs: -300, audioStreamIndex: 2,
+      },
       durationMs: 60_000,
     });
 
-    expect(anchored?.positionMs).toBe(1_500);
+    expect(anchored).toMatchObject({ positionMs: 1_500, mediaVersion: "v1", subtitleDelayMs: -300, audioStreamIndex: 2 });
     expect(anchored?.mediaPath).toBe("D:\\videos\\demo.mp4");
     expect(anchored?.mediaTitle).toBe("Demo");
     expect(anchored?.durationMs).toBe(60_000);

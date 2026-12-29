@@ -107,6 +107,7 @@ impl PlayerService {
     pub fn snapshot(&self) -> PlayerSnapshot {
         let mut snapshot = self.snapshot.clone();
         self.project_replay(&mut snapshot);
+        snapshot.media_version = self.watch_revision().map(|file| file.version());
         snapshot
     }
 

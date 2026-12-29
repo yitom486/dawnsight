@@ -174,6 +174,9 @@ impl ReplayTurn {
         chat_only(policy)?;
         let anchor = snapshot.anchor.as_ref().ok_or(Reason::Unauthorized)?;
         let path = Path::new(&anchor.media_path);
+        if !anchor.media_matches() {
+            return Err(Reason::MediaChanged);
+        }
         if snapshot.online.is_some()
             || !path.is_absolute()
             || !matches!(active, MediaSource::Local {path} if path == &anchor.media_path)
@@ -226,6 +229,39 @@ impl ReplayTurn {
         Ok(())
     }
 
+    fn clip_limit(&self) -> u64 {
+        if self.watched.is_some() {
+            return self.anchor_ms;
+        }
+        self.snapshot
+            .anchor
+            .as_ref()
+            .map_or(self.anchor_ms, |a| a.clip_through_ms())
+    }
+
+    fn cue_after_focus(&self, end: u64) -> bool {
+        let delay = self
+            .snapshot
+            .anchor
+            .as_ref()
+            .map_or(0, |a| a.evidence.subtitle_delay_ms);
+        end.saturating_add(delay.max(0) as u64) > self.anchor_ms
+    }
+
+    fn cue_range(&self, start: u64, end: u64) -> Result<(), Reason> {
+        let scope = &self
+            .snapshot
+            .anchor
+            .as_ref()
+            .ok_or(Reason::Unauthorized)?
+            .evidence;
+        if self.watched.is_some() {
+            let (left, right) = scope.watched_span(start, end).ok_or(Reason::InvalidRange)?;
+            self.range(left, right)?;
+        }
+        self.range(start, end)
+    }
+
     fn range(&self, start: u64, end: u64) -> Result<(), Reason> {
         if start >= end || end > self.duration_ms {
             Err(Reason::InvalidRange)
@@ -235,7 +271,8 @@ impl ReplayTurn {
             .is_some_and(|(_, coverage)| !coverage.covers(start, end))
         {
             Err(Reason::Unauthorized)
-        } else if end > self.anchor_ms && !matches!(self.watched, Some((WatchMode::Rewatch, _))) {
+        } else if !matches!(self.watched, Some((WatchMode::Rewatch, _))) && end > self.clip_limit()
+        {
             Err(Reason::BeyondAnchor)
         } else {
             Ok(())

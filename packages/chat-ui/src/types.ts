@@ -154,7 +154,23 @@ export type AgentProfilesHint = {
   profiles: AgentProfileInput[];
 };
 
+/** A draft names its subject. It carries no permission to read media. */
+export type QuestionFocus = {
+  mediaPath: string | null;
+  mediaVersion: string | null;
+  subtitleChoiceId: string | null;
+  subtitleDelayMs: number;
+  audioStreamIndex: number | null;
+  positionMs: number;
+  selectedEndMs?: number;
+  origin: "typing" | "selection" | "voice" | "manual";
+};
+
 export type VideoPromptContext = {
+  mediaVersion?: string;
+  selectedEndMs?: number;
+  subtitleDelayMs?: number;
+  audioStreamIndex?: number;
   mediaPath?: string | null;
   mediaTitle?: string | null;
   positionMs?: number | null;
@@ -344,6 +360,7 @@ export type ChatTurn = {
   shortcutTaskId?: ChatShortcutTaskId;
   /** Host-observed local source for an evidence card; not sent to the model. */
   evidenceMediaPath?: string;
+  evidenceMediaVersion?: string;
   /** Pre-tool agent stream; sealed when a tool call starts. */
   agentDraft?: string;
   /** Sealed agent segments before tool calls (not shown in UI). */

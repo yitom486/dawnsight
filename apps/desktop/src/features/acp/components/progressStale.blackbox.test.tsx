@@ -247,7 +247,7 @@ it("only a completed host offer can start replay, and only after a user click", 
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("player_start_replay", { id: "host-plan", index: null }));
 });
 
-it("sends a visual question only on click, anchored at that click and never queued", async () => {
+it("uses the draft focus but validates the live revision when sending a visual question", async () => {
   usePlayerStore.setState({
     currentFile: "/film.mkv", status: "Paused", durationMs: 9000, currentTimeMs: 1500, revision: 7,
   });
@@ -268,7 +268,7 @@ it("sends a visual question only on click, anchored at that click and never queu
   await waitFor(() => expect(prompts()).toHaveLength(1));
   expect(prompts()[0][1]).toMatchObject({
     text: "他拿了什么？", visualRevision: 8, images: [],
-    context: { mediaPath: "/film.mkv", positionMs: 5300 },
+    context: { mediaPath: "/film.mkv", positionMs: 1500 },
   });
   expect(prompts()[0][1]).not.toHaveProperty("visualRecall");
   expect(action).toBeDisabled();
@@ -294,4 +294,22 @@ it("requests earlier watched frames explicitly and locks both actions for the tu
   expect(action).toBeDisabled();
   expect(screen.queryByRole("menuitem", { name: /找相似画面/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: /分析刚才画面/ })).not.toBeInTheDocument();
+});
+
+it("keeps a draft on its original episode until explicitly rebound", async () => {
+  usePlayerStore.setState({ currentFile: "/A.mkv", status: "Paused", currentTimeMs: 850000 });
+  renderPanel();
+  await screen.findByText("已连接");
+  const input = screen.getByPlaceholderText(/输入问题/);
+  fireEvent.change(input, { target: { value: "为什么？" } });
+  act(() => usePlayerStore.setState({ currentFile: "/B.mkv", currentTimeMs: 3000 }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "acp_prompt")).toBe(false);
+  expect(input).toHaveValue("为什么？");
+  fireEvent.click(screen.getByText("改问当前内容"));
+  act(() => usePlayerStore.setState({ currentTimeMs: 5500 }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("acp_prompt", expect.objectContaining({
+    context: expect.objectContaining({ mediaPath: "/B.mkv", positionMs: 3000 }),
+  })));
 });

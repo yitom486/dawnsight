@@ -276,6 +276,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         volume: snapshot.volume,
         rate: snapshot.rate,
         currentFile: snapshot.currentFile,
+        mediaVersion: snapshot.mediaVersion ?? null,
         mediaId: snapshot.mediaId ?? null,
         sourceKind: snapshot.sourceKind ?? null,
         playbackFormatId: snapshot.playbackFormatId ?? null,
@@ -346,6 +347,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         const idx = indexOfPath(get().playlist, path);
         set((state) => ({
           currentFile: path,
+          mediaVersion: state.currentFile === path ? state.mediaVersion : null,
           // Reopening the same page can produce different signed streams.
           formatSession: state.formatSession + 1,
           switchingQuality: false,

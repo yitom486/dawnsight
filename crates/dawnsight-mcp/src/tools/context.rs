@@ -8,9 +8,8 @@ use serde_json::{json, Value};
 use crate::snapshot::{ChapterTaskContext, DawnsightMcpSnapshot, PromptAnchor};
 use dawnsight_library::{
     episode_index_for_group, load_context_at_root, load_context_for_group, load_library_index,
-    resolve_media_in_index, resolve_series_stable_id, series_cache_from_context, spoiler_cutoff_ms,
-    Database, LibraryIndex, MergedMediaContext, SeriesLibraryCache, StorySpoilerScope,
-    SubtitleCueInput,
+    resolve_media_in_index, resolve_series_stable_id, series_cache_from_context, Database,
+    LibraryIndex, MergedMediaContext, SeriesLibraryCache, StorySpoilerScope, SubtitleCueInput,
 };
 use dawnsight_subtitle::{SubtitleService, SubtitleSource};
 
@@ -29,6 +28,15 @@ struct LibraryContextResult<'a> {
 }
 
 pub(super) fn playback_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, String> {
+    let anchor = snapshot.anchor.as_ref();
+    let limit = anchor.map_or(0, PromptAnchor::preview_through_ms);
+    let mut episode = snapshot.current_episode.clone();
+    if let Some(item) = episode
+        .as_mut()
+        .filter(|_| anchor.is_some_and(PromptAnchor::partial_episode))
+    {
+        item.overview = None;
+    }
     let online = snapshot.online.as_ref().map(|online| {
         json!({
             "mediaId": online.media_id,
@@ -36,14 +44,16 @@ pub(super) fn playback_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value,
             "durationMs": online.duration_ms,
             "webpageUrl": online.webpage_url,
             "extractor": online.extractor,
-            "chapters": online.chapters,
+            "chapters": online.chapters.iter().filter(|c| c.start_ms <= limit && c.end_ms.unwrap_or(u64::MAX) <= limit).collect::<Vec<_>>(),
             "subtitles": online.subtitles,
             "transcriptAvailable": online.transcript.is_some(),
         })
     });
     text_result(&json!({
         "anchor": snapshot.anchor,
-        "currentEpisode": snapshot.current_episode,
+        "currentEpisode": episode,
+        "previewThroughMs": limit,
+        "clipThroughMs": anchor.map(PromptAnchor::clip_through_ms),
         "session": snapshot.session,
         "libraryCached": snapshot.library.is_some(),
         "online": online,
@@ -55,14 +65,18 @@ pub(super) fn library_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, 
     let (root, media_path) = resolve_paths(anchor)?;
     let full = load_media_context(&root, anchor, &media_path)?
         .ok_or_else(|| "当前媒体暂无已匹配的元数据".to_string())?;
-    let series = match &snapshot.library {
+    let mut series = match &snapshot.library {
         Some(cache) => Cow::Borrowed(cache),
         None => Cow::Owned(series_cache_from_context(&full)),
     };
+    if anchor.partial_episode() {
+        series.to_mut().synopsis = None;
+        series.to_mut().characters = None;
+    }
     let episode = full.item.as_ref().map(|item| {
         json!({
             "title": item.title,
-            "overview": item.overview,
+            "overview": item.overview.as_ref().filter(|_| !anchor.partial_episode()),
             "season": item.season,
             "episode": item.episode,
         })
@@ -71,7 +85,7 @@ pub(super) fn library_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, 
         series_from_cache: snapshot.library.is_some(),
         series,
         episode,
-        merged: full.merged,
+        merged: full.merged.filter(|_| !anchor.partial_episode()),
     };
     text_result(&payload)
 }
@@ -85,7 +99,19 @@ pub(super) fn episode_index(snapshot: &DawnsightMcpSnapshot) -> Result<Value, St
     if entries.is_empty() {
         return Err("当前剧集暂无分集元数据".to_string());
     }
-    text_result(&json!({ "episodes": entries }))
+    let current = (anchor.season.unwrap_or(1), anchor.episode.unwrap_or(1));
+    let scope = host_max_spoiler_scope_with_coords(anchor, None, current.0, current.1);
+    let rows: Vec<_> = entries
+        .into_iter()
+        .filter(|e| scope.includes_episode(e.season, e.episode))
+        .map(|mut e| {
+            if (e.season, e.episode) == current && anchor.partial_episode() {
+                e.overview = None;
+            }
+            e
+        })
+        .collect();
+    text_result(&json!({ "episodes": rows }))
 }
 
 pub(super) fn load_media_context(
@@ -165,7 +191,22 @@ pub(super) struct EntityAggregated {
     pub(super) annotations: Vec<EntityAnnotation>,
 }
 
-/// 解析宿主冻结的最大剧透授权边界（默认严格为 `up_to_anchor`）。
+/// Apply the display offset only to subtitle evidence in the current episode.
+pub(super) fn subtitle_scope(scope: StorySpoilerScope, anchor: &PromptAnchor) -> StorySpoilerScope {
+    match scope {
+        StorySpoilerScope::UpToAnchor {
+            season,
+            episode,
+            position_ms,
+        } => StorySpoilerScope::UpToAnchor {
+            season,
+            episode,
+            position_ms: position_ms.min(anchor.raw_cue_limit_ms()),
+        },
+        _ => scope,
+    }
+}
+
 pub(super) fn host_max_spoiler_scope_with_coords(
     anchor: &PromptAnchor,
     chapter_task: Option<&ChapterTaskContext>,
@@ -186,7 +227,7 @@ pub(super) fn host_max_spoiler_scope_with_coords(
         _ => StorySpoilerScope::UpToAnchor {
             season,
             episode,
-            position_ms: spoiler_cutoff_ms(anchor.position_ms, anchor.duration_ms),
+            position_ms: anchor.preview_through_ms(),
         },
     }
 }
@@ -216,7 +257,7 @@ pub(super) fn resolve_effective_spoiler_scope_with_coords(
     season: u32,
     episode: u32,
 ) -> Result<(StorySpoilerScope, StorySpoilerScope, bool), String> {
-    let cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, anchor.duration_ms);
+    let cutoff_ms = anchor.focus_cutoff_ms();
     let requested = parse_spoiler_scope_with_coords(args, season, episode, cutoff_ms)?;
     let max_allowed = host_max_spoiler_scope_with_coords(anchor, chapter_task, season, episode);
     let (effective, clamped) = requested.intersect(max_allowed);
@@ -539,7 +580,7 @@ fn aggregate_entity_timeline_scoped(
                 let mut occurrences = 0u32;
                 let mut first_seen_ms = None;
                 for cue in &transcript.cues {
-                    if !scope.allows_moment(entry.season, entry.episode, cue.start_ms) {
+                    if !scope.allows_moment(entry.season, entry.episode, cue.end_ms) {
                         continue;
                     }
                     if cue.text.to_lowercase().contains(&needle) {
@@ -643,7 +684,11 @@ pub(super) fn entity_timeline(
         let mut entities = Vec::with_capacity(names.len());
         for name in &names {
             let db_hits = repo
-                .aggregate_series_entity_hits(&series_stable_id, name, scope)
+                .aggregate_series_entity_hits(
+                    &series_stable_id,
+                    name,
+                    subtitle_scope(scope, anchor),
+                )
                 .map_err(|error| error.message)?;
             let hits = db_hits
                 .into_iter()
@@ -681,7 +726,8 @@ pub(super) fn entity_timeline(
                 }
             })
             .collect();
-        let (entities, skipped) = aggregate_entity_timeline_scoped(&names, &scans, scope);
+        let (entities, skipped) =
+            aggregate_entity_timeline_scoped(&names, &scans, subtitle_scope(scope, anchor));
         (entities, skipped, false)
     };
 

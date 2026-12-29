@@ -73,6 +73,15 @@ pub(super) fn propose_video_annotation(
         include_quotes,
     )?;
 
+    let limit = anchor.preview_through_ms();
+    if position_ms > limit
+        || proposal
+            .quotes
+            .iter()
+            .any(|q| anchor.evidence.cue_span(q.start_ms, q.end_ms).1 > limit)
+    {
+        return Err("批注引用超出本轮取证范围".into());
+    }
     let workspace = workspace_from_snapshot_path()?;
     save_latest_proposal(&workspace, &proposal)?;
 
@@ -105,7 +114,7 @@ pub(crate) fn video_clip(
     let (before, after) = parse_capture_window_args(args);
     let start = center.saturating_sub(u64::from(before) * 1000);
     let end = center.saturating_add(u64::from(after) * 1000).min(duration);
-    if end <= start || end > anchor.position_ms || parse_capture_mode(args) {
+    if end <= start || end > anchor.clip_through_ms() || parse_capture_mode(args) {
         return None;
     }
     let media = std::path::Path::new(&anchor.media_path);
@@ -207,9 +216,28 @@ fn audio_clip_bytes(
     .map_err(|_| "无法截取完整音频片段，请缩短时间范围或检查音轨".to_string())
 }
 
-fn parse_audio_track_index(args: &Value) -> Result<u32, String> {
+// The player uses container stream IDs. Decoders accept audio-only ordinals.
+fn selected_audio(anchor: &crate::PromptAnchor) -> Result<u32, String> {
+    let Some(stream) = anchor.evidence.audio_stream_index else {
+        return Ok(DEFAULT_AUDIO_TRACK_INDEX);
+    };
+    let info = dawnsight_media::MediaInspector::inspect(&anchor.media_path)
+        .map_err(|_| "无法确认提问时的音轨")?;
+    audio_ordinal(&info.streams, stream)
+}
+
+fn audio_ordinal(streams: &[dawnsight_media::MediaStream], stream: u32) -> Result<u32, String> {
+    streams
+        .iter()
+        .filter(|s| matches!(s.kind, dawnsight_media::StreamKind::Audio))
+        .position(|s| s.index == stream)
+        .and_then(|index| index.try_into().ok())
+        .ok_or_else(|| "提问时的音轨已不可用".to_string())
+}
+
+fn parse_audio_track_index(args: &Value, anchor: &crate::PromptAnchor) -> Result<u32, String> {
     match args.get("audioTrackIndex") {
-        None | Some(Value::Null) => Ok(DEFAULT_AUDIO_TRACK_INDEX),
+        None | Some(Value::Null) => selected_audio(anchor),
         Some(value) => {
             let index = value
                 .as_u64()
@@ -374,7 +402,7 @@ pub(crate) fn capture_video_clip_cancellable(
     let quality = parse_video_quality(args)?;
     let (start_ms, end_ms) = clip_interval(
         args,
-        anchor.position_ms,
+        anchor.clip_through_ms(),
         snapshot_duration_ms(snapshot),
         Clip::Video(quality),
     )?;
@@ -421,10 +449,10 @@ pub(crate) fn capture_audio_clip_tool_with_delivery(
         return Err("无法读取当前本地媒体文件".to_string());
     }
     let format = parse_audio_format(args)?;
-    let audio_track_index = parse_audio_track_index(args)?;
+    let audio_track_index = parse_audio_track_index(args, anchor)?;
     let (start_ms, end_ms) = clip_interval(
         args,
-        anchor.position_ms,
+        anchor.clip_through_ms(),
         snapshot_duration_ms(snapshot),
         Clip::Audio,
     )?;
@@ -484,20 +512,29 @@ pub(super) fn audio_marks(
     }
     let duration_ms = snapshot_duration_ms(snapshot);
     let center_ms = parse_time_center_ms(args, anchor.position_ms, duration_ms);
+    if center_ms > anchor.preview_through_ms() {
+        return Err("音频分析超出本轮取证范围".into());
+    }
     // Same window language as the transcript tools; audio-only decode is cheap
     // but still bounded (300 s per side, default 60/60).
     let (before_sec, after_sec) = parse_window_args(args, 60, 60);
     let from_ms = center_ms.saturating_sub(u64::from(before_sec) * 1000);
     let to_ms = center_ms
         .saturating_add(u64::from(after_sec) * 1000)
-        .min(duration_ms.unwrap_or(u64::MAX));
+        .min(duration_ms.unwrap_or(u64::MAX))
+        .min(anchor.preview_through_ms());
     if to_ms <= from_ms {
         return Err("音频分析时间窗无效".to_string());
     }
+    let audio_track_index = selected_audio(anchor)?;
     let AudioMarks { silences, peaks } =
-        dawnsight_media::alhazen_audio::analyze_audio_window(&media_path, from_ms, to_ms, || {
-            cancel.load(Ordering::Acquire)
-        })
+        dawnsight_media::alhazen_audio::analyze_audio_track_window(
+            &media_path,
+            audio_track_index,
+            from_ms,
+            to_ms,
+            || cancel.load(Ordering::Acquire),
+        )
         .map_err(|_| "无法分析当前媒体音频".to_string())?;
     #[cfg(feature = "test-support")]
     if let Some(dir) = std::env::var_os("DAWNSIGHT_MCP_TEST_CAPTURE_FIXTURE_DIR") {
@@ -506,6 +543,8 @@ pub(super) fn audio_marks(
     text_result(&json!({
         "anchorMs": anchor.position_ms,
         "centerMs": center_ms,
+        "audioTrackIndex": audio_track_index,
+        "fromMs": from_ms, "toMs": to_ms,
         "silences": silences,
         "peaks": peaks,
     }))
@@ -530,4 +569,22 @@ pub(super) fn parse_scene_threshold(args: &Value) -> f32 {
         args.get("sceneThreshold").and_then(Value::as_f64),
         DEFAULT_SCENE_THRESHOLD,
     )
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn stream_ids_are_not_audio_ordinals_and_missing_sources_do_not_fall_back() {
+        let streams: Vec<dawnsight_media::MediaStream> = serde_json::from_value(json!([
+            {"index":0,"kind":"Video"}, {"index":1,"kind":"Audio"},
+            {"index":2,"kind":"Subtitle"}, {"index":4,"kind":"Audio"}
+        ]))
+        .unwrap();
+        assert_eq!(audio_ordinal(&streams, 1).unwrap(), 0);
+        assert_eq!(audio_ordinal(&streams, 4).unwrap(), 1);
+        assert!(audio_ordinal(&streams, 0).is_err());
+        assert!(audio_ordinal(&streams, 3).is_err());
+    }
 }

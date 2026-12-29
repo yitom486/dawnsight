@@ -19,6 +19,14 @@ const SNAPSHOT_RELATIVE_PATH: &str = ".dawnsight/agent-context.json";
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoPromptContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_end_ms: Option<u64>,
+    #[serde(default)]
+    pub subtitle_delay_ms: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_stream_index: Option<u32>,
     pub media_path: Option<String>,
     pub media_title: Option<String>,
     pub position_ms: Option<u64>,

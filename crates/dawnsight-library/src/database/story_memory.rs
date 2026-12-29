@@ -1821,7 +1821,7 @@ impl Repository<'_> {
                        OR (?2 = 0 AND (
                            COALESCE(ep.season_number, 1) < ?3
                            OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) < ?4)
-                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) = ?4 AND ch.start_ms <= ?5)
+                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) = ?4 AND ch.end_ms <= ?5)
                        ))
                    )
                  ORDER BY COALESCE(ep.season_number, 1) DESC,

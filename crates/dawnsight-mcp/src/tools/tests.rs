@@ -94,6 +94,7 @@ fn seek_snapshot() -> DawnsightMcpSnapshot {
             sent_at_ms: 0,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         ..DawnsightMcpSnapshot::empty()
@@ -415,6 +416,7 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
                 root.join("Demo.S01E01.zh.srt").to_string_lossy()
             )),
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         ..DawnsightMcpSnapshot::empty()
@@ -619,6 +621,7 @@ fn capture_tool_returns_labeled_image_blocks() {
             sent_at_ms: 7,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
@@ -764,6 +767,7 @@ fn capture_tool_scene_mode_merges_cuts() {
             sent_at_ms: 9,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
@@ -911,6 +915,7 @@ fn episode_transcript_default_center_matches_anchor_episode() {
         sent_at_ms: 1,
         subtitle_choice_id: None,
         transcript_window_radius_sec: None,
+        evidence: Default::default(),
         max_spoiler_scope: None,
     };
     assert_eq!(episode_transcript_default_center(&anchor, 1, 2), 88_000);
@@ -974,6 +979,7 @@ fn online_snapshot_with_transcript() -> DawnsightMcpSnapshot {
             sent_at_ms: 1,
             subtitle_choice_id: Some("online:en".into()),
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
@@ -1135,6 +1141,7 @@ fn downloaded_cache_transcript_window_reads_process_cache() {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some(stored.choice_id.clone()),
                 transcript_window_radius_sec: None,
+                evidence: Default::default(),
                 max_spoiler_scope: None,
             }),
             ..DawnsightMcpSnapshot::empty()
@@ -1367,6 +1374,7 @@ fn audio_marks_tool_returns_silence_window() {
             sent_at_ms: 11,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {

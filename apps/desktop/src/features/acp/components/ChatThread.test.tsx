@@ -754,7 +754,7 @@ describe("ChatThread save answer as note", () => {
     });
     return render(
       <QueryClientProvider client={client}>
-        <ChatThread turns={[turn]} components={makeDesktopSlots()} />
+        <ChatThread turns={[{ anchorMs: 192_000, evidenceMediaPath: "C:\\v\\a.mp4", ...turn }]} components={makeDesktopSlots()} />
       </QueryClientProvider>,
     );
   }
@@ -836,6 +836,23 @@ describe("ChatThread save answer as note", () => {
     expect(screen.queryByText("存为批注")).not.toBeInTheDocument();
   });
 
+  it("rejects a media switch after the confirmation was opened", async () => {
+    renderDoneTurn(makeTurn({ id: "old", status: "done", answer: "原片回答", anchorMs: 192_000 }));
+    fireEvent.click(screen.getByText("存为批注"));
+    const confirm = await screen.findByText("保存");
+    usePlayerStore.setState({ currentFile: "C:\\v\\b.mp4" });
+    fireEvent.click(confirm);
+    await screen.findByText("请先打开提问时的原视频");
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "notes_create")).toBe(false);
+  });
+
+  it("keeps legacy answers without a source read-only", async () => {
+    renderDoneTurn(makeTurn({ id: "legacy", status: "done", answer: "旧回答", evidenceMediaPath: undefined }));
+    fireEvent.click(screen.getByText("存为批注"));
+    await screen.findByText(/缺少原视频/);
+    expect(screen.queryByText("保存")).toBeNull();
+  });
+
   it("cancels the confirm without writing", async () => {
     renderDoneTurn(
       makeTurn({
@@ -897,7 +914,7 @@ describe("ChatThread save answer as note", () => {
     );
     fireEvent.click(screen.getByText("存为批注"));
     fireEvent.click(await screen.findByText("保存"));
-    await screen.findByText("请先打开视频");
+    await screen.findByText("请先打开提问时的原视频");
     expect(
       vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "notes_create"),
     ).toHaveLength(0);

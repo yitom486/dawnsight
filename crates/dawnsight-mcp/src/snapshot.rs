@@ -46,6 +46,8 @@ pub struct PromptAnchor {
     /// within this cap but can never expand beyond it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_spoiler_scope: Option<String>,
+    #[serde(default)]
+    pub evidence: crate::EvidenceScope,
 }
 
 /// Current-episode plot kept on disk for MCP; also inlined into the prompt
@@ -362,6 +364,7 @@ mod tests {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some("online:en".into()),
                 transcript_window_radius_sec: None,
+                evidence: Default::default(),
                 max_spoiler_scope: None,
             }),
             online: Some(OnlineMediaSnapshot {
@@ -452,6 +455,7 @@ mod tests {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some("embedded:2".into()),
                 transcript_window_radius_sec: None,
+                evidence: Default::default(),
                 max_spoiler_scope: None,
             }),
             current_episode: Some(CurrentEpisodeLite {

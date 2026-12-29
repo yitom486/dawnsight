@@ -1,3 +1,4 @@
+import type { QuestionFocus } from "./questionFocus";
 import type { VideoPromptContext } from "./types";
 
 export function fileNameFromPath(path: string): string {
@@ -35,18 +36,26 @@ export function buildVideoPromptContext(input: {
 /** Rebuild prompt context so every time-derived field uses the typing anchor. */
 export function buildAnchoredVideoPromptContext(input: {
   base?: VideoPromptContext;
-  anchorPositionMs: number;
+  focus: QuestionFocus;
   durationMs?: number;
 }): VideoPromptContext | undefined {
-  const mediaPath = input.base?.mediaPath?.trim();
+  const mediaPath = input.focus.mediaPath?.trim();
   if (!mediaPath) return undefined;
 
-  return buildVideoPromptContext({
+  const context = buildVideoPromptContext({
     mediaPath,
-    mediaTitle: input.base?.mediaTitle,
-    positionMs: input.anchorPositionMs,
+    mediaTitle: input.base?.mediaPath === mediaPath ? input.base.mediaTitle : undefined,
+    positionMs: input.focus.positionMs,
     durationMs: input.durationMs ?? input.base?.durationMs ?? undefined,
-    subtitleChoiceId: input.base?.subtitleChoiceId,
+    subtitleChoiceId: input.focus.subtitleChoiceId,
     transcriptWindowRadiusSec: input.base?.transcriptWindowRadiusSec,
   });
+  if (!context) return undefined;
+  return {
+    ...context,
+    mediaVersion: input.focus.mediaVersion ?? undefined,
+    selectedEndMs: input.focus.selectedEndMs,
+    subtitleDelayMs: input.focus.subtitleDelayMs,
+    audioStreamIndex: input.focus.audioStreamIndex ?? undefined,
+  };
 }

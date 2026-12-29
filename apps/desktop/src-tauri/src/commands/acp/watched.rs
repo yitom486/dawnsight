@@ -242,6 +242,11 @@ async fn run(
             sent_at_ms: snapshot.updated_at_ms,
             subtitle_choice_id: Some(q.subtitle_choice_id.clone()),
             transcript_window_radius_sec: None,
+            evidence: crate::mcp::EvidenceScope::new(
+                Some(file.version()),
+                s.subtitle_delay_ms,
+                None,
+            ),
             max_spoiler_scope: None,
         });
         snapshot.session = Some(SessionPolicy {
@@ -255,6 +260,7 @@ async fn run(
             let (current, _, revision, now) = active()?;
             if current != epoch
                 || revision != file
+                || now.subtitle_delay_ms != s.subtitle_delay_ms
                 || (q.mode == WatchMode::Strict && now.current_time_ms < position_ms)
             {
                 return Err(stale());

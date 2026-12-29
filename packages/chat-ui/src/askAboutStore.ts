@@ -1,8 +1,10 @@
 import { create } from "zustand";
+import type { QuestionFocus } from "./types";
 
 export type AskAboutRequest = {
   /** Media time the question is about (cue start / chapter start). */
   anchorMs: number;
+  selection?: Omit<QuestionFocus, "positionMs">;
   /** Prefilled editable draft (Chinese preset + quoted context). */
   text: string;
   nonce: number;
@@ -11,7 +13,7 @@ export type AskAboutRequest = {
 type AskAboutStore = {
   /** Pending shortcut-ask; consumed once by AcpPanel. Not persisted. */
   request: AskAboutRequest | null;
-  askAbout: (anchorMs: number, text: string) => void;
+  askAbout: (anchorMs: number, text: string, selection?: AskAboutRequest["selection"]) => void;
   consume: () => AskAboutRequest | null;
 };
 
@@ -19,9 +21,9 @@ let nonce = 0;
 
 export const useAskAboutStore = create<AskAboutStore>()((set, get) => ({
   request: null,
-  askAbout: (anchorMs, text) => {
+  askAbout: (anchorMs, text, selection) => {
     nonce += 1;
-    set({ request: { anchorMs, text, nonce } });
+    set({ request: { anchorMs, text, nonce, selection } });
   },
   consume: () => {
     const request = get().request;

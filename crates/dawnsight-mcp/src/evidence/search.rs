@@ -48,17 +48,25 @@ pub(super) fn run(
     cues: &[Cue],
     index: Option<&SearchIndex>,
     duration: Option<u64>,
+    scope: Option<&crate::PromptAnchor>,
     args: &SearchArgs,
     hit: impl FnMut(&Cue),
 ) -> Result<Value, String> {
+    let through = scope.map_or(u64::MAX, crate::PromptAnchor::raw_cue_limit_ms);
     if let Some(index) = index {
         let lines = &index.lines;
         let count = duration.map_or(lines.len(), |end| {
             lines.partition_point(|line| cues[line.source].start_ms < end)
         });
-        let source = |line: &Line| &cues[line.source];
+        // Overlapping subtitles need not be sorted by end. Filter before
+        // counting, paging and attaching neighbors, including on cache hits.
+        let visible: Vec<_> = lines[..count]
+            .iter()
+            .filter(|line| cues[line.source].end_ms <= through)
+            .collect();
+        let source = |line: &&Line| &cues[line.source];
         page(
-            &lines[..count],
+            &visible,
             source,
             |line, finder| {
                 let text = line
@@ -67,14 +75,19 @@ pub(super) fn run(
                     .unwrap_or_else(|| source(line).text.as_str());
                 finder.find(text.as_bytes()).is_some()
             },
+            scope,
             args,
             hit,
         )
     } else {
         page(
-            &ordered_cues(cues, duration),
+            &ordered_cues(cues, duration)
+                .into_iter()
+                .filter(|c| c.end_ms <= through)
+                .collect::<Vec<_>>(),
             |cue| *cue,
             |cue, finder| finder.find(cue.text.to_lowercase().as_bytes()).is_some(),
+            scope,
             args,
             hit,
         )
@@ -85,6 +98,7 @@ fn page<'a, T>(
     lines: &[T],
     source: impl Fn(&T) -> &'a Cue,
     contains: impl Fn(&T, &Finder<'_>) -> bool,
+    scope: Option<&crate::PromptAnchor>,
     args: &SearchArgs,
     mut hit: impl FnMut(&Cue),
 ) -> Result<Value, String> {
@@ -97,7 +111,7 @@ fn page<'a, T>(
     let finder = Finder::new(&needle);
     let mut total = 0;
     let mut matches = Vec::new();
-    let cite = |line: &T| cited_cue(source(line));
+    let cite = |line: &T| cited_cue(source(line), scope);
     for (i, line) in lines.iter().enumerate() {
         if !contains(line, &finder) {
             continue;
@@ -154,8 +168,10 @@ mod tests {
             };
             let read = |index| {
                 let mut hits = Vec::new();
-                let result =
-                    run(&cues, index, duration, &args, |cue| hits.push(cue.index)).unwrap();
+                let result = run(&cues, index, duration, None, &args, |cue| {
+                    hits.push(cue.index)
+                })
+                .unwrap();
                 let payload: Value =
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
                 (payload, hits)

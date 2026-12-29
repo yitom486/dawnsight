@@ -79,7 +79,7 @@ impl WatchedOffer {
         turn.watched = Some((mode, coverage));
         let mut cues = turn.cues()?;
         cues.retain(|c| {
-            turn.range(c.start_ms, c.end_ms).is_ok()
+            turn.cue_range(c.start_ms, c.end_ms).is_ok()
                 && !c.text.trim().is_empty()
                 && !crate::evidence::preview(&c.text).1
         });
@@ -138,7 +138,7 @@ impl WatchedOffer {
             .into_iter()
             .map(|key| {
                 let source = &self.turn.entries[key].citation;
-                json!([key, source.end_ms > self.turn.anchor_ms, source.quote])
+                json!([key, self.turn.cue_after_focus(source.end_ms), source.quote])
             })
             .collect();
         let input = json!({

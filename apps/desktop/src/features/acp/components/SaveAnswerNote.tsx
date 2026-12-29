@@ -69,8 +69,9 @@ function ConfirmSaveNote({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const queryClient = useQueryClient();
-  const store = usePlayerStore.getState();
-  const anchorMs = turn.anchorMs ?? store.currentTimeMs;
+  const anchorMs = turn.anchorMs;
+  const mediaPath = turn.evidenceMediaPath;
+  if (!mediaPath || anchorMs == null) return <span>缺少原视频或提问位置，无法保存</span>;
 
   return (
     <span className="inline-flex flex-wrap items-center gap-1 text-[11px]">
@@ -86,9 +87,8 @@ function ConfirmSaveNote({
         onClick={() => {
           void (async () => {
             const live = usePlayerStore.getState();
-            const mediaPath = live.currentFile;
-            if (!mediaPath) {
-              setError("请先打开视频");
+            if (live.currentFile !== mediaPath || (live.mediaVersion ?? undefined) !== turn.evidenceMediaVersion) {
+              setError("请先打开提问时的原视频");
               return;
             }
             setBusy(true);
@@ -96,7 +96,7 @@ function ConfirmSaveNote({
             try {
               await createNote({
                 mediaPath,
-                positionMs: turn.anchorMs ?? live.currentTimeMs,
+                positionMs: anchorMs,
                 body: turn.answer.trim(),
                 includeQuotes: false,
               });

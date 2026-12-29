@@ -227,11 +227,17 @@ impl WatchedOffer {
             cue
         };
         let (start, end) = (cue.start_ms, cue.end_ms);
+        let (left, right) = turn
+            .snapshot
+            .anchor
+            .as_ref()?
+            .evidence
+            .watched_span(start, end)?;
         let validate = || {
             !cancelled()
                 && turn.authorize(TOOL_TRANSCRIPT_WINDOW).is_ok()
-                && turn.range(start, end).is_ok()
-                && live(&turn.revision, start, end)
+                && turn.cue_range(start, end).is_ok()
+                && live(&turn.revision, left, right)
                 && turn.cues().is_ok_and(|cues| {
                     cues.iter()
                         .any(|c| c.start_ms == start && c.end_ms == end && c.text == cue.text)

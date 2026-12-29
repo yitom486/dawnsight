@@ -6,6 +6,7 @@ import { useAcpProfilesStore } from "@dawnsight/chat-ui/acpProfilesStore";
 import { useAcpSessionStore } from "@dawnsight/chat-ui/acpSessionStore";
 import { useAcpSettingsStore } from "@dawnsight/chat-ui/acpSettingsStore";
 import { flushChatRestore, resetChatStoreEphemeralState } from "../chatRestore";
+import { usePlayerStore } from "@/features/player";
 import { AcpPanel } from "./AcpPanel";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -23,6 +24,7 @@ const profiles = [
 
 beforeEach(() => {
   resetChatStoreEphemeralState();
+  usePlayerStore.setState({ currentFile: "/movie.mp4", status: "Paused", currentTimeMs: 26000 });
   useAcpProfilesStore.setState({ activeProfileId: "codex", profiles: [] });
   useAcpSessionStore.setState({ savedSessions: {} });
   useAcpSettingsStore.setState({ modelId: "", reasoningEffort: "" });
@@ -108,13 +110,49 @@ it("keeps dictation in the draft until the user edits and sends it as text", asy
   click("语音输入");
   await screen.findByLabelText("语音转写模型");
   click("开始录音");
-  fireEvent.click(await screen.findByText("停止并转写"));
+  const stop = await screen.findByText("停止并转写");
+  act(() => usePlayerStore.setState({ currentTimeMs: 45000 }));
+  fireEvent.click(stop);
   await waitFor(() => expect(input).toHaveValue("请解释这句"));
   expect(calls("acp_prompt")).toHaveLength(0);
   fireEvent.change(input, { target: { value: "请解释这句话。" } });
   click("发送");
   await waitFor(() => expect(calls("acp_prompt")).toHaveLength(1));
   const request = calls("acp_prompt")[0]?.[1];
-  expect(request).toMatchObject({ text: "请解释这句话。", profileId: "codex" });
+  expect(request).toMatchObject({ text: "请解释这句话。", profileId: "codex", context: { positionMs: 26000 } });
   expect(request).not.toHaveProperty("recording");
+});
+
+it("anchors audio-only questions when recording actually starts", async () => {
+  await screen.findByPlaceholderText(/输入问题/);
+  click("语音输入");
+  fireEvent.change(screen.getByLabelText("语音输入方式"), { target: { value: "audio" } });
+  click("开始录音");
+  const stop = await screen.findByText("停止录音");
+  act(() => usePlayerStore.setState({ currentTimeMs: 41000 }));
+  fireEvent.click(stop);
+  await screen.findByText(/未发送/);
+  click("发送原声");
+  await waitFor(() => expect(calls("acp_prompt")[0]?.[1]).toMatchObject({
+    context: { positionMs: 26000, mediaPath: "/movie.mp4" },
+  }));
+});
+
+it("keeps the ordinary draft intact while running a shortcut at its own position", async () => {
+  const input = await screen.findByPlaceholderText(/输入问题/);
+  fireEvent.change(input, { target: { value: "原问题" } });
+  act(() => usePlayerStore.setState({ currentTimeMs: 38000 }));
+  const toggle = screen.queryByRole("button", { name: "展开观剧助手" });
+  if (toggle) fireEvent.click(toggle);
+  click("本段总结");
+  await waitFor(() => expect(calls("acp_prompt")[0]?.[1]).toMatchObject({
+    taskId: "chapter_recap", context: { positionMs: 38000 },
+  }));
+  await screen.findByText("已收到");
+  expect(input).toHaveValue("原问题");
+  act(() => usePlayerStore.setState({ currentTimeMs: 59000 }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(calls("acp_prompt")[1]?.[1]).toMatchObject({
+    text: "原问题", context: { positionMs: 26000 },
+  }));
 });

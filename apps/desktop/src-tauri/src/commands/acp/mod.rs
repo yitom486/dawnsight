@@ -404,6 +404,14 @@ pub async fn acp_prompt(
                 }
             }
         }
+        if let (Some(anchor), Some(ctx)) = (snapshot.anchor.as_mut(), context.as_ref()) {
+            freeze_evidence(&app.state::<AppState>(), anchor, ctx)?;
+            if anchor.partial_episode() {
+                if let Some(episode) = snapshot.current_episode.as_mut() {
+                    episode.overview = None;
+                }
+            }
+        }
         if let Some(anchor) = snapshot.anchor.as_ref() {
             tracing::info!(
                 position_ms = anchor.position_ms,
@@ -749,6 +757,61 @@ fn format_timestamp_ms(ms: u64) -> String {
 }
 
 /// Per-turn: progress always. Episode plot only when media/episode switched.
+// The renderer supplies the subject, never an evidence ceiling. A selection
+// can only extend clip access after checking the active file and watch ledger.
+fn freeze_evidence(
+    state: &AppState,
+    anchor: &mut crate::mcp::PromptAnchor,
+    ctx: &VideoPromptContext,
+) -> Result<(), AcpError> {
+    use crate::state::watch::{media_key, open_library_database};
+    anchor.evidence = crate::mcp::EvidenceScope::new(
+        ctx.media_version.clone(),
+        ctx.subtitle_delay_ms,
+        ctx.audio_stream_index,
+    );
+    let stale = || AcpError::bad_request("原视频已变化，请重新确认提问位置");
+    if !anchor.media_matches() {
+        return Err(stale());
+    }
+    if ctx.media_version.is_none() && ctx.selected_end_ms.is_none() {
+        return Ok(());
+    }
+    let active = || {
+        state
+            .with_player(|p| {
+                Ok(p.local_media().and_then(|(_, media)| {
+                    let file = p.watch_revision()?;
+                    (media.playback_target() == anchor.media_path
+                        && ctx
+                            .media_version
+                            .as_ref()
+                            .is_none_or(|v| *v == file.version()))
+                    .then_some(file)
+                }))
+            })
+            .map_err(|_| stale())
+    };
+    let file = active()?;
+    if ctx.media_version.is_some() && file.is_none() {
+        return Err(stale());
+    }
+    if let (Some(end), Some(file)) = (ctx.selected_end_ms, file) {
+        state
+            .flush_watched()
+            .map_err(|_| AcpError::bad_request("无法保存观看记录，请重试"))?;
+        let coverage = open_library_database()
+            .map_err(|_| stale())?
+            .watched(&media_key(&file))
+            .map_err(|_| stale())?;
+        if active()?.as_ref() != Some(&file) || !anchor.media_matches() {
+            return Err(stale());
+        }
+        anchor.verify_selection(end, &coverage);
+    }
+    Ok(())
+}
+
 fn enrich_prompt_context(
     context: Option<VideoPromptContext>,
     snapshot: &dawnsight_mcp::DawnsightMcpSnapshot,

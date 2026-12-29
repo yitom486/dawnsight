@@ -51,6 +51,7 @@ export interface DawnsightTurnMeta {
   anchorMs?: number | null;
   shortcutTaskId?: ChatShortcutTaskId;
   evidenceMediaPath?: string;
+  evidenceMediaVersion?: string;
   annotationProposal?: VideoAnnotationProposal;
   annotationProposalSaved?: boolean;
   errorHint?: string;
@@ -74,6 +75,7 @@ export interface BeginTurnInput {
   anchorMs?: number | null;
   shortcutTaskId?: ChatShortcutTaskId;
   evidenceMediaPath?: string;
+  evidenceMediaVersion?: string;
   thinkingLevel: ThinkingLevel;
   idSeq: { n: number };
 }
@@ -391,6 +393,7 @@ export function createDawnsightChatSession(
       ...(meta.images?.length ? { images: meta.images } : {}),
       ...(meta.anchorMs !== undefined ? { anchorMs: meta.anchorMs } : {}),
       ...(meta.shortcutTaskId ? { shortcutTaskId: meta.shortcutTaskId } : {}),
+      ...(meta.evidenceMediaVersion ? { evidenceMediaVersion: meta.evidenceMediaVersion } : {}),
       ...(meta.evidenceMediaPath
         ? { evidenceMediaPath: meta.evidenceMediaPath }
         : {}),
@@ -461,6 +464,7 @@ export function createDawnsightChatSession(
         thinkingLevel: turn.showActivities ? "verbose" : "minimal",
         anchorMs: turn.anchorMs ?? null,
         shortcutTaskId: turn.shortcutTaskId,
+        evidenceMediaVersion: turn.evidenceMediaVersion,
         evidenceMediaPath: turn.evidenceMediaPath,
         annotationProposal: turn.annotationProposal,
         annotationProposalSaved: turn.annotationProposalSaved,
@@ -634,6 +638,7 @@ export function createDawnsightChatSession(
         thinkingLevel: input.thinkingLevel,
         anchorMs: input.anchorMs ?? null,
         shortcutTaskId: input.shortcutTaskId,
+        evidenceMediaVersion: input.evidenceMediaVersion,
         evidenceMediaPath: input.evidenceMediaPath,
         keepIds,
         rawThoughts: [],

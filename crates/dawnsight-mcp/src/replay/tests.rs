@@ -34,6 +34,7 @@ impl Fixture {
             sent_at_ms: 123,
             subtitle_choice_id: Some(format!("sidecar:{}", track.display())),
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: Some("full_series".into()),
         });
         snapshot.session = Some(SessionPolicy {
@@ -1133,4 +1134,57 @@ fn presented_frames_require_authorized_watched_media_and_recheck_after_read() {
         },
     );
     assert_eq!(result.err(), Some(Reason::MediaChanged));
+}
+
+#[test]
+fn selected_cue_extends_only_clip_evidence_after_exact_complete_watch_proof() {
+    let mut f = Fixture::new("selection-proof");
+    let mut db = dawnsight_library::Database::open_in_memory().unwrap();
+    db.record_playback([("a", false, 5_000, 6_500), ("hole", false, 5_000, 6_499)])
+        .unwrap();
+    let a = f.snapshot.anchor.as_mut().unwrap();
+    a.position_ms = 5_000;
+    a.max_spoiler_scope = None;
+    let covered = db.watched("a").unwrap();
+    assert!(!a.verify_selection(6_500, &db.watched("hole").unwrap()));
+    assert!(!a.verify_selection(6_400, &covered));
+    assert_eq!(a.clip_through_ms(), 5_000);
+    assert!(a.verify_selection(6_500, &covered));
+    assert_eq!((a.position_ms, a.clip_through_ms()), (5_000, 6_500));
+    let turn = f.turn();
+    assert!(turn.range(5_000, 6_500).is_ok());
+    assert_eq!(turn.range(5_000, 6_501), Err(Reason::BeyondAnchor));
+    let offer = ReplayOffer::prepare(&f.snapshot, &f.active).unwrap();
+    assert!(offer.hint.contains("5000="));
+    assert!(!offer.hint.contains("6900="));
+}
+
+#[test]
+fn delayed_cue_requires_both_source_and_display_coverage_in_each_mode() {
+    for delay in [-100, 100] {
+        let mut f = Fixture::new(&format!("shifted-{delay}"));
+        let a = f.snapshot.anchor.as_mut().unwrap();
+        a.evidence = crate::EvidenceScope::new(None, delay, None);
+        assert!(!watched_offer(&f, WatchMode::Strict)
+            .prompt()
+            .contains("签收单"));
+        assert!(!watched_offer(&f, WatchMode::Rewatch)
+            .prompt()
+            .contains("签收单"));
+    }
+}
+
+#[test]
+fn a_replacement_at_the_same_path_invalidates_the_frozen_subject() {
+    let mut f = Fixture::new("versioned");
+    let version = f.turn().revision.version();
+    let a = f.snapshot.anchor.as_mut().unwrap();
+    a.evidence = crate::EvidenceScope::new(Some(version), 0, None);
+    assert!(a.media_matches());
+    fs::write(&a.media_path, b"new file").unwrap();
+    assert!(!a.media_matches());
+    assert!(matches!(
+        ReplayTurn::freeze(&f.snapshot, &f.active, f.policy),
+        Err(Reason::MediaChanged)
+    ));
 }

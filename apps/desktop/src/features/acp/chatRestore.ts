@@ -1,3 +1,4 @@
+import { isQuestionFocus, type QuestionFocus } from "./questionFocus";
 import { errorMessage } from "@/lib/format";
 
 import { useChatSnapshotStore } from "./chatSnapshotStore";
@@ -88,6 +89,7 @@ export type ChatRestoreSnapshot = {
   /** null = 当时没打开任何媒体。 */
   cwd: string | null;
   draft: string;
+  draftFocus?: QuestionFocus;
   turns: ChatTurn[];
   updatedAtMs: number;
 };
@@ -102,6 +104,7 @@ export type ChatRestoreInput = {
   sessionId?: string;
   cwd: string | null;
   draft: string;
+  draftFocus?: QuestionFocus;
   turns: readonly ChatTurn[];
 };
 
@@ -175,6 +178,7 @@ function toSnapshot(input: ChatRestoreInput): ChatRestoreSnapshot {
       : {}),
     cwd: input.cwd,
     draft: input.draft.slice(0, MAX_TEXT_LENGTH),
+    ...(input.draft.trim() && input.draftFocus ? { draftFocus: input.draftFocus } : {}),
     turns: pruneChatTurns(input.turns),
     updatedAtMs: Date.now(),
   };
@@ -232,7 +236,7 @@ async function writeSnapshotToStore(
       profileId: profileKey,
       sessionId: entry.sessionId,
       cwd: entry.snapshot.cwd,
-      draft: entry.snapshot.draft,
+      draft: encodeDraft(entry.snapshot),
       turnsJson: JSON.stringify(entry.snapshot.turns),
     });
   } catch (error) {
@@ -417,6 +421,7 @@ function readRawSnapshot(key: string): ChatRestoreSnapshot | null {
         : {}),
       cwd: (record.cwd as string | null | undefined) ?? null,
       draft,
+      ...(isQuestionFocus(record.draftFocus) ? { draftFocus: record.draftFocus } : {}),
       turns,
       updatedAtMs:
         typeof record.updatedAtMs === "number" ? record.updatedAtMs : 0,
@@ -500,7 +505,7 @@ export async function fetchSnapshotFromStore(
     return null;
   }
   if (!dto || typeof dto !== "object") return null;
-  const draft = typeof dto.draft === "string" ? dto.draft : "";
+  const { draft, draftFocus } = decodeDraft(typeof dto.draft === "string" ? dto.draft : "");
   if (
     dto.cwd !== null &&
     dto.cwd !== undefined &&
@@ -526,6 +531,7 @@ export async function fetchSnapshotFromStore(
     ...(sessionKey ? { sessionId: sessionKey } : {}),
     cwd: (dto.cwd as string | null | undefined) ?? null,
     draft,
+    draftFocus,
     turns,
     updatedAtMs:
       typeof dto.updatedAtMs === "number" ? dto.updatedAtMs : 0,
@@ -669,7 +675,7 @@ export function backfillSnapshotToStore(
         profileId: key,
         sessionId,
         cwd: snapshot.cwd,
-        draft: snapshot.draft,
+        draft: encodeDraft(snapshot),
         turnsJson: JSON.stringify(snapshot.turns),
       });
     } catch (error) {
@@ -794,7 +800,7 @@ export async function migrateLegacyChatStoreOnce(): Promise<
         profileId: profileKey,
         sessionId,
         cwd: snapshot.cwd,
-        draft: snapshot.draft,
+        draft: encodeDraft(snapshot),
         turnsJson: JSON.stringify(snapshot.turns),
       });
     } catch {
@@ -824,4 +830,24 @@ export async function migrateLegacyChatStoreOnce(): Promise<
     // 备层标记写失败不翻盘：DB 已是真相，下次 hydrate 照读 DB。
   }
   return "migrated";
+}
+
+// The SQLite draft column predates focus. Plain text remains readable and
+// intentionally unbound. Escape the prefix when a user types it literally.
+const DRAFT_PREFIX = "Dawnsight:draft:1:";
+function encodeDraft({ draft, draftFocus }: ChatRestoreSnapshot) {
+  return draftFocus || draft.startsWith(DRAFT_PREFIX)
+    ? DRAFT_PREFIX + JSON.stringify({ draft, draftFocus }) : draft;
+}
+
+function decodeDraft(value: string): Pick<ChatRestoreSnapshot, "draft" | "draftFocus"> {
+  if (value.startsWith(DRAFT_PREFIX)) {
+    try {
+      const parsed = JSON.parse(value.slice(DRAFT_PREFIX.length));
+      if (typeof parsed?.draft === "string") {
+        return { draft: parsed.draft, draftFocus: isQuestionFocus(parsed.draftFocus) ? parsed.draftFocus : undefined };
+      }
+    } catch { /* legacy plain text */ }
+  }
+  return { draft: value };
 }

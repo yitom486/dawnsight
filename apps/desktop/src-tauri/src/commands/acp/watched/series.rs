@@ -229,6 +229,7 @@ pub(super) fn prepare(
             let path = file.canonical.to_str().ok_or_else(invalid)?.to_owned();
             snapshot.session.as_mut().ok_or_else(invalid)?.media_path = Some(path.clone());
             a.media_path = path;
+            a.evidence = crate::mcp::EvidenceScope::new(Some(file.version()), 0, None);
             a.duration_ms = Some(duration);
             a.position_ms = if ep < current { duration } else { 0 };
             a.subtitle_choice_id = Some(choice.id);
