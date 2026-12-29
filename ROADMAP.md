@@ -18,7 +18,7 @@
 
 优先让用户从回答中核对本地原片，按实际观看范围查找台词，并在回看后继续看剧。后续推进语义时间轴、可持续交互的 GenUI、主动开启的陪看、多模态搜索和个人视频知识库。详见 [AI 原生播放器计划与验收条件](docs/ai-native-video-player.md)。
 
-## 版本计划（2026-12-28 更新）
+## 版本计划（2026-12-29 更新）
 
 | 版本 | 状态 | 范围 |
 | --- | --- | --- |
@@ -31,6 +31,7 @@
 | [0.5.5](https://github.com/yitom486/dawnsight/releases/tag/v0.5.5) | 已发布 | 进程内 Rust Turnforge 引擎替换 Bun sidecar、安装包瘦身、Montree Chat 0.5.1 与全平台新 Logo |
 | [0.6.0](https://github.com/yitom486/dawnsight/releases/tag/v0.6.0) | Windows、Linux 已发布 | Alhazen 原生播放、H.264 与 H.265 软件解码回退、播放器新布局、原片预览及 MCP 取证优化 |
 | [0.6.1](https://github.com/yitom486/dawnsight/releases/tag/v0.6.1) | 已发布 | 陪看追问、语音输入与试听、多助手切换、自由对话、MP4 字幕及 macOS 小尺寸 VP9 首帧修复 |
+| **0.6.2** | 发布验证中 | 长视频定位与连续截帧提速、可选画面缓存与 CPU 取图、自适应播放栏及对话与设置简化 |
 | **0.7.0** | 计划中 | 网盘、WebDAV 与云端 NAS 播放 |
 
 跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。
