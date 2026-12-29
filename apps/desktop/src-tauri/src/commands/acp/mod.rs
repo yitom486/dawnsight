@@ -405,7 +405,12 @@ pub async fn acp_prompt(
             }
         }
         if let (Some(anchor), Some(ctx)) = (snapshot.anchor.as_mut(), context.as_ref()) {
-            freeze_evidence(&app.state::<AppState>(), anchor, ctx)?;
+            freeze_evidence(
+                &app.state::<AppState>(),
+                anchor,
+                ctx,
+                settings.spoiler_preset,
+            )?;
             if anchor.partial_episode() {
                 if let Some(episode) = snapshot.current_episode.as_mut() {
                     episode.overview = None;
@@ -484,6 +489,12 @@ pub async fn acp_prompt(
                 crate::acp::model::validate_prompt_images(&images)?;
                 prompt
             };
+            // This turn may be more restrictive than earlier conversation history.
+            // Send the actual deadline even when no context tool is needed.
+            if let Some(anchor) = snapshot.anchor.as_ref() {
+                let at = prompt_text.find('\n').unwrap_or(prompt_text.len());
+                prompt_text.insert_str(at, &chat_read_boundary(anchor));
+            }
             let chat_profile =
                 crate::acp::AcpService::resolve_profile(&profiles, profile_id.as_deref())?
                     .id
@@ -678,6 +689,17 @@ fn run_shortcut_with_validation(
     }
 }
 
+fn chat_read_boundary(anchor: &dawnsight_mcp::PromptAnchor) -> String {
+    match anchor.max_spoiler_scope.as_deref() {
+        Some("full_series") => "｜本轮可查全剧".into(),
+        Some("up_to_episode") => "｜本轮可查至本集结束".into(),
+        _ => format!(
+            "｜本轮可查至本集 {}，勿引用范围外的历史剧情",
+            format_timestamp_ms(anchor.preview_through_ms())
+        ),
+    }
+}
+
 /// Fold the enriched video context into plain prompt text.
 ///
 /// The sidecar engine takes text + image blocks (no structured context
@@ -762,6 +784,7 @@ fn freeze_evidence(
     state: &AppState,
     anchor: &mut crate::mcp::PromptAnchor,
     ctx: &VideoPromptContext,
+    preset: dawnsight_mcp::ChatSpoilerPreset,
 ) -> Result<(), AcpError> {
     use crate::state::watch::{media_key, open_library_database};
     anchor.evidence = crate::mcp::EvidenceScope::new(
@@ -769,6 +792,7 @@ fn freeze_evidence(
         ctx.subtitle_delay_ms,
         ctx.audio_stream_index,
     );
+    anchor.apply_chat_spoiler_preset(preset);
     let stale = || AcpError::bad_request("原视频已变化，请重新确认提问位置");
     if !anchor.media_matches() {
         return Err(stale());

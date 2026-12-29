@@ -101,6 +101,36 @@ fn seek_snapshot() -> DawnsightMcpSnapshot {
     }
 }
 
+#[test]
+fn chat_preset_caps_reading_without_broadening_clips_or_writes() {
+    use crate::ChatSpoilerPreset::*;
+    let mut a = seek_snapshot().anchor.unwrap();
+    for (preset, extra) in [
+        (NoPreview, 0),
+        (Strict, 30_000),
+        (Standard, 240_000),
+        (Relaxed, 600_000),
+        (Episode, u64::MAX),
+        (Series, u64::MAX),
+    ] {
+        a.duration_ms = None;
+        a.apply_chat_spoiler_preset(preset);
+        assert_eq!(a.preview_through_ms(), 10_000u64.saturating_add(extra));
+        assert_eq!(a.clip_through_ms(), 10_000);
+        assert_eq!(a.story_write_cutoff_ms(), 10_000 + extra.min(240_000));
+        a.duration_ms = Some(24_000);
+        assert_eq!(a.preview_through_ms(), 10_000 + extra.min(14_000));
+        let roundtrip: PromptAnchor =
+            serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+        assert_eq!(roundtrip.preview_through_ms(), a.preview_through_ms());
+    }
+    a.position_ms = u64::MAX - 1;
+    a.duration_ms = Some(0);
+    a.apply_chat_spoiler_preset(Strict);
+    assert_eq!(a.preview_through_ms(), u64::MAX);
+    assert!(a.max_spoiler_scope.is_none());
+}
+
 struct RestoreContext(Option<std::ffi::OsString>);
 impl Drop for RestoreContext {
     fn drop(&mut self) {
@@ -453,8 +483,35 @@ fn entity_timeline_enforces_spoiler_scope_and_uses_fts5_index_across_sidecars() 
     assert_eq!(clamped_payload["scopeClamped"], json!(true));
     assert_eq!(clamped_payload["entities"][0]["episodeCount"], json!(1));
 
+    // The same FTS index must honor a change of read ceiling in both directions.
+    for (preset, count) in [
+        (crate::ChatSpoilerPreset::Relaxed, 3),
+        (crate::ChatSpoilerPreset::Strict, 1),
+    ] {
+        snapshot
+            .anchor
+            .as_mut()
+            .unwrap()
+            .apply_chat_spoiler_preset(preset);
+        let response = entity_timeline(
+            &snapshot,
+            None,
+            &json!({"names":["吴贞喜"],"scope":"full_series"}),
+        )
+        .unwrap();
+        let data: Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(data["scopeClamped"], true);
+        assert_eq!(data["entities"][0]["episodeCount"], 1);
+        assert_eq!(data["entities"][0]["episodes"][0]["occurrences"], count);
+    }
+
     // Once host explicitly authorizes full_series on the frozen snapshot, full_series spans both episodes.
-    snapshot.anchor.as_mut().expect("anchor").max_spoiler_scope = Some("full_series".into());
+    snapshot
+        .anchor
+        .as_mut()
+        .unwrap()
+        .apply_chat_spoiler_preset(crate::ChatSpoilerPreset::Series);
     let full_res = entity_timeline(
         &snapshot,
         None,

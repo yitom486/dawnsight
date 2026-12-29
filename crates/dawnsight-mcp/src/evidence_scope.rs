@@ -6,12 +6,29 @@ use dawnsight_library::{spoiler_cutoff_ms, WatchCoverage};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Desktop preference for normal chat. Only the host can translate it into
+/// the frozen scope. A tool argument cannot supply or update this setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatSpoilerPreset {
+    NoPreview,
+    Strict,
+    #[default]
+    Standard,
+    Relaxed,
+    Episode,
+    Series,
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EvidenceScope {
     pub media_version: Option<String>,
     pub subtitle_delay_ms: i32,
     pub audio_stream_index: Option<u32>,
+    // Missing in previous snapshots. Zero explicitly means no preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lookahead_ms: Option<u64>,
     // Only the native host can extend a clip beyond the focus, and only
     // for an exact, fully watched cue from the active track.
     selected_end_ms: Option<u64>,
@@ -23,6 +40,7 @@ impl EvidenceScope {
             media_version: version,
             subtitle_delay_ms: delay,
             audio_stream_index: audio,
+            lookahead_ms: None,
             selected_end_ms: None,
         }
     }
@@ -48,8 +66,36 @@ impl EvidenceScope {
 }
 
 impl PromptAnchor {
+    /// Resolve a user choice once, before verifying a selected cue. Never use
+    /// this on a watched, workshop or chapter-task snapshot.
+    pub fn apply_chat_spoiler_preset(&mut self, preset: ChatSpoilerPreset) {
+        use ChatSpoilerPreset::*;
+        let (lookahead, scope) = match preset {
+            NoPreview => (Some(0), None),
+            Strict => (Some(30_000), None),
+            Standard => (None, None),
+            Relaxed => (Some(600_000), None),
+            Episode => (None, Some("up_to_episode")),
+            Series => (None, Some("full_series")),
+        };
+        self.evidence.lookahead_ms = lookahead;
+        self.evidence.selected_end_ms = None;
+        self.max_spoiler_scope = scope.map(str::to_owned);
+    }
+
     pub fn focus_cutoff_ms(&self) -> u64 {
-        spoiler_cutoff_ms(self.position_ms, self.duration_ms)
+        let Some(extra) = self.evidence.lookahead_ms else {
+            return spoiler_cutoff_ms(self.position_ms, self.duration_ms);
+        };
+        self.position_ms
+            .saturating_add(extra)
+            .min(self.duration_ms.filter(|v| *v > 0).unwrap_or(u64::MAX))
+    }
+
+    /// Loosening read access never expands permission to write story memory.
+    pub(crate) fn story_write_cutoff_ms(&self) -> u64 {
+        self.focus_cutoff_ms()
+            .min(spoiler_cutoff_ms(self.position_ms, self.duration_ms))
     }
 
     pub fn preview_through_ms(&self) -> u64 {

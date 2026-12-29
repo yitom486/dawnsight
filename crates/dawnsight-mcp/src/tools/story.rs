@@ -1103,9 +1103,8 @@ pub(super) fn record_story_memory(
 
     let anchor_season = resolved.season;
     let anchor_episode = resolved.episode;
-    let anchor_cutoff_ms = anchor.focus_cutoff_ms();
-    // Write ceiling can never exceed UpToEpisode (for chapter tasks with episode/full_media
-    // boundary) or UpToAnchor (+4 min within-episode grace for normal chat).
+    let anchor_cutoff_ms = anchor.story_write_cutoff_ms();
+    // Broader read presets do not grant new write privileges.
     let write_ceiling = if chapter_task.is_some() {
         match host_max_spoiler_scope_with_coords(
             anchor,

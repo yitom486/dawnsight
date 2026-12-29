@@ -69,7 +69,9 @@ pub(super) fn library_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, 
         Some(cache) => Cow::Borrowed(cache),
         None => Cow::Owned(series_cache_from_context(&full)),
     };
-    if anchor.partial_episode() {
+    // An episode can be fully visible without granting a series-wide synopsis.
+    let full_series = anchor.max_spoiler_scope.as_deref() == Some("full_series");
+    if !full_series {
         series.to_mut().synopsis = None;
         series.to_mut().characters = None;
     }
@@ -85,7 +87,7 @@ pub(super) fn library_context(snapshot: &DawnsightMcpSnapshot) -> Result<Value, 
         series_from_cache: snapshot.library.is_some(),
         series,
         episode,
-        merged: full.merged.filter(|_| !anchor.partial_episode()),
+        merged: full.merged.filter(|_| full_series),
     };
     text_result(&payload)
 }

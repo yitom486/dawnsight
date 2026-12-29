@@ -46,6 +46,9 @@ pub struct AcpClientSettings {
     pub thinking_level: ThinkingLevel,
     #[serde(default = "default_agent_mode")]
     pub agent_mode: String,
+    /// Applied only to normal chat at dispatch, including queued prompts.
+    #[serde(default)]
+    pub spoiler_preset: dawnsight_mcp::ChatSpoilerPreset,
     #[serde(default)]
     pub vision_capable: bool,
     #[serde(default)]
@@ -84,6 +87,7 @@ impl Default for AcpClientSettings {
             permission_mode: default_permission_mode(),
             thinking_level: default_thinking_level(),
             agent_mode: default_agent_mode(),
+            spoiler_preset: Default::default(),
             vision_capable: true,
             allow_video_clips: None,
             code_mode: CodeModePreference::Auto,
@@ -108,6 +112,31 @@ fn default_agent_mode() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spoiler_settings_accept_only_named_presets_and_default_to_standard() {
+        use dawnsight_mcp::ChatSpoilerPreset;
+        let old: AcpClientSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.spoiler_preset, ChatSpoilerPreset::Standard);
+        for name in [
+            "noPreview",
+            "strict",
+            "standard",
+            "relaxed",
+            "episode",
+            "series",
+        ] {
+            let settings: AcpClientSettings =
+                serde_json::from_value(serde_json::json!({"spoilerPreset": name})).unwrap();
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["spoilerPreset"],
+                name
+            );
+        }
+        assert!(
+            serde_json::from_str::<AcpClientSettings>(r#"{"spoilerPreset":"unbounded"}"#).is_err()
+        );
+    }
 
     #[test]
     fn model_selection_skips_empty_model_id() {

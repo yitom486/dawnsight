@@ -1149,6 +1149,10 @@ fn selected_cue_extends_only_clip_evidence_after_exact_complete_watch_proof() {
     assert!(!a.verify_selection(6_500, &db.watched("hole").unwrap()));
     assert!(!a.verify_selection(6_400, &covered));
     assert_eq!(a.clip_through_ms(), 5_000);
+    a.apply_chat_spoiler_preset(crate::ChatSpoilerPreset::NoPreview);
+    assert!(!a.verify_selection(6_500, &covered));
+    assert_eq!(a.clip_through_ms(), 5_000);
+    a.apply_chat_spoiler_preset(crate::ChatSpoilerPreset::Standard);
     assert!(a.verify_selection(6_500, &covered));
     assert_eq!((a.position_ms, a.clip_through_ms()), (5_000, 6_500));
     let turn = f.turn();

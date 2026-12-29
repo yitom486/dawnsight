@@ -70,6 +70,24 @@ describe("AI 与自动化", () => {
     expect(invoke.mock.calls.every(([command]) => command === "acp_status")).toBe(true);
   });
 
+  it("offers six chat spoiler presets without granting clip access or connecting an agent", async () => {
+    const user = userEvent.setup();
+    invoke.mockResolvedValue(status);
+    useAcpSettingsStore.getState().patchSettings({ visionCapable: false, allowVideoClips: false });
+    renderSettings();
+    const choice = await screen.findByLabelText("普通问答防剧透范围");
+    expect(choice).toHaveValue("standard");
+    expect(choice.querySelectorAll("option")).toHaveLength(6);
+    for (const spoilerPreset of ["noPreview", "strict", "standard", "relaxed", "episode", "series"]) {
+      await user.selectOptions(choice, spoilerPreset);
+      expect(useAcpSettingsStore.getState()).toMatchObject({
+        spoilerPreset, visionCapable: false, allowVideoClips: false, transcriptWindowPreset: "standard",
+      });
+    }
+    expect(choice).toHaveAccessibleDescription(/后续剧集.*已排队/);
+    expect(invoke.mock.calls.every(([command]) => command === "acp_status")).toBe(true);
+  });
+
   it("shows a retry without exposing technical details when reading settings fails", async () => {
     const user = userEvent.setup();
     invoke.mockRejectedValueOnce({

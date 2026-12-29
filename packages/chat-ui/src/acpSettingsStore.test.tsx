@@ -13,6 +13,7 @@ beforeEach(() => {
     allowVideoClips: true,
     modelId: "",
     reasoningEffort: "",
+    spoilerPreset: "standard",
     transcriptWindowPreset: "standard",
   });
 });
@@ -72,6 +73,20 @@ describe("useAcpSettingsStore", () => {
     expect(transcriptWindowRadiusSec("compact")).toBe(15);
     expect(transcriptWindowRadiusSec("standard")).toBe(30);
     expect(transcriptWindowRadiusSec("expanded")).toBe(60);
+  });
+
+  it("persists the read ceiling separately from the transcript radius and freezes each submission", () => {
+    const { getState } = useAcpSettingsStore;
+    expect(useAcpSettingsStore.getInitialState().spoilerPreset).toBe("standard");
+    getState().patchSettings({ spoilerPreset: "noPreview", transcriptWindowPreset: "expanded" });
+    const queued = clientSettingsFromStore(getState());
+    getState().patchSettings({ spoilerPreset: "series" });
+    getState().patchSettings({ modelId: "next" });
+    expect(queued).toMatchObject({ spoilerPreset: "noPreview", transcriptWindowPreset: "expanded" });
+    const persisted = JSON.parse(localStorage.getItem("dawnsight-acp-settings")!).state;
+    expect(mergeAcpSettings(persisted, getState()).spoilerPreset).toBe("series");
+    expect(mergeAcpSettings({}, getState()).spoilerPreset).toBe("standard");
+    expect(mergeAcpSettings({ spoilerPreset: "unknown" }, getState()).spoilerPreset).toBe("standard");
   });
 
   it("keeps the normalized preset when a partial patch omits it", () => {

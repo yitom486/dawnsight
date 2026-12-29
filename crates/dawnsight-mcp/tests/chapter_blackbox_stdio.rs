@@ -4711,6 +4711,91 @@ fn host_display_flag_only_omits_duplicate_chat_guidance() {
 }
 
 #[test]
+fn chat_presets_bound_cached_search_and_future_episodes_per_turn() {
+    use dawnsight_mcp::ChatSpoilerPreset::*;
+    let f = fixture("spoiler-presets");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "spoiler_presets",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let sidecar = Path::new(&f.context.media_path).with_extension("srt");
+    fs::write(
+        &sidecar,
+        concat!(
+            "1\n00:00:01,000 --> 00:00:02,000\nline one\n\n",
+            "2\n00:00:31,000 --> 00:00:32,000\nline two\n\n",
+            "3\n00:04:01,000 --> 00:04:02,000\nline three\n\n",
+            "4\n00:10:01,000 --> 00:10:02,000\nline four\n\n",
+            "5\n00:10:02,000 --> 00:10:02,001\nline five\n",
+        ),
+    )
+    .unwrap();
+    publish_chat_turn(&f, 0, |_| {});
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let list = chat.initialize(&mut log);
+    let playback = "dawnsight_get_playback_context";
+    let search = "dawnsight_search_transcript";
+    let index = "dawnsight_get_episode_index";
+    let window = "dawnsight_get_transcript_window";
+    let library = "dawnsight_get_library_context";
+    for name in [playback, search, index, window, library] {
+        assert!(list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == name));
+    }
+    // Narrow again on the very same process and cached track.
+    for (i, (preset, cutoff, count, episodes)) in [
+        (Standard, 242_000, 3, 1),
+        (Relaxed, 602_000, 4, 1),
+        (Series, 900_000, 5, 2),
+        (Episode, 900_000, 5, 1),
+        (Strict, 32_000, 2, 1),
+        (NoPreview, 2_000, 1, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        publish_chat_turn(&f, i as u32 + 1, |a| {
+            a.duration_ms = Some(900_000);
+            a.subtitle_choice_id = Some(format!("sidecar:{}", sidecar.display()));
+            a.apply_chat_spoiler_preset(preset);
+        });
+        let ctx = text_payload(&chat.call(playback, json!({}), "preset_context", &mut log));
+        assert_eq!(ctx["previewThroughMs"], cutoff);
+        assert_eq!(ctx["clipThroughMs"], 2000);
+        let page =
+            text_payload(&chat.call(search, json!({"query": "line"}), "preset_search", &mut log));
+        assert_eq!(page["totalMatches"], count);
+        let visible = text_payload(&chat.call(index, json!({}), "preset_index", &mut log));
+        assert_eq!(visible["episodes"].as_array().unwrap().len(), episodes);
+        let metadata = text_payload(&chat.call(library, json!({}), "preset_metadata", &mut log));
+        assert_eq!(metadata["series"]["synopsis"].is_string(), preset == Series);
+        assert_eq!(
+            metadata["episode"]["overview"].is_string(),
+            matches!(preset, Episode | Series)
+        );
+        if preset != Series {
+            assert!(metadata["merged"].is_null());
+        }
+        if cutoff < 900_000 {
+            let denied = chat.call(
+                window,
+                json!({"centerMs":cutoff + 1, "spoilerPreset":"series"}),
+                "preset_denied",
+                &mut log,
+            );
+            assert!(is_tool_error(&denied));
+        }
+    }
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
 fn chat_preview_ceiling_precedes_search_context_paging_and_frame_decode() {
     let f = fixture("preview-ceiling");
     let mut log = JsonlLog::new(
