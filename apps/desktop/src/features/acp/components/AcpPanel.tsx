@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type SetStateAction,
 } from "react";
 
@@ -22,7 +23,6 @@ import {
   seedProposalBindingsFromTurns,
   type ProposalBindings,
 } from "@/features/notes/annotationTurnState";
-import { Button } from "@dawnsight/ui/button";
 import { usePlayerStore } from "@/features/player";
 import { errorMessage, formatTime } from "@/lib/format";
 import { notesKey, storyArchiveRootKey } from "@dawnsight/query-keys";
@@ -263,7 +263,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
 }) {
   const queryClient = useQueryClient();
   const currentFile = usePlayerStore((s) => s.currentFile);
-  const visualEnabled = useAcpSettingsStore((s) => s.visionCapable && s.allowVideoClips !== false);
+  const visualEnabled = useAcpSettingsStore((s) => s.visionCapable === true && s.allowVideoClips !== false);
   const canSample = usePlayerStore((s) =>
     !s.isSeeking && !s.replay && (s.status === "Playing" || s.status === "Paused") && s.durationMs > 0,
   );
@@ -282,7 +282,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
   const setAcpResponding = useChatUiStore((s) => s.setAcpResponding);
 
   const statusQuery = useQuery({
-    queryKey: ["acp-status", activeProfileId, profilesSig],
+    queryKey: acpQueryKeys.status(activeProfileId, profilesSig),
     queryFn: () => {
       const state = useAcpProfilesStore.getState();
       return getAcpStatus(
@@ -1332,34 +1332,33 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     });
   };
 
-  // 常驻会话真相：只反映后端最后一次 sessionSaved / 本地同线程续接，
-  // 不依赖有没有人在等通知。恢复成功失败、是否新建，在这里一眼可见。
-  const sessionResolutionText =
-    connection.connectionState === "connected" && connection.lastSessionResolution
-      ? connection.lastSessionResolution.outcome === "resumed"
-        ? "已恢复上次对话记忆"
-        : connection.lastSessionResolution.outcome === "fresh"
-          ? "新对话"
-          : "旧记忆不可用，已建新对话"
-      : null;
-
-  const statusLine = statusQuery.isLoading
+  // 成功信息移到对话详情，恢复异常仍直接显示。
+  const resolution = connection.lastSessionResolution?.outcome;
+  const resumeFailed = resolution && resolution !== "resumed" && resolution !== "fresh";
+  const connected = connection.connectionState === "connected";
+  const sessionInfo = connected
+    ? [
+        sessionCwd && `工作目录：${sessionCwd}`,
+        dawnsightToolCalls > 0 && `Dawnsight 工具已调用 ${dawnsightToolCalls} 次`,
+      ].filter(Boolean).join(" · ")
+    : null;
+  const sessionBanner = resumeFailed
     ? null
-    : busy
-      ? promptQueue.length > 0
+    : connection.sessionBanner ?? (connected && resolution === "resumed" ? "已恢复上次对话记忆" : null);
+
+  const statusLine = statusQuery.isLoading || connection.connectionState === "connecting"
+    ? null
+    : promptQueue.length > 0
+      ? busy
         ? `回合进行中…（已排队 ${promptQueue.length} 条）`
-        : "回合进行中…"
-      : promptQueue.length > 0
-        ? promptQueue[0]?.scope.media !== currentFile
+        : promptQueue[0]?.scope.media !== currentFile
           ? "排队已暂停，请回到原视频或移除排队消息"
           : `排队 ${promptQueue.length} 条，即将发送…`
-        : connection.connectionState === "connected" && sessionCwd
-        ? `工作目录：${sessionCwd}${sessionResolutionText ? ` · ${sessionResolutionText}` : ""}${dawnsightToolCalls > 0 ? ` · Dawnsight 工具已调用 ${dawnsightToolCalls} 次` : ""}`
-        : connection.connectionState === "connecting"
-          ? null
-          : hasSavedSession
-            ? "已记住该对话的 AI 记忆，下次连接将自动尝试恢复"
-            : (statusQuery.data?.message ?? null);
+      : connected
+        ? null
+        : hasSavedSession
+          ? "已记住该对话的 AI 记忆，下次连接将自动尝试恢复"
+          : (statusQuery.data?.message ?? null);
 
   // `@yitom/chat-ui` `ChatMessageList` 业务槽：身份稳定的回调 + 纯渲染分支。slots 在输入/
   // 流式期间保持同一引用，避免旧 turn 跟随每次 token 更新重渲染
@@ -1474,14 +1473,14 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     </>
   );
 
-  const bannerNode = connection.sessionBanner ? (
+  const bannerNode = resumeFailed && connection.sessionBanner ? (
     <p className="px-3 pb-1 pt-3 text-center text-[11px] text-muted-foreground">
       {connection.sessionBanner}
     </p>
   ) : null;
 
   const composerNode = (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {questions.map((question) => (
         <AcpQuestionCard profileId={activeProfileId} key={question.requestId} question={question} onDone={dismissQuestion} />
       ))}
@@ -1498,32 +1497,11 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
           {connection.progress}
         </p>
       ) : null}
-      {visualEnabled && localEvidenceSource(videoContext?.mediaPath) && (
-        <div className="flex flex-wrap gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 text-xs"
-            disabled={!visualReady}
-            title="将最近连续看过的最多 4 秒画面按顺序抽成 4 张图片，连同输入框里的问题发给当前 Agent"
-            onClick={() => sendVisual()}
-          >
-            分析刚才画面 · 发送 4 帧
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 text-xs"
-            disabled={!visualReady}
-            title="在本集前两分钟的已看画面中查找相似片段。找到后，较早和刚才各取 2 张，连同问题发给当前 Agent"
-            onClick={() => sendVisual(true)}
-          >
-            找相似画面 · 发送 4 帧
-          </Button>
-        </div>
-      )}
       <VoiceComposer
         active={visible}
+        visual={visualEnabled && localEvidenceSource(videoContext?.mediaPath)
+          ? { ready: visualReady, onSend: sendVisual }
+          : undefined}
         scopeKey={JSON.stringify([activeProfileId, live?.liveSessionId, savedSession?.sessionId, currentFile, selectedModel, liveModel, viewportEpoch])}
         nativeAudio={nativeAudio}
         onSendAudio={sendAudio}
@@ -1533,14 +1511,14 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
         busy={composerBusy}
         placeholder={
           !available
-            ? "请展开下方 Agent 设置并配置可用的 Agent"
+            ? "请在「更多」中配置 Agent"
             : connection.newChatPending || connection.connectionState === "connecting"
               ? "正在连接 Agent…"
               : connection.connectionState === "error"
                 ? "连接失败，请点击上方「重连」"
                 : connection.connectionState === "idle"
-                  ? "Agent 未连接，请点击上方「重连」"
-                  : "输入问题（Enter 发送，Shift+Enter 换行）"
+                  ? "未连接，点上方「重连」"
+                  : "输入问题，Shift+Enter 换行"
         }
         onChange={onDraftChange}
         queue={promptQueue}
@@ -1580,13 +1558,25 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     );
   }
 
-  return (
-    <ChatShell data-chat-shell={listKey}>
+  const renderChatHeader =
+    (companionTrigger: ReactNode) => (
       <div className="sticky top-0 z-20 shrink-0 bg-card">
         <ChatColumn className="shrink-0 bg-card">
           <ChatToolbar
             agentLabel={agentLabel}
             chatTitle={chatTitle}
+            sessionInfo={sessionInfo}
+            sessionBanner={sessionBanner}
+            companionTrigger={companionTrigger}
+            renderSettings={(onClose) => (
+              <AgentSettingsPanel
+                status={statusQuery.data}
+                busy={composerBusy || waitingForSessionOptions}
+                sessionConnected={connected}
+                sessionCwd={sessionCwd}
+                onClose={onClose}
+              />
+            )}
             connectionState={connection.connectionState}
             profiles={statusQuery.data?.profiles}
             activeProfileId={activeProfileId}
@@ -1599,7 +1589,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
             loading={statusQuery.isLoading}
             busy={composerBusy}
             quotaBadge={
-              connection.connectionState === "connected" &&
+              connected &&
               savedSession?.profileId === activeProfileId ? (
                 <AcpQuotaBadge
                   profileId={activeProfileId}
@@ -1646,16 +1636,15 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
           />
         </ChatColumn>
       </div>
+    );
 
+  return (
+    <ChatShell data-chat-shell={listKey}>
       <CompanionHeaderPanel
+        renderHeader={renderChatHeader}
         onSelectTask={selectCompanionTask}
         onAssistantAction={onAssistantAction}
-        quickActionsDisabled={
-          !currentFile ||
-          !available ||
-          connection.connectionState !== "connected" ||
-          composerBusy
-        }
+        quickActionsDisabled={!currentFile || !available || !connected || composerBusy}
       />
 
       <div
@@ -1680,13 +1669,6 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
           components={slots}
         />
       </div>
-
-      <AgentSettingsPanel
-        status={statusQuery.data}
-        busy={composerBusy || waitingForSessionOptions}
-        sessionConnected={connection.connectionState === "connected"}
-        sessionCwd={sessionCwd}
-      />
     </ChatShell>
   );
 }

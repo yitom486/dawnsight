@@ -28,7 +28,7 @@ describe("windowed player controls", () => {
       underlay: true,
       durationMs: 100_000,
     });
-    const { container } = render(<PlayerBar />);
+    const { container } = render(<PlayerBar onOpenOnline={vi.fn()} />);
     return {
       area: container,
       bar: screen.getByRole("group", { name: "播放控制" }),
@@ -100,7 +100,56 @@ describe("windowed player controls", () => {
     expect(screen.getByPlaceholderText("搜索倍速")).toBeInTheDocument();
   });
 
-  it("reserves space for panel layouts, child windows, replay and errors", () => {
+  it("keeps the bar on the picture with chat, reading and paired panels open", () => {
+    vi.stubGlobal("innerWidth", 1440);
+    const { area, bar, idle } = playUnderlay();
+    const chat = document.createElement("textarea");
+    document.body.append(chat);
+    try {
+      for (const [sidebarOpen, chatOpen] of [[false, true], [true, false], [true, true]]) {
+        act(() => {
+          useUiStore.setState({ sidebarOpen, sidebarTab: "notes", paired: sidebarOpen && chatOpen });
+          useChatUiStore.setState({ chatOpen });
+        });
+        expect(bar).toHaveAttribute("data-player-bar", "floating");
+        idle();
+        fireEvent.keyDown(chat, { key: "a" });
+        fireEvent.mouseMove(chat);
+        expect(bar).toHaveAttribute("data-visible", "false");
+        fireEvent.mouseMove(area);
+        expect(bar).toHaveAttribute("data-visible", "true");
+      }
+    } finally {
+      chat.remove();
+    }
+  });
+
+  it("offers episode controls only for an active playlist with multiple entries", () => {
+    playUnderlay();
+    expect(screen.queryByRole("button", { name: "上一个" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "下一个" })).toBeNull();
+    act(() => usePlayerStore.setState({ playlist: ["a.mkv", "b.mkv"], playlistIndex: 0 }));
+    expect(screen.getByRole("button", { name: "上一个" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "下一个" })).toBeEnabled();
+    act(() => usePlayerStore.setState({ playlistIndex: 1 }));
+    expect(screen.getByRole("button", { name: "上一个" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "下一个" })).toBeDisabled();
+  });
+
+  it("keeps source and stop actions reachable while the overlay menu is open", () => {
+    const stop = vi.fn();
+    usePlayerStore.setState({ stop });
+    const { bar, idle } = playUnderlay();
+    fireEvent.click(screen.getByRole("button", { name: "更多播放操作" }));
+    idle();
+    expect(bar).toHaveAttribute("data-visible", "true");
+    expect(screen.getByRole("menuitem", { name: "打开文件" })).toBeEnabled();
+    expect(screen.getByRole("menuitem", { name: "打开在线视频" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "停止" }));
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("reserves space for child windows, replay and errors", () => {
     const { area, bar, idle } = playUnderlay();
     const fixed = () => {
       idle();
@@ -108,17 +157,11 @@ describe("windowed player controls", () => {
       expect(bar).toHaveAttribute("data-visible", "true");
       expect(area.style.getPropertyValue("--player-bar-clearance")).toBe("");
     };
-    act(() => useUiStore.getState().setSidebarOpen(true));
-    fixed();
-    act(() => {
-      useUiStore.getState().setSidebarOpen(false);
-      useChatUiStore.setState({ chatOpen: true });
-    });
-    fixed();
-    act(() => {
-      useChatUiStore.setState({ chatOpen: false });
-      usePlayerStore.setState({ underlay: false });
-    });
+    act(() => usePlayerStore.setState({ underlay: false }));
+    expect(screen.getByRole("button", { name: "打开文件" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "打开在线视频" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "停止" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "更多播放操作" })).toBeNull();
     fixed();
     act(() => usePlayerStore.setState({
       underlay: true,
@@ -144,7 +187,7 @@ describe("windowed player controls", () => {
   });
 
   it("gives the welcome surface all available height, without hiding stopped files or errors", () => {
-    render(<PlayerBar />);
+    render(<PlayerBar onOpenOnline={vi.fn()} />);
     expect(screen.queryByRole("group", { name: "播放控制" })).toBeNull();
     act(() => usePlayerStore.getState().setStatusMessage("上次播放位置恢复失败"));
     expect(screen.getByRole("status")).toHaveTextContent("上次播放位置恢复失败");
@@ -177,7 +220,7 @@ describe("windowed player controls", () => {
     });
     useChatUiStore.setState({ chatOpen: true });
     useUiStore.setState({ sidebarTab: "playlist" });
-    render(<PlayerBar />);
+    render(<PlayerBar onOpenOnline={vi.fn()} />);
     const play = screen.getByRole("button", { name: "播放" });
     expect(screen.getByRole("status")).toHaveTextContent(/^已暂停$/);
     expect(play).toHaveAttribute("aria-keyshortcuts", "Space");
@@ -207,7 +250,7 @@ describe("fullscreen player controls", () => {
       status: "Playing", currentFile: "/private/library/episode.mkv",
       underlay, durationMs: 100_000, playlistIndex: 0, playlist: ["episode.mkv", "next.mkv"],
     });
-    const { container } = render(<PlayerBar />);
+    const { container } = render(<PlayerBar onOpenOnline={vi.fn()} />);
     return {
       area: container,
       top: screen.getByRole("group", { name: "全屏顶部控制区" }),

@@ -199,8 +199,11 @@ function PlayerWorkspace() {
 
   // Composition-layer only: jump to the existing online settings category.
   // Closing the chat follows the existing settings-workspace rule above.
-  const openOnlineSettings = () => {
-    if (fullscreen) void useUiStore.getState().setFullscreen(false);
+  const openOnlineSettings = async () => {
+    if (fullscreen) {
+      await useUiStore.getState().setFullscreen(false);
+      if (useUiStore.getState().fullscreen) return;
+    }
     setSettingsCategory("online");
     setSidebarTab("settings");
   };
@@ -241,13 +244,13 @@ function PlayerWorkspace() {
                   <div
                     className={cn(
                       "group/cinema relative flex min-h-0 min-w-0 flex-1 flex-col",
-                      "has-[[data-seek-preview-placement=above]]:[--preview-clearance:calc(2.5rem+var(--preview-image-height,0px))]",
+                      "has-[[data-seek-preview-placement=above],[data-resume-chip]]:[--preview-clearance:calc(2.5rem+var(--preview-image-height,0px))]",
                       "has-[[data-seek-frame]]:[--preview-image-height:clamp(4.5rem,14vh,6.75rem)]",
                     )}
                   >
                     <VideoSurface onOpenOnline={openOnlineSettings} />
                     <CompanionBar visible={playerWorkspace} />
-                    <PlayerBar />
+                    <PlayerBar onOpenOnline={openOnlineSettings} />
                   </div>
                 </PanelErrorBoundary>
               </div>

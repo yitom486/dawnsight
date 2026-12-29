@@ -8,9 +8,7 @@ import { TrackControlButtons } from "./TrackControlButtons";
 /** Compact track + rate row for the reader sidebar. */
 export function TrackMenus({ children }: { children?: ReactNode }) {
   return (
-    <div
-      className="relative z-20 flex flex-wrap items-center gap-1.5"
-    >
+    <div className="@container/tracks relative z-20 flex min-w-0 items-center gap-1">
       <TrackControlButtons variant="sidebar" />
       <RateSelect />
       <QualitySelect />

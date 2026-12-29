@@ -1,6 +1,6 @@
 import { forwardRef, useId, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AudioLines, Mic, Square } from "lucide-react";
+import { AudioLines, Images, Mic, ScanEye, Square } from "lucide-react";
 import {
   AssistantComposer,
   type AssistantComposerHandle,
@@ -8,7 +8,14 @@ import {
 } from "@dawnsight/chat-ui/components/chat/Composer";
 import { asrStatusKey } from "@dawnsight/query-keys";
 import { Button } from "@dawnsight/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@dawnsight/ui/dropdown-menu";
 import { NativeSelect, NativeSelectOption } from "@dawnsight/ui/native-select";
+import { cn } from "@dawnsight/ui/utils";
 import { getAsrStatus } from "@/features/asr";
 import { errorMessage, formatTime } from "@/lib/format";
 import { RECORDING_LIMIT_MS, useVoiceInput, type VoiceMode } from "../useVoiceInput";
@@ -18,6 +25,7 @@ type Props = AssistantComposerProps & {
   scopeKey: string;
   nativeAudio: boolean;
   onSendAudio: (base64: string) => void;
+  visual?: { ready: boolean; onSend: (recall: boolean) => void };
 };
 
 type Preferences = { mode: VoiceMode; modelId: string };
@@ -85,7 +93,7 @@ function RecordingPreview({ audioBase64 }: { audioBase64: string }) {
 /** Ordinary chat only. Local dictation edits the draft. Native audio must be
  * confirmed separately and never goes through the text queue or barge-in. */
 export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function VoiceComposer(
-  { scopeKey, active, nativeAudio, onSendAudio, ...props },
+  { scopeKey, active, nativeAudio, onSendAudio, visual, ...props },
   ref,
 ) {
   const [open, setOpen] = useState(false);
@@ -102,6 +110,7 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
     props.onChange(draft && !/\s$/.test(draft) ? `${draft}\n${text}` : draft + text);
   });
   const inUse = state.phase !== "idle";
+  const visualDisabled = !visual?.ready || !active || busy || inUse;
   const asr = useQuery({
     queryKey: asrStatusKey(),
     queryFn: getAsrStatus,
@@ -244,11 +253,48 @@ export const VoiceComposer = forwardRef<AssistantComposerHandle, Props>(function
         onPasteImages={inUse && !local ? undefined : props.onPasteImages}
         controls={
           <>
+            {visual && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  disabled={visualDisabled}
+                  render={
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className={cn("size-7 shrink-0", busy && "@max-[320px]/composer:hidden")}
+                      aria-label="画面提问"
+                      title="画面提问（选择后发送 4 帧）"
+                    >
+                      <ScanEye aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent side="top" align="start" className="z-[100]">
+                  <DropdownMenuItem
+                    disabled={visualDisabled}
+                    title="将最近连续看过的最多 4 秒画面按顺序抽成 4 张图片，连同输入框里的问题发给当前 Agent"
+                    onClick={() => visual.onSend(false)}
+                  >
+                    <ScanEye aria-hidden="true" />
+                    分析刚才画面 · 发送 4 帧
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={visualDisabled}
+                    title="在本集前两分钟的已看画面中查找相似片段。找到后，较早和刚才各取 2 张，连同问题发给当前 Agent"
+                    onClick={() => visual.onSend(true)}
+                  >
+                    <Images aria-hidden="true" />
+                    找相似画面 · 发送 4 帧
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             <Button
               type="button"
               size="icon"
               variant={open ? "secondary" : "ghost"}
-              className="size-7 shrink-0"
+              className={cn("size-7 shrink-0", busy && !open && "@max-[320px]/composer:hidden")}
               aria-label="语音输入"
               title={inUse ? "收起并丢弃录音" : "语音输入"}
               aria-controls={open ? panelId : undefined}

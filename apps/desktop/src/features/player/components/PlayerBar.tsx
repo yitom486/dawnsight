@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
 import { useCompanion } from "@/features/story/companion";
 import { FullscreenTopChrome } from "@/layouts/FullscreenTopChrome";
 import { cn } from "@dawnsight/ui/utils";
@@ -10,26 +9,22 @@ import { usePlayerStore } from "../store";
 import { ensureSurfaceBounds } from "../surfaceBridge";
 import { useUiStore } from "../uiStore";
 import { ReplayControls } from "./ReplayControls";
-import { SeekBar } from "./SeekBar";
-import { TrackControlButtons } from "./TrackControlButtons";
+import { StatusLine } from "./StatusLine";
 import { TransportControls } from "./TransportControls";
-import { RateSelect } from "./RateSelect";
 
 /** Overlay controls only when the backend exposes an actual GPU underlay. */
-export function PlayerBar() {
+export function PlayerBar({ onOpenOnline }: { onOpenOnline: () => void }) {
   const fullscreen = useUiStore((s) => s.fullscreen);
   const underlay = Boolean(usePlayerStore((s) => s.underlay));
   const welcomeMessage = usePlayerStore((s) =>
     s.status === "Idle" && !s.currentFile && !s.error && !s.replay ? s.statusMessage : null,
   );
-  const sidebarOpen = useUiStore((s) => s.sidebarOpen || s.sidebarTab === "settings");
-  const chatOpen = useChatUiStore((s) => s.chatOpen);
   const companion = useCompanion((s) => Boolean(s.session));
   const canFloat = usePlayerStore((s) =>
     Boolean(s.currentFile) && !s.error && !s.replay &&
     (s.status === "Playing" || s.status === "Paused" || s.status === "Ready" || s.status === "Ended"),
   );
-  const floating = !fullscreen && underlay && canFloat && !sidebarOpen && !chatOpen && !companion;
+  const floating = !fullscreen && underlay && canFloat && !companion;
   const playing = usePlayerStore((s) => s.status === "Playing");
   const interacting = usePlayerStore((s) => s.busy || s.isSeeking || Boolean(s.resumeToast));
   const [menuPinned, setMenuPinned] = useState(false);
@@ -45,7 +40,7 @@ export function PlayerBar() {
   // Switching layouts can unmount an open menu before its close callback.
   useEffect(() => {
     setMenuPinned(false);
-  }, [fullscreen, floating]);
+  }, [fullscreen, underlay]);
 
   useLayoutEffect(() => {
     const bar = barRef.current;
@@ -102,19 +97,11 @@ export function PlayerBar() {
           {...interactions}
         >
           <div className={cn(
-            "flex min-w-0 flex-col gap-1.5 px-3 pb-3 @[640px]/player:gap-2.5 @[640px]/player:px-6 @[1024px]/player:px-9",
+            "flex min-w-0 flex-col gap-1.5 px-2 pb-2 @[640px]/player:px-5 @[1024px]/player:px-8",
             overlay ? "pt-7 @[640px]/player:pb-5" : "pt-2",
           )}>
             <ReplayControls />
-            <SeekBar />
-            <TransportControls>
-              {underlay && (
-                <div className="hidden @[520px]/player:flex">
-                  <RateSelect compact onOpenChange={setMenuPinned} />
-                </div>
-              )}
-              <TrackControlButtons variant="bar" cinema={!underlay} onMenuOpenChange={setMenuPinned} />
-            </TransportControls>
+            <TransportControls onOpenOnline={onOpenOnline} onMenuOpenChange={setMenuPinned} />
           </div>
         </div>
       </>
@@ -146,18 +133,18 @@ export function PlayerBar() {
       className={cn(
         "@container/player z-30 text-player-control-foreground",
         floating
-          ? "absolute inset-x-0 bottom-0 mx-auto max-w-5xl px-2 pb-2 motion-safe:transition-[opacity,translate] motion-safe:duration-200 sm:px-4 sm:pb-4"
+          ? "absolute inset-x-2 bottom-0 mx-auto max-w-6xl pb-2 motion-safe:transition-[opacity,translate] motion-safe:duration-200"
           : "relative shrink-0 border-t border-player-control bg-player-chrome",
         !visible && "pointer-events-none translate-y-2 opacity-0",
       )}
     >
       <div className={cn(
-        "flex flex-col gap-1 px-2.5 pt-1.5 pb-2 @[520px]/player:px-4 @[780px]/player:px-6",
-        floating && "rounded-2xl border border-player-control-foreground/15 bg-player-chrome/85 shadow-xl backdrop-blur-xl",
+        "flex min-w-0 flex-col gap-1 px-1.5 py-1.5 @[540px]/player:px-3 @[780px]/player:px-4 @[780px]/player:py-2",
+        floating && "rounded-2xl border border-player-control-foreground/15 bg-player-chrome/90 shadow-xl backdrop-blur-xl",
       )}>
         <ReplayControls />
-        <SeekBar />
-        <TransportControls windowed onMenuOpenChange={setMenuPinned} />
+        <StatusLine />
+        <TransportControls onOpenOnline={onOpenOnline} onMenuOpenChange={setMenuPinned} />
       </div>
     </div>
   );

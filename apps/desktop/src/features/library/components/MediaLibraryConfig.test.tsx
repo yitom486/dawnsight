@@ -295,9 +295,15 @@ describe("MediaLibraryPanel match config and credentials", () => {
     ).toEqual({ kind: "tmdbAccessToken" });
   });
 
-  it("toggles the privacy acknowledgement in the purpose store", async () => {
+  it("keeps the privacy decision visible and preserves drafts when match settings collapse", async () => {
     renderPanel();
+    const toggle = await screen.findByRole("button", { name: "智能匹配设置" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("未授权发送文件名和相对目录名")).toBeVisible();
     await openDetails();
+    fireEvent.change(screen.getByLabelText(/TMDb Read Access Token/), {
+      target: { value: "draft-token" },
+    });
     const box = screen.getByRole("checkbox", {
       name: /允许将文件名和相对目录名发送到所选解析器/,
     });
@@ -306,6 +312,23 @@ describe("MediaLibraryPanel match config and credentials", () => {
     await waitFor(() => {
       expect(useLibrarySettingsStore.getState().privacyAcknowledged).toBe(true);
     });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("已允许发送文件名和相对目录名")).toBeVisible();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await openDetails();
+    expect(screen.getByLabelText(/TMDb Read Access Token/)).toHaveValue("draft-token");
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "library_credentials_save")).toBe(false);
+  });
+
+  it("keeps credential status errors visible outside the collapsed configuration", async () => {
+    mockBackend({
+      library_credential_status: () => Promise.reject(new TypeError("PRIVATE_CREDENTIAL_FAILURE")),
+    });
+    renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("操作失败，请重试");
+    expect(screen.getByRole("button", { name: "智能匹配设置" })).toHaveAttribute("aria-expanded", "false");
+    expect(document.body.textContent).not.toContain("PRIVATE_CREDENTIAL_FAILURE");
   });
 
   it("dismisses the global error and keeps its contract", async () => {

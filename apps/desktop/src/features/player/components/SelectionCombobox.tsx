@@ -45,10 +45,9 @@ type Props = {
 };
 
 // Keep the menu above two large lines at the highest caption position (16%
-// margin + twice 7.5% line height). Narrow bars wrap the seek slider above the trigger.
+// margin + twice 7.5% line height).
 export function fullscreenMenuOffset({ anchor }: { anchor: { height: number } }) {
-  const wrapped = window.innerWidth <= 760;
-  const reserve = Math.max(wrapped ? 176 : 112, window.innerHeight * 0.32);
+  const reserve = Math.max(112, window.innerHeight * 0.32);
   return Math.min(window.innerHeight * 0.4, reserve) - anchor.height;
 }
 
@@ -134,6 +133,7 @@ export function SelectionCombobox({
               variant="outline"
               size="sm"
               aria-label={ariaLabel}
+              title={triggerLabel ? `${ariaLabel} · ${triggerLabel}` : ariaLabel}
               disabled={disabled}
               className={cn("min-w-0 justify-between gap-2", className)}
             >

@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChatComposer, type ChatComposerHandle } from "@yitom/chat-ui";
-import { ArrowUp, ListPlus, Loader2, Zap } from "lucide-react";
+import { ArrowUp, CornerUpRight, ListPlus, Loader2, Square, Zap } from "lucide-react";
 import { Button } from "@dawnsight/ui/button";
 
 import { previewQueuedText, type QueuedPrompt } from "../../promptQueue";
@@ -36,11 +36,11 @@ export type AssistantComposerProps = {
   onSteer?: () => void;
   steeringPending?: boolean;
   onCancel?: () => void;
-  /** App-owned model/permission controls row slot. */
+  /** Direct toolbar items. A settings panel can opt into a full row when opened. */
   controls?: ReactNode;
 };
 
-const BUSY_PLACEHOLDER = "回复进行中：Enter 排队，Ctrl+Enter 插队发送…";
+const BUSY_PLACEHOLDER = "回复进行中，Enter 排队";
 
 /**
  * Dawnsight composer wrapper over `@yitom/chat-ui`'s `ChatComposer`.
@@ -154,7 +154,7 @@ export const AssistantComposer = forwardRef<
     ) : null;
 
   return (
-    <div className="w-full">
+    <div className="@container/composer w-full min-w-0">
       <ChatComposer
         ref={composerRef}
         value={value}
@@ -194,13 +194,7 @@ export const AssistantComposer = forwardRef<
             : undefined
         }
         enterBehaviorWhileRunning="submit"
-        toolbarStart={
-          controls ? (
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
-              {controls}
-            </div>
-          ) : null
-        }
+        toolbarStart={controls}
         hideDefaultSend
         renderActions={() => (
           <>
@@ -209,12 +203,13 @@ export const AssistantComposer = forwardRef<
                 variant="ghost"
                 size="sm"
                 type="button"
-                className="h-8 shrink-0 rounded-md px-2 text-[length:var(--text-chat-meta)] text-muted-foreground hover:text-foreground"
+                className="size-7 shrink-0 px-0 text-[length:var(--text-chat-meta)] text-muted-foreground hover:text-foreground @[460px]/composer:w-auto @[460px]/composer:px-2"
                 aria-label="取消当前回合"
                 title="取消当前回合（队列保留）"
                 onClick={() => onCancel?.()}
               >
-                取消
+                <Square aria-hidden="true" className="fill-current @[460px]/composer:hidden" />
+                <span className="hidden @[460px]/composer:inline">取消</span>
               </Button>
             ) : null}
             {busy && onBargeIn ? (
@@ -222,14 +217,14 @@ export const AssistantComposer = forwardRef<
                 variant="ghost"
                 size="sm"
                 type="button"
-                className="flex h-8 items-center gap-1 rounded-md border border-border bg-background px-2 text-[length:var(--text-chat-meta)] text-foreground disabled:opacity-50"
+                className="size-7 shrink-0 gap-1 px-0 text-[length:var(--text-chat-meta)] @[460px]/composer:w-auto @[460px]/composer:px-2"
                 disabled={!canBargeIn}
                 aria-label="插队发送"
                 title="打断当前回合并优先发送（Ctrl+Enter）"
                 onClick={() => onBargeIn()}
               >
-                <Zap className="size-3.5" />
-                插队
+                <Zap aria-hidden="true" />
+                <span className="hidden @[460px]/composer:inline">插队</span>
               </Button>
             ) : null}
             {busy && onSteer ? (
@@ -237,20 +232,25 @@ export const AssistantComposer = forwardRef<
                 variant="ghost"
                 size="sm"
                 type="button"
-                className="h-8 shrink-0 rounded-md border border-border px-2 text-[length:var(--text-chat-meta)] disabled:opacity-50"
+                className="size-7 shrink-0 px-0 text-[length:var(--text-chat-meta)] @[460px]/composer:w-auto @[460px]/composer:px-2"
                 disabled={disabled || sendDisabled || !hasText || hasImages || steeringPending}
                 aria-label="纠偏当前回合"
                 title="把这段文字发送给当前回合，不打断也不新开回合"
                 onClick={onSteer}
               >
-                {steeringPending ? "发送中" : "纠偏"}
+                {steeringPending ? (
+                  <Loader2 aria-hidden="true" className="animate-spin @[460px]/composer:hidden" />
+                ) : (
+                  <CornerUpRight aria-hidden="true" className="@[460px]/composer:hidden" />
+                )}
+                <span className="hidden @[460px]/composer:inline">{steeringPending ? "发送中" : "纠偏"}</span>
               </Button>
             ) : null}
             <Button
               variant="default"
               size="icon"
               type="button"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50"
+              className="size-8 shrink-0 rounded-full"
               disabled={!canPrimarySend}
               aria-label={busy ? "加入排队" : "发送"}
               title={busy ? "加入排队（Enter）" : "发送（Enter）"}

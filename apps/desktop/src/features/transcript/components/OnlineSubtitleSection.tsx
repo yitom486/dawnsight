@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { CloudDownload } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
+import { WorkshopTask } from "./WorkshopTask";
 import { importTrack } from "../research/api";
 import { Button } from "@dawnsight/ui/button";
 import { Input } from "@dawnsight/ui/input";
@@ -15,6 +17,7 @@ import {
   searchOnlineSubtitles,
   setSubtitleProviderKey,
   validateSubtitleProviderKey,
+  type ParsedMediaName,
   type SubtitleCandidate,
 } from "../api";
 
@@ -91,9 +94,11 @@ export function OnlineSubtitleSection({
   const [keyBusy, setKeyBusy] = useState(false);
   const [checkBusy, setCheckBusy] = useState(false);
   const [keyMessage, setKeyMessage] = useState<string | null>(null);
-  const [title, setTitle] = useState(() => fileStem(mediaPath));
-  const [season, setSeason] = useState("");
-  const [episode, setEpisode] = useState("");
+  const [parsed, setParsed] = useState<ParsedMediaName | null>(null);
+  const [draft, setDraft] = useState<{ title?: string; season?: string; episode?: string }>({});
+  const title = draft.title ?? parsed?.key.replace(/\./g, " ") ?? fileStem(mediaPath);
+  const season = draft.season ?? parsed?.season?.toString() ?? "";
+  const episode = draft.episode ?? parsed?.episode?.toString() ?? "";
   const [targetLang, setTargetLang] = useState("zh");
   const [candidates, setCandidates] = useState<SubtitleCandidate[] | null>(null);
   const [notice, setNotice] = useState("");
@@ -105,31 +110,13 @@ export function OnlineSubtitleSection({
     `${candidate.provider}-${candidate.language}-${candidate.releaseName}-${index}`;
 
   useEffect(() => {
-    setCandidates(null);
-    setError(null);
-    const stem = fileStem(mediaPath);
+    // The form is keyed by media path. A late filename hint only fills untouched fields.
     let live = true;
-    // Prefill title/season/episode with the library naming rules (same
-    // parser the scanner uses); fall back to the raw stem on any failure.
-    parseMediaFilename(stem).then(
-      (parsed) => {
-        if (!live) return;
-        if (!parsed || typeof parsed.key !== "string") {
-          setTitle(stem);
-          setSeason("");
-          setEpisode("");
-          return;
-        }
-        setTitle(parsed.key.replace(/\./g, " "));
-        setSeason(parsed.season?.toString() ?? "");
-        setEpisode(parsed.episode?.toString() ?? "");
+    parseMediaFilename(fileStem(mediaPath)).then(
+      (hint) => {
+        if (live && typeof hint?.key === "string") setParsed(hint);
       },
-      () => {
-        if (!live) return;
-        setTitle(stem);
-        setSeason("");
-        setEpisode("");
-      },
+      () => undefined,
     );
     return () => {
       live = false;
@@ -240,12 +227,34 @@ export function OnlineSubtitleSection({
     }
   }
 
-  const busy = disabled || searchBusy || downloadingKey !== null || keyBusy || checkBusy;
+  const progress = searchBusy ? "正在搜索字幕…"
+    : downloadingKey !== null ? "正在下载字幕…"
+    : keyBusy ? "正在保存密钥…"
+    : checkBusy ? "正在检查密钥…"
+    : "";
+  const busy = disabled || !!progress;
 
   return (
-    <div className="flex flex-col gap-[var(--space-ui-4)]">
-      <p className="text-xs font-medium">在线字幕（不写视频目录）</p>
-
+    <WorkshopTask
+      title="在线字幕"
+      icon={CloudDownload}
+      hint="通过 SubDL 搜索或匹配，不写入视频目录"
+      feedback={
+        <>
+          {progress && <p role="status">{progress}</p>}
+          {keyMessage ? (
+            <p className="break-words text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">{keyMessage}</p>
+          ) : null}
+          {statusQuery.isError && !statusQuery.data ? (
+            <p className="break-words text-[length:var(--text-ui-label)] leading-snug text-destructive">{errorMessage(statusQuery.error)}</p>
+          ) : null}
+          {error ? (
+            <p className="break-words text-xs text-destructive" role="alert">{error}</p>
+          ) : null}
+          {notice && <p role="status">{notice}</p>}
+        </>
+      }
+    >
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-[10rem] flex-1 flex-col gap-1 text-xs">
           <span className="text-muted-foreground">
@@ -286,19 +295,11 @@ export function OnlineSubtitleSection({
           {keyBusy ? "保存中…" : "保存 Key"}
         </Button>
       </div>
-      {keyMessage ? (
-        <p className="break-words text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">{keyMessage}</p>
-      ) : null}
-      {statusQuery.isError && !statusQuery.data ? (
-        <p className="break-words text-[length:var(--text-ui-label)] leading-snug text-destructive">{errorMessage(statusQuery.error)}</p>
-      ) : null}
-
       {allowAutomatic && <>
         <p className="text-muted-foreground">向 SubDL 查询媒体库编号或下方片名、季集。仅在媒体身份和首选语言唯一匹配时自动下载并入库，不调用 AI。</p>
         <Button size="sm" className="self-start" disabled={busy || !subdl?.hasKey || !title.trim()}
           onClick={() => void handleSearch(true)}>自动匹配并入库</Button>
       </>}
-      {notice && <p role="status">{notice}</p>}
       <div className="flex flex-wrap items-end gap-2 border-t border-border/70 pt-[var(--space-ui-4)]">
         <label className="flex min-w-[10rem] flex-[2] flex-col gap-1 text-xs">
           <span className="text-muted-foreground">片名</span>
@@ -306,7 +307,7 @@ export function OnlineSubtitleSection({
             className="h-8 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm disabled:opacity-50"
             value={title}
             disabled={busy}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
           />
         </label>
         <label className="flex w-16 flex-col gap-1 text-xs">
@@ -316,7 +317,7 @@ export function OnlineSubtitleSection({
             value={season}
             disabled={busy}
             inputMode="numeric"
-            onChange={(e) => setSeason(e.target.value)}
+            onChange={(e) => setDraft({ ...draft, season: e.target.value })}
           />
         </label>
         <label className="flex w-16 flex-col gap-1 text-xs">
@@ -326,7 +327,7 @@ export function OnlineSubtitleSection({
             value={episode}
             disabled={busy}
             inputMode="numeric"
-            onChange={(e) => setEpisode(e.target.value)}
+            onChange={(e) => setDraft({ ...draft, episode: e.target.value })}
           />
         </label>
         <label className="flex min-w-[7rem] flex-1 flex-col gap-1 text-xs">
@@ -356,13 +357,9 @@ export function OnlineSubtitleSection({
         </Button>
       </div>
       <p className="text-[length:var(--text-ui-label)] leading-snug text-muted-foreground">
-        排序：{prefer.join(" → ")}
-        {originalLang ? "（含音轨原语）" : ""}；普通搜索需手动下载。
+        搜索顺序 {prefer.join(" → ")}
+        {originalLang ? "（含音轨原语）" : ""}。普通搜索需手动下载。
       </p>
-
-      {error ? (
-        <p className="break-words text-xs text-muted-foreground" role="alert">{error}</p>
-      ) : null}
 
       {candidates && candidates.length > 0 ? (
         <ul className="flex max-h-44 flex-col gap-1 overflow-auto">
@@ -399,6 +396,6 @@ export function OnlineSubtitleSection({
           })}
         </ul>
       ) : null}
-    </div>
+    </WorkshopTask>
   );
 }

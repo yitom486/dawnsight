@@ -132,6 +132,10 @@ async function supplement(turnId, initial, evaluation) {
   }
 }
 const marker = name => writeFileSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + name, "ok");
+// Report runs accept frames. Backfill uses the same model names but is text-only.
+const backfill = existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/backfill");
+const research = existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/research");
+const models = backfill || research ? ["large", "small"] : ["replay-model"];
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
@@ -142,21 +146,17 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "initialize") result = { userAgent: "replay-test/1.0.0", serverInfo: { name: "replay-test", version: "1" } };
   if (method === "thread/list") result = { data: [], nextCursor: null };
   if (method === "model/list") {
-    // The native client checks the selected model's advertised modalities
-    // before forwarding frames. Keep the visual peer separate from imports.
-    const batch = ["backfill", "research"].some(f => existsSync(process.env.DAWNSIGHT_TEST_MARKERS + "/" + f));
-    const models = batch ? ["large", "small"] : ["replay-model"];
     result = { data: models.map((model, index) => ({
       id: model, model, displayName: model, description: model, isDefault: index === 0,
       hidden: false, supportedReasoningEfforts: [{reasoningEffort: "low", description: "low"}],
-      defaultReasoningEffort: "low", inputModalities: batch ? ["text"] : ["text", "image"], supportsPersonality: false,
+      defaultReasoningEffort: "low", inputModalities: backfill ? ["text"] : ["text", "image"], supportsPersonality: false,
     })) };
   }
   if (method === "account/read") result = { requiresOpenaiAuth: false };
   if (method === "thread/unsubscribe") result = { status: "unsubscribed" };
   if (method === "thread/start" || method === "thread/resume") result = {
     thread: { id: threadId, cwd: params.cwd },
-    model: params.model || "replay-model",
+    model: params.model || models[0],
     sandbox: { type: params.sandbox === "workspace-write" ? "workspaceWrite" : "readOnly" },
     approvalPolicy: params.approvalPolicy,
   };

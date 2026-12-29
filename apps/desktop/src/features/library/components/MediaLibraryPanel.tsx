@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
+import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import { Alert } from "@dawnsight/ui/alert";
 import { Button } from "@dawnsight/ui/button";
 import { Checkbox } from "@dawnsight/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@dawnsight/ui/collapsible";
 import { Field as SharedField, FieldLabel } from "@dawnsight/ui/field";
 import { Input } from "@dawnsight/ui/input";
 import { NativeSelect, NativeSelectOption } from "@dawnsight/ui/native-select";
@@ -180,10 +182,13 @@ function LibrarySettingsContent() {
       ),
     [matchedQuery.data],
   );
+  // 首次展开才加载每组元数据。之后保留卡片，避免收起时丢失进行中的操作和反馈。
+  const [openedMatchesRoot, setOpenedMatchesRoot] = useState<string | null>(null);
+  const loadMatchedDetails = primaryRoot === openedMatchesRoot && matchedGroups.length > 0;
   const wikiStatusQuery = useQuery({
     queryKey: ["library-wiki-status", primaryRoot],
     queryFn: () => listWikipediaStatuses(primaryRoot),
-    enabled: Boolean(primaryRoot && matchedGroups.length > 0),
+    enabled: loadMatchedDetails,
   });
   const wikiStatusByKey = useMemo(() => {
     const map: Record<string, WikiGroupStatus> = {};
@@ -195,7 +200,7 @@ function LibrarySettingsContent() {
   const tmdbStatusQuery = useQuery({
     queryKey: ["library-tmdb-status", primaryRoot],
     queryFn: () => listTmdbStatuses(primaryRoot),
-    enabled: Boolean(primaryRoot && matchedGroups.length > 0),
+    enabled: loadMatchedDetails,
   });
   const tmdbStatusByKey = useMemo(() => {
     const map: Record<string, TmdbGroupStatus> = {};
@@ -390,12 +395,12 @@ function LibrarySettingsContent() {
   const playbackRoot = libraryRootFromPlaybackPath(currentFile);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 text-xs">
-      <SeriesReadingSection />
+    <div className="flex min-w-0 flex-col gap-4 text-xs">
       <section className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <p className="font-medium">媒体库守护</p>
-          <span className="text-muted-foreground">
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-medium">目录扫描</h2>
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            {statusQuery.data?.running && <span className="size-1.5 rounded-full bg-success" aria-hidden />}
             {statusQuery.data
               ? statusQuery.data.running ? "运行中" : "未启动"
               : statusQuery.isError ? "状态未知" : "正在读取状态…"}
@@ -408,72 +413,92 @@ function LibrarySettingsContent() {
         ) : null}
         <div className="space-y-1 text-muted-foreground">
           {roots.length ? (
-            roots.map((root) => <p key={root} className="break-words">{root}</p>)
+            roots.map((root) => <p key={root} className="wrap-anywhere text-sm text-foreground">{root}</p>)
           ) : rootsFollowPlayback && !playbackRoot ? (
             <p>打开视频后将自动使用其所在目录</p>
           ) : (
             <p>尚未选择媒体目录</p>
           )}
-          {rootsFollowPlayback && roots.length ? (
-            <p>默认跟随当前播放目录；点「选择目录」可改为固定其它文件夹。</p>
-          ) : roots.length ? (
-            <p>已固定为手动选择的目录；换视频不会自动更改。</p>
+          <p>
+            {roots.length > 0 && (rootsFollowPlayback ? "跟随当前播放目录，选择目录后固定。" : "目录已固定，切换视频时保持不变。")}
+            扫描和索引仅在本机进行。
+          </p>
+          {statusQuery.data?.lastScanAtMs ? (
+            <p className="tabular-nums">上次成功扫描 {formatScanTime(statusQuery.data.lastScanAtMs)} · 已索引 {statusQuery.data.indexedFiles} 个文件</p>
           ) : null}
-          {statusQuery.data?.lastScanAtMs ? <p className="tabular-nums">上次成功扫描：{formatScanTime(statusQuery.data.lastScanAtMs)} · 已索引 {statusQuery.data.indexedFiles} 个文件</p> : null}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={async () => {
-            try {
-              const selected = await open({ directory: true, multiple: true });
-              if (!selected) return;
-              setError(null);
-              patchSettings({
-                roots: Array.isArray(selected) ? selected : [selected],
-                rootsFollowPlayback: false,
-              });
-            } catch (err) {
-              setError(errorMessage(err));
-            }
-          }}>选择目录</Button>
-          {!rootsFollowPlayback ? (
+        <Collapsible>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={async () => {
+              try {
+                const selected = await open({ directory: true, multiple: true });
+                if (!selected) return;
+                setError(null);
+                patchSettings({
+                  roots: Array.isArray(selected) ? selected : [selected],
+                  rootsFollowPlayback: false,
+                });
+              } catch (err) {
+                setError(errorMessage(err));
+              }
+            }}>选择目录</Button>
+            {!rootsFollowPlayback ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!playbackRoot}
+                onClick={() => {
+                  if (!playbackRoot) return;
+                  patchSettings({ roots: [playbackRoot], rootsFollowPlayback: true });
+                }}
+              >
+                跟随播放目录
+              </Button>
+            ) : null}
             <Button
               size="sm"
-              variant="outline"
-              disabled={!playbackRoot}
+              disabled={!roots.length || startMutation.isPending}
               onClick={() => {
-                if (!playbackRoot) return;
-                patchSettings({ roots: [playbackRoot], rootsFollowPlayback: true });
+                setError(null);
+                setScanProgress({ type: "Started", payload: { rootCount: roots.length } });
+                startMutation.mutate();
               }}
             >
-              跟随播放目录
+              {startMutation.isPending ? "正在扫描" : "启动扫描"}
             </Button>
-          ) : null}
-          <Button size="sm" disabled={!roots.length || startMutation.isPending} onClick={() => { setError(null); setScanProgress({ type: "Started", payload: { rootCount: roots.length } }); startMutation.mutate(); }}>
-            {startMutation.isPending ? "正在扫描" : "启动扫描"}
-          </Button>
-          <Button size="sm" variant="outline" disabled={!statusQuery.data?.running || stopMutation.isPending} onClick={() => stopMutation.mutate()}>
-            停止
-          </Button>
-        </div>
-        <SharedField orientation="horizontal" className="w-fit items-center gap-2 text-muted-foreground">
-          <FieldLabel htmlFor="library-scan-poll-interval" className="text-xs">
-            扫描周期（秒）
-          </FieldLabel>
-          <Input
-            id="library-scan-poll-interval"
-            className="ml-2 h-7 w-16 rounded border border-border bg-background px-1 text-sm"
-            type="number"
-            min={5}
-            value={pollIntervalSecs}
-            onChange={(event) =>
-              patchSettings({
-                pollIntervalSecs: Math.max(5, Number(event.target.value) || 5),
-              })
-            }
-          />
-        </SharedField>
+            <Button size="sm" variant="outline" disabled={!statusQuery.data?.running || stopMutation.isPending} onClick={() => stopMutation.mutate()}>
+              停止
+            </Button>
+            <CollapsibleTrigger
+              render={<Button type="button" size="sm" variant="ghost" />}
+              className="gap-1 px-2 text-xs text-muted-foreground aria-expanded:[&>svg]:rotate-180"
+            >
+              扫描周期
+              <ChevronDown aria-hidden />
+            </CollapsibleTrigger>
+          </div>
+          <CollapsibleContent className="pt-2">
+            <SharedField orientation="horizontal" className="w-fit flex-wrap items-center gap-2 text-muted-foreground">
+              <FieldLabel htmlFor="library-scan-poll-interval" className="text-xs">
+                扫描周期（秒）
+              </FieldLabel>
+              <Input
+                id="library-scan-poll-interval"
+                className="h-8 w-20"
+                type="number"
+                min={5}
+                value={pollIntervalSecs}
+                onChange={(event) =>
+                  patchSettings({
+                    pollIntervalSecs: Math.max(5, Number(event.target.value) || 5),
+                  })
+                }
+              />
+              <span>最短 5 秒，下次启动扫描时生效。</span>
+            </SharedField>
+          </CollapsibleContent>
+        </Collapsible>
         {scanProgress ? <ScanProgressCard event={scanProgress} busy={startMutation.isPending} /> : null}
-        <p className="text-muted-foreground">扫描和本地索引不需要连接 Agent 或配置 TMDb；智能匹配时才会使用它们。</p>
         {statusQuery.data?.lastScanError ? (
           <Alert
             variant="destructive"
@@ -497,9 +522,23 @@ function LibrarySettingsContent() {
         ) : null}
       </section>
 
-      <details className="rounded-md border border-border p-2">
-        <summary className="cursor-pointer font-medium">智能匹配设置</summary>
-        <div className="mt-2 space-y-2">
+      <Collapsible className="border-y border-border py-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <CollapsibleTrigger
+            render={<Button type="button" size="sm" variant="ghost" />}
+            className="-ml-2 gap-1 px-2 text-sm font-medium aria-expanded:[&>svg]:rotate-180"
+          >
+            智能匹配设置
+            <ChevronDown aria-hidden />
+          </CollapsibleTrigger>
+          <span className="text-muted-foreground">
+            {privacyAcknowledged ? "已允许发送文件名和相对目录名" : "未授权发送文件名和相对目录名"}
+          </span>
+        </div>
+        {credentialStatusQuery.isError && !credentialStatusQuery.data && (
+          <p role="alert" className="wrap-anywhere text-destructive">{errorMessage(credentialStatusQuery.error)}</p>
+        )}
+        <CollapsibleContent keepMounted className="space-y-3 py-2">
           <Field label="智能匹配来源" id="library-resolver-provider">
             <NativeSelect
               id="library-resolver-provider"
@@ -724,120 +763,18 @@ function LibrarySettingsContent() {
               允许将文件名和相对目录名发送到所选解析器；不会发送视频、字幕、笔记或绝对路径。
             </FieldLabel>
           </SharedField>
-        </div>
-      </details>
+        </CollapsibleContent>
+      </Collapsible>
 
       {error ? <p className="break-words text-destructive" role="alert">{error}{" "}<Button type="button" size="sm" variant="ghost" className="h-7 rounded-none px-2 py-0 text-xs text-destructive underline" aria-label="关闭错误提示" onClick={() => setError(null)}>关闭</Button></p> : null}
-      {matchedQuery.isLoading && !matchedQuery.data ? (
-        <section className="min-h-0 space-y-2">
-          <p className="font-medium tabular-nums">已匹配分组</p>
-          <p className="text-muted-foreground">正在读取已匹配分组…</p>
-        </section>
-      ) : matchedQuery.isError && !matchedQuery.data ? (
-        <section className="min-h-0 space-y-2">
-          <p className="font-medium tabular-nums">已匹配分组</p>
-          <p className="break-words text-[11px] text-destructive">{errorMessage(matchedQuery.error)}</p>
-        </section>
-      ) : matchedGroups.length > 0 ? (
-        <section className="min-h-0 space-y-2">
-          <p className="font-medium tabular-nums">已匹配分组（{matchedGroups.length}）</p>
-          <p className="text-muted-foreground">
-            完成 TMDb 匹配后，可分别刷新 TMDb 与维基元数据；TMDb 含演员/创作者/分集，维基含英文摘要与主要角色小传。需已保存 TMDb Token 且联网。
-          </p>
-          {matchedGroups.map((group) => (
-            <MatchedGroupCard
-              key={`${primaryRoot}:${group.key}`}
-              group={group}
-              preview={wikiPreviews[group.key]}
-              wikiStatus={wikiStatusByKey[group.key]}
-              tmdbStatus={tmdbStatusByKey[group.key]}
-              disabled={!credentialStatusQuery.data?.tmdbAccessTokenSaved}
-              onPreview={async (autoApply) => {
-                const preview = await previewWikipediaEnrichment({
-                  root: primaryRoot,
-                  groupKey: group.key,
-                  tmdb: config.tmdb,
-                });
-                setWikiPreviews((state) => ({ ...state, [group.key]: preview }));
-                if (
-                  autoApply &&
-                  !preview.needsUserPick &&
-                  preview.recommended &&
-                  !preview.conflict
-                ) {
-                  await applyWikipediaPage({
-                    root: primaryRoot,
-                    groupKey: group.key,
-                    candidate: preview.recommended,
-                    matchMethod: matchMethodForCandidate(preview.recommended, false),
-                    candidatesConsidered: wikiCandidatesConsidered(preview),
-                  });
-                  await queryClient.refetchQueries({
-                    queryKey: ["library-wiki-status", primaryRoot],
-                  });
-                  setWikiPreviews((state) => {
-                    const next = { ...state };
-                    delete next[group.key];
-                    return next;
-                  });
-                  return preview;
-                }
-                return preview;
-              }}
-              onApply={async (candidate, matchMethod, candidatesConsidered) => {
-                await applyWikipediaPage({
-                  root: primaryRoot,
-                  groupKey: group.key,
-                  candidate,
-                  matchMethod,
-                  candidatesConsidered,
-                });
-                await queryClient.refetchQueries({
-                  queryKey: ["library-wiki-status", primaryRoot],
-                });
-                setWikiPreviews((state) => {
-                  const next = { ...state };
-                  delete next[group.key];
-                  return next;
-                });
-              }}
-              onRefreshTmdb={async () => {
-                await refreshTmdbMetadata({
-                  root: primaryRoot,
-                  groupKey: group.key,
-                  tmdb: config.tmdb,
-                });
-                await queryClient.refetchQueries({
-                  queryKey: ["library-tmdb-status", primaryRoot],
-                });
-              }}
-              onRefresh={async () => {
-                await refreshWikipediaPage({
-                  root: primaryRoot,
-                  groupKey: group.key,
-                });
-                await queryClient.refetchQueries({
-                  queryKey: ["library-wiki-status", primaryRoot],
-                });
-                setWikiPreviews((state) => {
-                  const next = { ...state };
-                  delete next[group.key];
-                  return next;
-                });
-              }}
-              onError={(err) => setError(errorMessage(err))}
-            />
-          ))}
-        </section>
-      ) : null}
       <section className="min-h-0 space-y-2">
-        <p className="font-medium tabular-nums">待匹配分组{pendingQuery.data ? `（${pendingQuery.data.length}）` : ""}</p>
+        <h2 className="text-sm font-medium tabular-nums">待匹配分组{pendingQuery.data ? `（${pendingQuery.data.length}）` : ""}</h2>
         {!statusQuery.data?.running ? (
           <p className="text-muted-foreground">启动媒体库扫描后，这里会列出待匹配分组。</p>
         ) : pendingQuery.isLoading && !pendingQuery.data ? (
           <p className="text-muted-foreground">正在读取待匹配分组…</p>
         ) : pendingQuery.isError && !pendingQuery.data ? (
-          <p className="break-words text-[11px] text-destructive">{errorMessage(pendingQuery.error)}</p>
+          <p role="alert" className="wrap-anywhere text-destructive">{errorMessage(pendingQuery.error)}</p>
         ) : (pendingQuery.data ?? []).length === 0 ? (
           <p className="text-muted-foreground">暂无待匹配分组。</p>
         ) : null}
@@ -900,6 +837,123 @@ function LibrarySettingsContent() {
           />
         ))}
       </section>
+
+      {matchedQuery.isLoading && !matchedQuery.data ? (
+        <section className="min-h-0 space-y-2">
+          <h2 className="text-sm font-medium">已匹配分组</h2>
+          <p className="text-muted-foreground">正在读取已匹配分组…</p>
+        </section>
+      ) : matchedQuery.isError && !matchedQuery.data ? (
+        <section className="min-h-0 space-y-2">
+          <h2 className="text-sm font-medium">已匹配分组</h2>
+          <p role="alert" className="wrap-anywhere text-destructive">{errorMessage(matchedQuery.error)}</p>
+        </section>
+      ) : matchedGroups.length > 0 ? (
+        <Collapsible
+          key={primaryRoot}
+          className="border-t border-border pt-2"
+          onOpenChange={(expanded) => {
+            if (expanded) setOpenedMatchesRoot(primaryRoot);
+          }}
+        >
+          <CollapsibleTrigger
+            render={<Button type="button" size="sm" variant="ghost" />}
+            className="-ml-2 gap-1 px-2 text-sm font-medium tabular-nums aria-expanded:[&>svg]:rotate-180"
+          >
+            已匹配分组（{matchedGroups.length}）
+            <ChevronDown aria-hidden />
+          </CollapsibleTrigger>
+          <CollapsibleContent keepMounted={loadMatchedDetails} className="space-y-2 pt-1">
+            <p className="text-muted-foreground">
+              联网并保存 TMDb Token 后，可刷新演员、分集等信息，或从维基补充英文摘要和角色小传。
+            </p>
+            {loadMatchedDetails && matchedGroups.map((group) => (
+              <MatchedGroupCard
+                key={`${primaryRoot}:${group.key}`}
+                group={group}
+                preview={wikiPreviews[group.key]}
+                wikiStatus={wikiStatusByKey[group.key]}
+                tmdbStatus={tmdbStatusByKey[group.key]}
+                disabled={!credentialStatusQuery.data?.tmdbAccessTokenSaved}
+                onPreview={async (autoApply) => {
+                  const preview = await previewWikipediaEnrichment({
+                    root: primaryRoot,
+                    groupKey: group.key,
+                    tmdb: config.tmdb,
+                  });
+                  setWikiPreviews((state) => ({ ...state, [group.key]: preview }));
+                  if (
+                    autoApply &&
+                    !preview.needsUserPick &&
+                    preview.recommended &&
+                    !preview.conflict
+                  ) {
+                    await applyWikipediaPage({
+                      root: primaryRoot,
+                      groupKey: group.key,
+                      candidate: preview.recommended,
+                      matchMethod: matchMethodForCandidate(preview.recommended, false),
+                      candidatesConsidered: wikiCandidatesConsidered(preview),
+                    });
+                    await queryClient.refetchQueries({
+                      queryKey: ["library-wiki-status", primaryRoot],
+                    });
+                    setWikiPreviews((state) => {
+                      const next = { ...state };
+                      delete next[group.key];
+                      return next;
+                    });
+                    return preview;
+                  }
+                  return preview;
+                }}
+                onApply={async (candidate, matchMethod, candidatesConsidered) => {
+                  await applyWikipediaPage({
+                    root: primaryRoot,
+                    groupKey: group.key,
+                    candidate,
+                    matchMethod,
+                    candidatesConsidered,
+                  });
+                  await queryClient.refetchQueries({
+                    queryKey: ["library-wiki-status", primaryRoot],
+                  });
+                  setWikiPreviews((state) => {
+                    const next = { ...state };
+                    delete next[group.key];
+                    return next;
+                  });
+                }}
+                onRefreshTmdb={async () => {
+                  await refreshTmdbMetadata({
+                    root: primaryRoot,
+                    groupKey: group.key,
+                    tmdb: config.tmdb,
+                  });
+                  await queryClient.refetchQueries({
+                    queryKey: ["library-tmdb-status", primaryRoot],
+                  });
+                }}
+                onRefresh={async () => {
+                  await refreshWikipediaPage({
+                    root: primaryRoot,
+                    groupKey: group.key,
+                  });
+                  await queryClient.refetchQueries({
+                    queryKey: ["library-wiki-status", primaryRoot],
+                  });
+                  setWikiPreviews((state) => {
+                    const next = { ...state };
+                    delete next[group.key];
+                    return next;
+                  });
+                }}
+                onError={(err) => setError(errorMessage(err))}
+              />
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
     </div>
   );
 }

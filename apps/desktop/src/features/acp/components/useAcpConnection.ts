@@ -172,7 +172,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
   };
   const connectKey = `${activeProfileId}:${profilesSig}:${sessionCwd ?? ""}`;
 
-  // 后端每次落定会话都会发 sessionSaved：无条件记录，供工具栏常驻显示。
+  // 保存会话结果，供对话详情和恢复失败提示使用。
   const handleSessionSaved = (
     event: Extract<AcpEvent, { type: "sessionSaved" }>,
   ) => {
@@ -191,8 +191,7 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
       resumeExpectedSessionIdRef.current = null;
       resumeNoticePendingRef.current = false;
     } else if (event.resume) {
-      // 自动路径（重连/报错重建）以前静默：恢复成功用户不知道，
-      // 旧记忆丢失也只剩一个常驻顶栏。现在落定即换顶部横条。
+      // 自动重连也可能回退到新会话。
       setSessionBanner(
         `${resumeOutcomeNotice({
           outcome: event.resume,
@@ -202,8 +201,12 @@ export function useAcpConnection(input: UseAcpConnectionInput) {
     } else {
       setSessionBanner(`已连接，开始新对话（${shortId}）`);
     }
+    // 旧后端没有 resume 字段。仅显式恢复历史时，按请求与返回的 ID 判断结果。
+    const fallback = expectedSessionId
+      ? event.sessionId === expectedSessionId ? "resumed" : "unavailable"
+      : "fresh";
     setLastSessionResolution({
-      outcome: event.resume ?? "fresh",
+      outcome: event.resume ?? fallback,
       sessionId: event.sessionId,
     });
     // resume 成功但面板是空的（目标画像本地快照缺失）：把远端真实文本捞回来。

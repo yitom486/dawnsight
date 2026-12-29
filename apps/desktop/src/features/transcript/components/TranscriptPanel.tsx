@@ -5,6 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
+import { Languages, Mic } from "lucide-react";
 import { getAsrStatus, installAsrBundle, transcribeOnDemand } from "@/features/asr";
 import {
   explainSegmentPreset,
@@ -48,6 +49,7 @@ import {
 } from "../api";
 import { listen } from "@tauri-apps/api/event";
 import { asrStatusKey, subtitleChoicesKey, transcriptKey, ytdlResolveKey } from "@dawnsight/query-keys";
+import { WorkshopTask } from "./WorkshopTask";
 import { TranscriptResearch } from "./TranscriptResearch";
 import { OnlineSubtitleSection } from "./OnlineSubtitleSection";
 import { useSubtitleWorkshopModels } from "../useSubtitleWorkshopModels";
@@ -727,7 +729,7 @@ export function TranscriptPanel({
           : "flex min-h-0 flex-1 flex-col overflow-hidden"
       }
     >
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2">
+      <div className={workshopOnly ? "@container/workshop min-w-0" : "flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2"}>
         {!workshopOnly ? (
           <>
             {trackControls ?? (
@@ -806,375 +808,397 @@ export function TranscriptPanel({
         ) : null}
 
         {workshopOnly ? (
-          <div className="flex flex-col gap-[var(--space-ui-6)]">
-        {mediaReady && !isRemotePath ? (
-          <>
-          {choicesQuery.isSuccess && <TranscriptResearch key={"report:" + path} mediaPath={path as string} tracks={choices}
-            models={workshopModels} selected={choiceId} disabled={busy || choicesQuery.isFetching} />}
-          <OnlineSubtitleSection
-            key={path}
-            allowAutomatic={choicesQuery.isSuccess && !choicesQuery.isFetching && !choices.some((t) => t.supported)}
-            mediaPath={path as string}
-            audioLanguage={audioLanguage}
-            disabled={busy}
-            onDownloaded={handleDownloadedSubtitle}
-          />
-          </>
-        ) : null}
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex min-w-[7rem] flex-1 flex-col gap-1 text-xs">
-            <span className="text-muted-foreground">ASR 范围</span>
-            <NativeSelect
-              size="sm"
-              className="w-full"
-              value={asrScope}
-              disabled={busy}
-              onChange={(e) => setAsrScope(e.target.value as AsrScope)}
-              aria-label="ASR transcription scope"
-            >
-              <NativeSelectOption value="full">整片</NativeSelectOption>
-              <NativeSelectOption value="chapter" disabled={chapters.length === 0}>
-                当前章节
-                {chapters.length === 0 ? "（无章节）" : ""}
-              </NativeSelectOption>
-            </NativeSelect>
-          </label>
-          {asrModels.length > 0 ? (
-            <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">转写模型</span>
-              <NativeSelect
-                size="sm"
-                className="w-full"
-                value={asrModelId}
-                disabled={busy}
-                onChange={(e) => setAsrModelId(e.target.value)}
-                aria-label="ASR model"
-              >
-                {asrModels.map((model) => (
-                  <NativeSelectOption key={model.id} value={model.id}>
-                    {model.id}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          ) : null}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={
-              busy ||
-              !asrAvailable ||
-              (asrScope === "chapter" && !activeChapter)
-            }
-            onClick={() => void handleAsr()}
-            title={
-              asrAvailable
-                ? "按需转写并保存为同目录外挂字幕"
-                : installSupported
-                  ? "请先一键下载转写组件"
-                  : "未配置转写组件"
-            }
-          >
-            {asrBusy ? "生成中…" : "生成字幕 (ASR)"}
-          </Button>
-          {asrTranscript ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-7 rounded-none px-2 py-0 text-xs text-muted-foreground underline"
-              onClick={() => setAsrTranscript(null)}
-            >
-              回到字幕文稿
-            </Button>
-          ) : null}
-        </div>
-        {asrScope === "chapter" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="break-words text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">
-              {activeChapter
-                ? `当前章节：${activeChapter.title?.trim() || `第 ${activeChapter.id} 章`}（${formatTime(activeChapter.startMs)}${
-                    activeChapter.endMs != null
-                      ? `–${formatTime(activeChapter.endMs)}`
-                      : "–片尾"
-                  }）`
-                : "请先 seek 到某一章节内"}
-            </p>
-            {activeChapter ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)]"
-                onClick={() => {
-                  const title =
-                    activeChapter.title?.trim() ||
-                    `第 ${activeChapter.id} 章`;
-                  const range = `${formatTime(activeChapter.startMs)}–${
-                    activeChapter.endMs != null
-                      ? formatTime(activeChapter.endMs)
-                      : "片尾"
-                  }`;
-                  askAbout(
-                    activeChapter.startMs,
-                    summarizeChapterPreset(title, range),
-                  );
-                  openChat();
-                }}
-              >
-                总结本章
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {installSupported ? (
-          <div className="flex flex-wrap items-end gap-2 border-t border-border/70 pt-[var(--space-ui-4)]">
-            <label className="flex min-w-[9rem] flex-1 flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">
-                {asrAvailable ? "下载更多模型" : "一键安装转写"}
-              </span>
-              <NativeSelect
-                size="sm"
-                className="w-full"
-                value={installModelId}
-                disabled={busy}
-                onChange={(e) => setInstallModelId(e.target.value)}
-                aria-label="ASR model to download"
-              >
-                {(catalog.length > 0
-                  ? catalog
-                  : [
-                      {
-                        id: "tiny",
-                        label: "Tiny（快 · 约 75 MB）",
-                        installed: false,
-                      },
-                      {
-                        id: "base",
-                        label: "Base（推荐 · 约 142 MB）",
-                        installed: false,
-                      },
-                      {
-                        id: "small",
-                        label: "Small（更准 · 约 466 MB）",
-                        installed: false,
-                      },
-                    ]
-                ).map((item) => (
-                  <NativeSelectOption key={item.id} value={item.id}>
-                    {item.label}
-                    {"installed" in item && item.installed ? " · 已安装" : ""}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-            <Button
-              type="button"
-              variant={asrAvailable ? "outline" : "default"}
-              size="sm"
-              disabled={busy}
-              onClick={() => void handleInstallAsr()}
-              title="下载转写引擎（若缺）与所选模型到本机应用数据目录"
-            >
-              {installBusy
-                ? "下载中…"
-                : asrAvailable
-                  ? "下载模型"
-                  : "一键下载"}
-            </Button>
-          </div>
-        ) : null}
-
-        <div className="flex flex-wrap items-end gap-2 border-t border-border/70 pt-[var(--space-ui-4)]">
-          <label className="flex min-w-[7rem] flex-1 flex-col gap-1 text-xs">
-            <span className="text-muted-foreground">翻译目标语言</span>
-            <NativeSelect
-              size="sm"
-              className="w-full"
-              value={targetLang}
-              disabled={busy}
-              onChange={(e) => setTargetLang(e.target.value)}
-              aria-label="Target language for subtitle translation"
-            >
-              {LANG_PRESETS.map((lang) => (
-                <NativeSelectOption key={lang.value} value={lang.value}>
-                  {lang.label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          {workshopModels.hasModelOptions ? (
-            <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">翻译模型</span>
-              <NativeSelect
-                size="sm"
-                className="w-full"
-                value={workshopModels.modelId}
-                disabled={busy}
-                onChange={(e) =>
-                  workshopModels.patchSettings({ modelId: e.target.value })
-                }
-                aria-label="Subtitle translation model"
-              >
-                <NativeSelectOption value="">默认</NativeSelectOption>
-                {workshopModels.modelOptions.map((option) => (
-                  <NativeSelectOption key={option.value} value={option.value}>
-                    {option.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          ) : (
-            <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">翻译模型 ID</span>
-              <Input
-                className="h-8 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm disabled:opacity-50"
-                value={workshopModels.modelId}
-                disabled={busy}
-                placeholder="如 gpt-5.6-luna"
-                aria-label="Subtitle translation model id"
-                onChange={(e) =>
-                  workshopModels.patchSettings({ modelId: e.target.value })
-                }
-              />
-            </label>
-          )}
-          {workshopModels.hasReasoningOptions ? (
-            <label className="flex min-w-[6rem] flex-1 flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">思考程度</span>
-              <NativeSelect
-                size="sm"
-                className="w-full"
-                value={workshopModels.reasoningEffort}
-                disabled={busy}
-                onChange={(e) =>
-                  workshopModels.patchSettings({
-                    reasoningEffort: e.target.value,
-                  })
-                }
-                aria-label="Subtitle translation reasoning effort"
-              >
-                <NativeSelectOption value="">默认</NativeSelectOption>
-                {workshopModels.reasoningOptions.map((option) => (
-                  <NativeSelectOption key={option.value} value={option.value}>
-                    {option.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          ) : null}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy || !canTranslate}
-            onClick={() => void handleTranslate()}
-            title="使用字幕工坊独立会话翻译（不与 AI 对话共用）"
-          >
-            {translateBusy ? "翻译中…" : "翻译字幕"}
-          </Button>
-          <Field orientation="horizontal" className="w-fit items-center gap-1">
-            <Checkbox
-              id="transcript-backfill-glossary"
-              checked={backfillGlossary}
-              disabled={busy}
-              onCheckedChange={(checked) =>
-                patchWorkshopSettings({ backfillGlossary: checked })
+          <div className="flex min-w-0 flex-col">
+            {mediaReady && !isRemotePath ? (
+              <>
+                {choicesQuery.isSuccess && (
+                  <TranscriptResearch key={"report:" + path} mediaPath={path as string} tracks={choices}
+                    models={workshopModels} selected={choiceId} disabled={busy || choicesQuery.isFetching} />
+                )}
+                {choicesQuery.isError && <p role="alert" className="pb-3 text-xs text-destructive">{errorMessage(choicesQuery.error)}</p>}
+                <OnlineSubtitleSection
+                  key={path}
+                  allowAutomatic={choicesQuery.isSuccess && !choicesQuery.isFetching && !choices.some((t) => t.supported)}
+                  mediaPath={path as string}
+                  audioLanguage={audioLanguage}
+                  disabled={busy}
+                  onDownloaded={handleDownloadedSubtitle}
+                />
+              </>
+            ) : (
+              <p className="pb-3 text-sm text-muted-foreground">打开本地视频后，可搜索字幕、入库或生成报告。</p>
+            )}
+            <WorkshopTask
+              title="语音转写"
+              icon={Mic}
+              hint={asrAvailable ? "整片或当前章节 · 管理本地模型" : "配置本地转写组件和模型"}
+              feedback={
+                <>
+                  {installProgress ? (
+                    <p className="text-xs text-muted-foreground">{installProgress}</p>
+                  ) : null}
+                  {asrProgress ? (
+                    <p className="text-xs text-muted-foreground">{asrProgress}</p>
+                  ) : null}
+                  {asrError || installError ? (
+                    <p className="break-words text-xs text-destructive" role="alert">
+                      {asrError ?? installError}
+                    </p>
+                  ) : null}
+                  {asrStatusQuery.isError && <p role="alert" className="text-destructive">{errorMessage(asrStatusQuery.error)}</p>}
+                </>
               }
-            />
-            <FieldLabel htmlFor="transcript-backfill-glossary" className="w-fit text-xs text-muted-foreground">
-              回填译名表
-            </FieldLabel>
-          </Field>
-          <Field orientation="horizontal" className="w-fit items-center gap-1">
-            <Checkbox
-              id="transcript-glossary-review-mode"
-              checked={glossaryReviewMode}
-              disabled={busy}
-              onCheckedChange={(checked) =>
-                patchWorkshopSettings({ glossaryReviewMode: checked })
-              }
-            />
-            <FieldLabel htmlFor="transcript-glossary-review-mode" className="w-fit text-xs text-muted-foreground">
-              审核模式
-            </FieldLabel>
-          </Field>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy || !canTranslate}
-            onClick={() => void handleProofread()}
-            title="校对源语言字幕（错别字/OCR/误听），不翻译不改时间轴"
-          >
-            {proofreadBusy ? "校对中…" : "校对字幕"}
-          </Button>
-          <Field orientation="horizontal" className="w-fit items-center gap-1">
-            <Checkbox
-              id="transcript-strip-sound-tags"
-              checked={stripSoundTags}
-              disabled={busy}
-              onCheckedChange={(checked) =>
-                patchWorkshopSettings({ stripSoundTags: checked })
-              }
-            />
-            <FieldLabel htmlFor="transcript-strip-sound-tags" className="w-fit text-xs text-muted-foreground">
-              去音效标签
-            </FieldLabel>
-          </Field>
-        </div>
-        {proofreadProgress || proofreadError ? (
-          <p className="text-[length:var(--text-ui-label)] leading-snug text-muted-foreground">
-            {proofreadError ?? proofreadProgress}
-          </p>
-        ) : null}
-        <p className="break-words text-[length:var(--text-ui-label)] leading-snug text-muted-foreground">
-          翻译走字幕工坊专用模型与隔离会话，不会写入 AI 对话历史；主聊天 Agent
-          也不能制作/写入外挂字幕。
-          {workshopModels.modelId.trim()
-            ? ` 当前：${workshopModels.modelLabel}`
-            : " 当前：默认模型"}
-        </p>
+            >
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="flex min-w-[7rem] flex-1 flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">转写范围</span>
+                  <NativeSelect
+                    size="sm"
+                    className="w-full"
+                    value={asrScope}
+                    disabled={busy}
+                    onChange={(e) => setAsrScope(e.target.value as AsrScope)}
+                    aria-label="ASR transcription scope"
+                  >
+                    <NativeSelectOption value="full">整片</NativeSelectOption>
+                    <NativeSelectOption value="chapter" disabled={chapters.length === 0}>
+                      当前章节
+                      {chapters.length === 0 ? "（无章节）" : ""}
+                    </NativeSelectOption>
+                  </NativeSelect>
+                </label>
+                {asrModels.length > 0 ? (
+                  <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs">
+                    <span className="text-muted-foreground">转写模型</span>
+                    <NativeSelect
+                      size="sm"
+                      className="w-full"
+                      value={asrModelId}
+                      disabled={busy}
+                      onChange={(e) => setAsrModelId(e.target.value)}
+                      aria-label="ASR model"
+                    >
+                      {asrModels.map((model) => (
+                        <NativeSelectOption key={model.id} value={model.id}>
+                          {model.id}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    busy ||
+                    !mediaReady ||
+                    !asrAvailable ||
+                    (asrScope === "chapter" && !activeChapter)
+                  }
+                  onClick={() => void handleAsr()}
+                  title={
+                    asrAvailable
+                      ? "按需转写并保存为同目录外挂字幕"
+                      : installSupported
+                        ? "请先一键下载转写组件"
+                        : "未配置转写组件"
+                  }
+                >
+                  {asrBusy ? "生成中…" : "生成字幕 (ASR)"}
+                </Button>
+                {asrTranscript ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 rounded-none px-2 py-0 text-xs text-muted-foreground underline"
+                    onClick={() => setAsrTranscript(null)}
+                  >
+                    回到字幕文稿
+                  </Button>
+                ) : null}
+              </div>
+              {asrScope === "chapter" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="break-words text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)] text-muted-foreground">
+                    {activeChapter
+                      ? `当前章节：${activeChapter.title?.trim() || `第 ${activeChapter.id} 章`}（${formatTime(activeChapter.startMs)}${
+                          activeChapter.endMs != null
+                            ? `–${formatTime(activeChapter.endMs)}`
+                            : "–片尾"
+                        }）`
+                      : "请先跳转到某一章节内"}
+                  </p>
+                  {activeChapter ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-[length:var(--text-ui-label)] leading-[var(--text-ui-label--line-height)]"
+                      onClick={() => {
+                        const title =
+                          activeChapter.title?.trim() ||
+                          `第 ${activeChapter.id} 章`;
+                        const range = `${formatTime(activeChapter.startMs)}–${
+                          activeChapter.endMs != null
+                            ? formatTime(activeChapter.endMs)
+                            : "片尾"
+                        }`;
+                        askAbout(
+                          activeChapter.startMs,
+                          summarizeChapterPreset(title, range),
+                        );
+                        openChat();
+                      }}
+                    >
+                      总结本章
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
 
-        {installProgress ? (
-          <p className="text-xs text-muted-foreground">{installProgress}</p>
-        ) : null}
-        {asrProgress ? (
-          <p className="text-xs text-muted-foreground">{asrProgress}</p>
-        ) : null}
-        {asrError || installError ? (
-          <p className="break-words text-xs text-destructive" role="alert">
-            {asrError ?? installError}
-          </p>
-        ) : null}
-        {translateProgress ? (
-          <p className="text-xs text-muted-foreground">{translateProgress}</p>
-        ) : null}
-        {translateError || proofreadError ? (
-          <p className="break-words text-xs text-destructive" role="alert">
-            {translateError ?? proofreadError}
-          </p>
-        ) : null}
-        {(translateBusy || proofreadBusy) &&
-        batchCount &&
-        batchCount.total > 0 ? (
-          <Progress
-            className="w-full [&_[data-slot=progress-track]]:h-1 [&_[data-slot=progress-track]]:bg-border"
-            value={Math.min(batchCount.done, batchCount.total)}
-            max={batchCount.total}
-            aria-label="字幕批处理进度"
-          />
-        ) : null}
-        {!asrAvailable && asrStatusQuery.data ? (
-          <p className="break-words text-[length:var(--text-ui-label)] leading-snug text-muted-foreground">
-            {asrStatusQuery.data.message}
-            {installSupported
-              ? "。选择上方模型后点「一键下载」即可（无需手动找文件）。"
-              : ""}
-          </p>
-        ) : null}
+              {installSupported ? (
+                <div className="flex flex-wrap items-end gap-2 border-t border-border/70 pt-[var(--space-ui-4)]">
+                  <label className="flex min-w-[9rem] flex-1 flex-col gap-1 text-xs">
+                    <span className="text-muted-foreground">
+                      {asrAvailable ? "下载更多模型" : "一键安装转写"}
+                    </span>
+                    <NativeSelect
+                      size="sm"
+                      className="w-full"
+                      value={installModelId}
+                      disabled={busy}
+                      onChange={(e) => setInstallModelId(e.target.value)}
+                      aria-label="ASR model to download"
+                    >
+                      {(catalog.length > 0
+                        ? catalog
+                        : [
+                            {
+                              id: "tiny",
+                              label: "Tiny（快 · 约 75 MB）",
+                              installed: false,
+                            },
+                            {
+                              id: "base",
+                              label: "Base（推荐 · 约 142 MB）",
+                              installed: false,
+                            },
+                            {
+                              id: "small",
+                              label: "Small（更准 · 约 466 MB）",
+                              installed: false,
+                            },
+                          ]
+                      ).map((item) => (
+                        <NativeSelectOption key={item.id} value={item.id}>
+                          {item.label}
+                          {"installed" in item && item.installed ? " · 已安装" : ""}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  <Button
+                    type="button"
+                    variant={asrAvailable ? "outline" : "default"}
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleInstallAsr()}
+                    title="下载转写引擎（若缺）与所选模型到本机应用数据目录"
+                  >
+                    {installBusy
+                      ? "下载中…"
+                      : asrAvailable
+                        ? "下载模型"
+                        : "一键下载"}
+                  </Button>
+                </div>
+              ) : null}
+
+              {!asrAvailable && asrStatusQuery.data ? (
+                <p className="break-words text-[length:var(--text-ui-label)] leading-snug text-muted-foreground">
+                  {asrStatusQuery.data.message}
+                  {installSupported
+                    ? "。选择上方模型后点「一键下载」即可（无需手动找文件）。"
+                    : ""}
+                </p>
+              ) : null}
+            </WorkshopTask>
+            <WorkshopTask
+              title="翻译与校对"
+              icon={Languages}
+              hint={canTranslate ? "使用播放中的字幕轨 · " + selected?.label : "请先在文稿中选择文本字幕轨"}
+              feedback={
+                <>
+                  {proofreadProgress && <p className="text-muted-foreground">{proofreadProgress}</p>}
+                  {translateProgress ? (
+                    <p className="text-xs text-muted-foreground">{translateProgress}</p>
+                  ) : null}
+                  {translateError || proofreadError ? (
+                    <p className="break-words text-xs text-destructive" role="alert">
+                      {translateError ?? proofreadError}
+                    </p>
+                  ) : null}
+                  {(translateBusy || proofreadBusy) &&
+                  batchCount &&
+                  batchCount.total > 0 ? (
+                    <Progress
+                      className="w-full [&_[data-slot=progress-track]]:h-1 [&_[data-slot=progress-track]]:bg-border"
+                      value={Math.min(batchCount.done, batchCount.total)}
+                      max={batchCount.total}
+                      aria-label="字幕批处理进度"
+                    />
+                  ) : null}
+                </>
+              }
+            >
+              <p className="wrap-anywhere text-muted-foreground">
+                翻译和校对会将所选字幕发送给 {workshopModels.modelLabel}，可能产生费用。任务使用独立会话，不写入 AI 对话历史。
+              </p>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="flex min-w-[7rem] flex-1 flex-col gap-1 text-xs">
+                  <span className="text-muted-foreground">翻译目标语言</span>
+                  <NativeSelect
+                    size="sm"
+                    className="w-full"
+                    value={targetLang}
+                    disabled={busy}
+                    onChange={(e) => setTargetLang(e.target.value)}
+                    aria-label="Target language for subtitle translation"
+                  >
+                    {LANG_PRESETS.map((lang) => (
+                      <NativeSelectOption key={lang.value} value={lang.value}>
+                        {lang.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </label>
+                {workshopModels.hasModelOptions ? (
+                  <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs">
+                    <span className="text-muted-foreground">翻译模型</span>
+                    <NativeSelect
+                      size="sm"
+                      className="w-full"
+                      value={workshopModels.modelId}
+                      disabled={busy}
+                      onChange={(e) =>
+                        workshopModels.patchSettings({ modelId: e.target.value })
+                      }
+                      aria-label="Subtitle translation model"
+                    >
+                      <NativeSelectOption value="">默认</NativeSelectOption>
+                      {workshopModels.modelOptions.map((option) => (
+                        <NativeSelectOption key={option.value} value={option.value}>
+                          {option.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                ) : (
+                  <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs">
+                    <span className="text-muted-foreground">翻译模型 ID</span>
+                    <Input
+                      className="h-8 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm disabled:opacity-50"
+                      value={workshopModels.modelId}
+                      disabled={busy}
+                      placeholder="如 gpt-5.6-luna"
+                      aria-label="Subtitle translation model id"
+                      onChange={(e) =>
+                        workshopModels.patchSettings({ modelId: e.target.value })
+                      }
+                    />
+                  </label>
+                )}
+                {workshopModels.hasReasoningOptions ? (
+                  <label className="flex min-w-[6rem] flex-1 flex-col gap-1 text-xs">
+                    <span className="text-muted-foreground">思考程度</span>
+                    <NativeSelect
+                      size="sm"
+                      className="w-full"
+                      value={workshopModels.reasoningEffort}
+                      disabled={busy}
+                      onChange={(e) =>
+                        workshopModels.patchSettings({
+                          reasoningEffort: e.target.value,
+                        })
+                      }
+                      aria-label="Subtitle translation reasoning effort"
+                    >
+                      <NativeSelectOption value="">默认</NativeSelectOption>
+                      {workshopModels.reasoningOptions.map((option) => (
+                        <NativeSelectOption key={option.value} value={option.value}>
+                          {option.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || !canTranslate}
+                  onClick={() => void handleTranslate()}
+                  title="使用字幕工坊独立会话翻译（不与 AI 对话共用）"
+                >
+                  {translateBusy ? "翻译中…" : "翻译字幕"}
+                </Button>
+                <Field orientation="horizontal" className="w-fit items-center gap-1">
+                  <Checkbox
+                    id="transcript-backfill-glossary"
+                    checked={backfillGlossary}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      patchWorkshopSettings({ backfillGlossary: checked })
+                    }
+                  />
+                  <FieldLabel htmlFor="transcript-backfill-glossary" className="w-fit text-xs text-muted-foreground">
+                    回填译名表
+                  </FieldLabel>
+                </Field>
+                <Field orientation="horizontal" className="w-fit items-center gap-1">
+                  <Checkbox
+                    id="transcript-glossary-review-mode"
+                    checked={glossaryReviewMode}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      patchWorkshopSettings({ glossaryReviewMode: checked })
+                    }
+                  />
+                  <FieldLabel htmlFor="transcript-glossary-review-mode" className="w-fit text-xs text-muted-foreground">
+                    审核模式
+                  </FieldLabel>
+                </Field>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || !canTranslate}
+                  onClick={() => void handleProofread()}
+                  title="校对源语言字幕（错别字/OCR/误听），不翻译不改时间轴"
+                >
+                  {proofreadBusy ? "校对中…" : "校对字幕"}
+                </Button>
+                <Field orientation="horizontal" className="w-fit items-center gap-1">
+                  <Checkbox
+                    id="transcript-strip-sound-tags"
+                    checked={stripSoundTags}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      patchWorkshopSettings({ stripSoundTags: checked })
+                    }
+                  />
+                  <FieldLabel htmlFor="transcript-strip-sound-tags" className="w-fit text-xs text-muted-foreground">
+                    去音效标签
+                  </FieldLabel>
+                </Field>
+              </div>
+            </WorkshopTask>
           </div>
         ) : null}
       </div>

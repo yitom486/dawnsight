@@ -7,12 +7,16 @@ import {
   Check,
   ChevronDown,
   History,
+  Info,
   MoreHorizontal,
   Plus,
+  RefreshCw,
+  Settings2,
   StickyNote,
   ShieldCheck,
+  X,
 } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@dawnsight/ui/button";
 import {
@@ -35,11 +39,15 @@ type Props = {
   chatTitle?: string | null;
   connectionState: AcpConnectionState;
   statusLine?: string | null;
+  sessionInfo?: string | null;
+  sessionBanner?: string | null;
   statusError?: string | null;
   loading?: boolean;
   busy?: boolean;
   historyCount?: number;
   quotaBadge?: ReactNode;
+  companionTrigger?: ReactNode;
+  renderSettings?: (onClose: () => void) => ReactNode;
   quickNoteDisabled?: boolean;
   quickNoteOpen?: boolean;
   /** 多 Agent 一键切换：有且仅当 profiles > 1 且给了 onSwitchProfile 才渲染下拉。 */
@@ -84,11 +92,15 @@ export function ChatToolbar({
   chatTitle,
   connectionState,
   statusLine,
+  sessionInfo,
+  sessionBanner,
   statusError,
   loading,
   busy,
   historyCount = 0,
   quotaBadge,
+  companionTrigger,
+  renderSettings,
   quickNoteDisabled,
   quickNoteOpen = false,
   profiles,
@@ -104,9 +116,18 @@ export function ChatToolbar({
   onReconnect,
 }: Props) {
   const quickNoteAnchorRef = useRef<HTMLDivElement>(null);
-  const quickNoteButtonRef = useRef<HTMLButtonElement>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const [panel, setPanel] = useState<"details" | "settings" | null>(null);
+  const hasDetails = Boolean(chatTitle || sessionInfo || sessionBanner || quotaBadge);
+  const closePanel = () => {
+    setPanel(null);
+    moreButtonRef.current?.focus();
+  };
   const canSwitchAgent =
     onSwitchProfile && (profiles?.length ?? 0) > 1 && activeProfileId;
+  const currentActivity = activeProfileId && activity?.[activeProfileId];
+  const responding = currentActivity === "正在回答" && connectionState === "connected";
+  const statusLabel = responding ? currentActivity : CONNECTION_LABEL[connectionState];
 
   const titleNode = canSwitchAgent ? (
     <DropdownMenu>
@@ -116,7 +137,7 @@ export function ChatToolbar({
             type="button"
             size="sm"
             variant="ghost"
-            className="h-7 max-w-[11rem] cursor-pointer truncate rounded-md border border-transparent bg-transparent px-1 font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground outline-none hover:bg-transparent hover:border-border focus-visible:border-border focus-visible:ring-0 disabled:cursor-default disabled:opacity-60"
+            className="h-7 max-w-full cursor-pointer gap-1 rounded-md border border-transparent bg-transparent px-1 font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground outline-none hover:bg-transparent hover:border-border focus-visible:border-border focus-visible:ring-0 disabled:cursor-default disabled:opacity-60"
             disabled={switchDisabled}
             aria-label="切换 Agent"
             title={`切换 Agent：${agentLabel}（各家会话记忆独立保留）`}
@@ -131,7 +152,7 @@ export function ChatToolbar({
       <DropdownMenuContent
         align="start"
         side="bottom"
-        className="z-[100] min-w-[12rem]"
+        className="z-[100] min-w-[12rem] max-w-[15rem]"
       >
         {profiles?.map((profile) => {
           const isActive = profile.id === activeProfileId;
@@ -167,7 +188,7 @@ export function ChatToolbar({
       </DropdownMenuContent>
     </DropdownMenu>
   ) : (
-    <span className="min-w-0 truncate font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground">
+    <span title={agentLabel} className="block truncate font-sans text-[length:var(--text-ui-meta)] font-medium text-foreground">
       {agentLabel}
     </span>
   );
@@ -175,15 +196,15 @@ export function ChatToolbar({
   const statusNode = (
     <ChatStatusBadge
       tone={CONNECTION_TONE[connectionState]}
-      pulse={connectionState === "connecting"}
-      title={CONNECTION_LABEL[connectionState]}
+      pulse={responding || connectionState === "connecting"}
+      title={statusLabel}
       className={cn(
-        "text-[length:var(--text-ui-label)]",
+        "shrink-0 text-[length:var(--text-ui-label)]",
         connectionState !== "error" && "text-muted-foreground",
       )}
       label={
-        <span className={cn(QUIET_STATES.has(connectionState) && "sr-only")}>
-          {CONNECTION_LABEL[connectionState]}
+        <span className={QUIET_STATES.has(connectionState) ? "sr-only" : "@max-[320px]/toolbar:sr-only"}>
+          {statusLabel}
         </span>
       }
     />
@@ -191,18 +212,20 @@ export function ChatToolbar({
 
   const actionsNode = (
     <>
-      {quotaBadge}
       {(connectionState === "error" || connectionState === "idle") && onReconnect ? (
         <Button
           size="sm"
           variant="outline"
-          className="h-7 px-2 text-[length:var(--text-ui-label)]"
+          className="h-7 px-2 text-[length:var(--text-ui-label)] @max-[320px]/toolbar:w-7 @max-[320px]/toolbar:px-0"
+          title="重连"
           disabled={busy || loading}
           onClick={onReconnect}
         >
-          重连
+          <RefreshCw className="size-3.5 @[320px]/toolbar:hidden" />
+          <span className="@max-[320px]/toolbar:sr-only">重连</span>
         </Button>
       ) : null}
+      {companionTrigger}
       {onWatchedChat ? (
         <Button
           size="icon"
@@ -245,13 +268,13 @@ export function ChatToolbar({
       >
         <Plus className="size-3.5" />
       </Button>
-      {onQuickNoteOpenChange ? (
+      {onQuickNoteOpenChange || hasDetails || renderSettings ? (
         <div ref={quickNoteAnchorRef}>
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
                 <Button
-                  ref={quickNoteButtonRef}
+                  ref={moreButtonRef}
                   size="icon"
                   variant="ghost"
                   className="size-7"
@@ -267,14 +290,27 @@ export function ChatToolbar({
               side="bottom"
               className="z-[100] min-w-[10rem]"
             >
-              <DropdownMenuItem
-                className="cursor-pointer gap-2"
-                disabled={busy || quickNoteDisabled}
-                onClick={() => onQuickNoteOpenChange(!quickNoteOpen)}
-              >
-                <StickyNote className="size-3.5 text-muted-foreground" />
-                快速写批注
-              </DropdownMenuItem>
+              {onQuickNoteOpenChange && (
+                <DropdownMenuItem
+                  disabled={busy || quickNoteDisabled}
+                  onClick={() => onQuickNoteOpenChange(!quickNoteOpen)}
+                >
+                  <StickyNote />
+                  快速写批注
+                </DropdownMenuItem>
+              )}
+              {hasDetails && (
+                <DropdownMenuItem onClick={() => setPanel(panel === "details" ? null : "details")}>
+                  <Info />
+                  {panel === "details" ? "收起对话详情" : "对话详情"}
+                </DropdownMenuItem>
+              )}
+              {renderSettings && (
+                <DropdownMenuItem onClick={() => setPanel(panel === "settings" ? null : "settings")}>
+                  <Settings2 />
+                  {panel === "settings" ? "收起 Agent 设置" : "Agent 设置"}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -283,10 +319,10 @@ export function ChatToolbar({
   );
 
   return (
-    <ChatColumn className="shrink-0 space-y-1 border-b border-border py-2">
+    <ChatColumn className="@container/toolbar shrink-0 space-y-1 border-b border-border py-2">
       <div className="relative">
         <ChatPanelHeader
-          className="items-center border-b-0 px-0 py-0"
+          className="items-center gap-1 border-b-0 px-0 py-0 [&>div:first-child>div]:flex-nowrap [&>div:first-child>div]:gap-1 [&>div:first-child>div>span:first-child]:min-w-0"
           title={titleNode}
           status={statusNode}
           actions={actionsNode}
@@ -314,32 +350,47 @@ export function ChatToolbar({
             })}
           </div>
         )}
-        {chatTitle ? (
-          <p className="mt-1 break-words text-[length:var(--text-ui-label)] text-muted-foreground">
-            {chatTitle}
-          </p>
-        ) : null}
-
         {onQuickNoteOpenChange ? (
           <QuickNoteDialog
             open={quickNoteOpen}
             onOpenChange={onQuickNoteOpenChange}
             onSaved={onQuickNoteSaved}
             anchorRef={quickNoteAnchorRef}
-            triggerRef={quickNoteButtonRef}
+            triggerRef={moreButtonRef}
           />
         ) : null}
       </div>
 
       {statusError ? (
-        <p className="break-words text-[length:var(--text-ui-label)] text-destructive">
+        <p role="alert" className="wrap-anywhere text-[length:var(--text-ui-label)] text-destructive">
           {statusError}
         </p>
       ) : statusLine ? (
-        <p className="break-words text-[length:var(--text-ui-label)] text-muted-foreground">
+        <p role="status" className="wrap-anywhere text-[length:var(--text-ui-label)] text-muted-foreground">
           {statusLine}
         </p>
       ) : null}
+      {panel === "details" && hasDetails && (
+        <section aria-label="对话详情" className="space-y-1 text-xs text-muted-foreground">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">对话详情</span>
+            <Button size="icon" variant="ghost" className="size-7" aria-label="收起对话详情" onClick={closePanel}>
+              <X className="size-3.5" />
+            </Button>
+          </div>
+          <div className="max-h-[25dvh] space-y-1 overflow-y-auto wrap-anywhere">
+            {chatTitle && <p className="text-foreground">{chatTitle}</p>}
+            {sessionInfo && <p>{sessionInfo}</p>}
+            {sessionBanner && <p>{sessionBanner}</p>}
+          </div>
+          {quotaBadge && (
+            <div className="flex justify-end empty:hidden [&_[role=dialog]]:max-w-[100cqw]">
+              {quotaBadge}
+            </div>
+          )}
+        </section>
+      )}
+      {panel === "settings" && renderSettings?.(closePanel)}
     </ChatColumn>
   );
 }

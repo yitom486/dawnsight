@@ -12,20 +12,20 @@ import { useUiStore } from "@/features/player/uiStore";
 function describeMediaIdentity(
   currentFile: string | null,
   sourceKind: string | null | undefined,
-): { label: string; remote: boolean } {
-  if (!currentFile) return { label: "未打开", remote: false };
+): string {
+  if (!currentFile) return "未打开";
   const remote =
     sourceKind === "remote" || /^https?:/i.test(currentFile.trimStart());
-  if (!remote) return { label: currentFile, remote: false };
+  if (!remote) return currentFile;
   try {
     const url = new URL(currentFile);
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return { label: "在线视频", remote: true };
+      return "在线视频";
     }
     const host = url.hostname.replace(/^www\./, "");
-    return { label: host || "在线视频", remote: true };
+    return host || "在线视频";
   } catch {
-    return { label: "在线视频", remote: true };
+    return "在线视频";
   }
 }
 
@@ -34,49 +34,37 @@ export function PlaybackInterfaceSettingsPanel() {
   const sourceKind = usePlayerStore((state) => state.sourceKind);
   const fullscreen = useUiStore((state) => state.fullscreen);
   const setFullscreen = useUiStore((state) => state.setFullscreen);
-  const identity = describeMediaIdentity(currentFile, sourceKind);
+  const label = describeMediaIdentity(currentFile, sourceKind);
 
   return (
-    <div className="space-y-3">
-      <p className="text-xs text-muted-foreground">
-        调整全屏播放，并查看当前媒体的播放选项。
-      </p>
-      <SharedField
-        orientation="horizontal"
-        className="items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-sm"
-      >
-        <FieldContent className="gap-0">
+    <div className="space-y-4">
+      <SharedField orientation="horizontal" className="items-center justify-between gap-3">
+        <FieldContent className="gap-1">
           <FieldLabel htmlFor="playback-fullscreen" className="font-medium">
             全屏播放
           </FieldLabel>
-          <FieldDescription className="mt-0.5 text-xs">
-            将播放窗口切换为全屏。
+          <FieldDescription className="text-xs">
+            按 F 切换全屏，Esc 退出。
           </FieldDescription>
         </FieldContent>
         <Switch
-          className="min-h-7 data-[size=default]:w-12 [&_[data-slot=switch-thumb]]:size-6"
           id="playback-fullscreen"
           checked={fullscreen}
           onCheckedChange={(checked) => void setFullscreen(checked)}
         />
       </SharedField>
-      {sourceKind === "remote" ? (
+      {sourceKind === "remote" && (
         <div
           role="group"
           aria-label="在线视频清晰度"
-          className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-sm"
+          className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4"
         >
-          <span>
-            <span className="block font-medium">在线视频清晰度</span>
-            <span className="mt-0.5 block text-xs text-muted-foreground">
-              选择当前视频可用的清晰度。
-            </span>
-          </span>
+          <span className="font-medium">在线视频清晰度</span>
           <QualitySelect />
         </div>
-      ) : null}
-      <p className="break-words text-xs text-muted-foreground">
-        当前媒体：{identity.label}
+      )}
+      <p className="border-t border-border pt-4 text-xs wrap-anywhere text-muted-foreground">
+        当前媒体：{label}
       </p>
     </div>
   );

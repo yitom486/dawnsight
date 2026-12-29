@@ -102,7 +102,7 @@ export function VolumeControl({
         )}
       </Button>
       <PlayerSlider
-        className="min-w-0 flex-1"
+        className="min-w-0 flex-1 @max-[600px]/player:hidden"
         tone="neutral"
         min={0}
         max={100}

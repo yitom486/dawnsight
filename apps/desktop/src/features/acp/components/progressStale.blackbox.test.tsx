@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -252,15 +253,18 @@ it("sends a visual question only on click, anchored at that click and never queu
   });
   renderPanel();
   await screen.findByText("已连接");
-  const action = screen.getByRole("button", { name: /分析刚才画面/ });
+  const user = userEvent.setup();
+  const action = screen.getByRole("button", { name: "画面提问" });
   act(() => usePlayerStore.setState({ isSeeking: true }));
   expect(action).toBeDisabled();
   act(() => usePlayerStore.setState({ isSeeking: false }));
   fireEvent.change(screen.getByPlaceholderText(/输入问题/), { target: { value: "他拿了什么？" } });
-  act(() => usePlayerStore.setState({ currentTimeMs: 5300, revision: 8 }));
   const prompts = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "acp_prompt");
+  await user.click(action);
+  const recent = await screen.findByRole("menuitem", { name: "分析刚才画面 · 发送 4 帧" });
+  act(() => usePlayerStore.setState({ currentTimeMs: 5300, revision: 8 }));
   expect(prompts()).toHaveLength(0);
-  fireEvent.click(action);
+  await user.click(recent);
   await waitFor(() => expect(prompts()).toHaveLength(1));
   expect(prompts()[0][1]).toMatchObject({
     text: "他拿了什么？", visualRevision: 8, images: [],
@@ -278,14 +282,16 @@ it("requests earlier watched frames explicitly and locks both actions for the tu
   });
   renderPanel();
   await screen.findByText("已连接");
-  const recall = screen.getByRole("button", { name: /找相似画面/ });
-  const recent = screen.getByRole("button", { name: /分析刚才画面/ });
+  const user = userEvent.setup();
+  const action = screen.getByRole("button", { name: "画面提问" });
   fireEvent.change(screen.getByPlaceholderText(/输入问题/), { target: { value: "还是同一辆车吗？" } });
-  fireEvent.click(recall);
+  await user.click(action);
+  await user.click(await screen.findByRole("menuitem", { name: "找相似画面 · 发送 4 帧" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("acp_prompt", expect.objectContaining({
     text: "还是同一辆车吗？", visualRevision: 9, visualRecall: true, images: [],
     context: expect.objectContaining({ mediaPath: "/film.mkv", positionMs: 138000 }),
   })));
-  expect(recall).toBeDisabled();
-  expect(recent).toBeDisabled();
+  expect(action).toBeDisabled();
+  expect(screen.queryByRole("menuitem", { name: /找相似画面/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: /分析刚才画面/ })).not.toBeInTheDocument();
 });

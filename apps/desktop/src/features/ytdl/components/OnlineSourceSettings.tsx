@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 
 import { Button } from "@dawnsight/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@dawnsight/ui/collapsible";
 import { errorMessage } from "@/lib/format";
 import {
   getYtdlCookieStatus,
@@ -32,7 +34,9 @@ function recommendsCookieFile(message: string | undefined): boolean {
   );
 }
 
-export function OnlineSourceSettings() {
+export function OnlineSourceSettings({ loginRequired = false }: { loginRequired?: boolean }) {
+  const [guideOpen, setGuideOpen] = useState<boolean>();
+  const [browserOpen, setBrowserOpen] = useState<boolean>();
   const [actionError, setActionError] = useState<unknown>(null);
   const queryClient = useQueryClient();
   const statusQuery = useQuery({
@@ -55,9 +59,14 @@ export function OnlineSourceSettings() {
     enabled: browserMode,
   });
 
+  const testCookies = useMutation({
+    mutationFn: testYtdlCookies,
+  });
+
   const saveCookies = useMutation({
     mutationFn: setYtdlCookies,
     onSuccess: (status) => {
+      testCookies.reset();
       queryClient.setQueryData(["ytdl-cookies"], status);
     },
   });
@@ -72,16 +81,11 @@ export function OnlineSourceSettings() {
     },
   });
 
-  const testCookies = useMutation({
-    mutationFn: testYtdlCookies,
-  });
-
   const ytdl = statusQuery.data;
   const busy =
     saveCookies.isPending || install.isPending || testCookies.isPending;
 
-  // Mutation errors remain in Query; also handle failures before a mutation
-  // (for example the native file picker) without an unhandled rejection.
+  // Report the latest action, including errors before a mutation starts (file picker).
   const runAction = async (action: () => Promise<unknown>) => {
     setActionError(null);
     try {
@@ -155,73 +159,107 @@ export function OnlineSourceSettings() {
   };
 
   const profiles = profilesQuery.data ?? [];
+  const profilesUnavailable = profilesQuery.isError && profiles.length === 0;
+  const recommendFile =
+    testCookies.data?.ok === false && recommendsCookieFile(testCookies.data.message);
 
   return (
-    <div className="space-y-2 text-left text-xs">
-      <p className="font-medium text-foreground">在线解析 / 登录态</p>
-      <p className="break-words text-muted-foreground">
-        {ytdl?.message ?? (statusQuery.isError ? null :  "正在检查解析组件…")}
-      </p>
-      {statusQuery.isError && !ytdl ? (
-        <p className="break-words text-[11px] text-destructive">
-          {errorMessage(statusQuery.error)}
-        </p>
-      ) : null}
-      {ytdl?.installSupported ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={busy}
-          onClick={() => void runAction(() => install.mutateAsync())}
-        >
-          {install.isPending
-            ? ytdl.cliReady
-              ? "正在更新…"
-              : "正在安装…"
-            : ytdl.cliReady
-              ? "更新在线解析组件"
-              : "安装在线解析组件"}
-        </Button>
-      ) : null}
-
-      <p className="break-words pt-1 text-muted-foreground">
-        {cookie?.message ?? (cookieQuery.isError ? null :
-          "登录态仅本机使用，不会交给 AI。公开视频可不导入。")}
-      </p>
-      {cookieQuery.isError && !cookie ? (
-        <p className="break-words text-[11px] text-destructive">
-          {errorMessage(cookieQuery.error)}
-        </p>
-      ) : null}
-
-      <div className="space-y-2 px-0 py-1 text-[11px] leading-relaxed">
-        <p className="font-medium text-foreground">
-          Chrome 无法直读时：三步导入 cookies.txt
-        </p>
-        <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
-          <li>扩展商店安装可导出 Netscape cookies.txt 的扩展</li>
-          <li>在 youtube.com（或 B 站）用目标账号登录后导出文件</li>
-          <li>点下方按钮导入 →「测试登录态是否可读」→ 再打开链接</li>
-        </ol>
-        <p className="text-muted-foreground">
-          说明：这不是 Google / B 站官方 OAuth；只是把浏览器里的登录态文件交给本机解析。路径会记住，过期后再导出一次即可。
-        </p>
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy}
-          onClick={() => void runAction(importFile)}
-        >
-          {fileMode ? "重新导入 cookies.txt" : "导入 cookies.txt（推荐）"}
-        </Button>
+    <section className="space-y-3 border-t border-border pt-5 text-xs wrap-anywhere">
+      <h3 className="text-sm font-medium">在线解析 / 登录态</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {statusQuery.isError && !ytdl ? (
+          <p role="alert" className="text-destructive">{errorMessage(statusQuery.error)}</p>
+        ) : (
+          <p className="text-muted-foreground">{ytdl?.message ?? "正在检查解析组件…"}</p>
+        )}
+        {ytdl?.installSupported && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void runAction(() => install.mutateAsync())}
+          >
+            {install.isPending
+              ? ytdl.cliReady ? "正在更新…" : "正在安装…"
+              : ytdl.cliReady ? "更新在线解析组件" : "安装在线解析组件"}
+          </Button>
+        )}
+      </div>
+      <div className="space-y-1 leading-relaxed">
+        {cookieQuery.isError && !cookie ? (
+          <p role="alert" className="text-destructive">{errorMessage(cookieQuery.error)}</p>
+        ) : (
+          <p>{cookie?.message ?? "正在检查登录态…"}</p>
+        )}
+        <p className="text-muted-foreground">导入的登录态保存在本机，仅用于解析和播放，不会发送给 AI。</p>
       </div>
 
-      <details className="rounded-md border border-border/60 px-2 py-1.5">
-        <summary className="cursor-pointer text-[11px] text-muted-foreground">
-          高级：尝试从浏览器直接读取（多数 Chrome 会失败）
-        </summary>
-        <div className="mt-2 space-y-2">
+      <Collapsible open={guideOpen ?? (loginRequired || recommendFile)} onOpenChange={setGuideOpen}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => void runAction(importFile)}
+          >
+            {fileMode ? "重新导入 cookies.txt" : "导入 cookies.txt"}
+          </Button>
+          {(fileMode || browserMode) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || !ytdl?.cliReady}
+              onClick={() => void runAction(() => testCookies.mutateAsync())}
+            >
+              {testCookies.isPending ? "测试中…" : "测试登录态是否可读"}
+            </Button>
+          )}
+          <CollapsibleTrigger
+            render={<Button type="button" variant="ghost" size="sm" />}
+            className="gap-1 px-2 text-xs text-muted-foreground aria-expanded:[&>svg]:rotate-180"
+          >
+            导入步骤
+            <ChevronDown aria-hidden="true" />
+          </CollapsibleTrigger>
+        </div>
+        <CollapsibleContent>
+          <ol className="mt-2 list-decimal space-y-1 pl-4 leading-relaxed text-muted-foreground">
+            <li>在浏览器中登录视频网站，确认能播放该视频。</li>
+            <li>仅导出该站点的 Netscape 格式 cookies.txt，文件不要超过 4 MiB。</li>
+            <li>点「导入 cookies.txt」，等可读性测试通过后重新打开链接。</li>
+          </ol>
+        </CollapsibleContent>
+      </Collapsible>
+
+      {testCookies.data && (
+        <p role={testCookies.data.ok ? "status" : "alert"}
+          className={testCookies.data.ok ? "text-foreground" : "text-destructive"}>
+          {testCookies.data.message}
+        </p>
+      )}
+      {recommendFile && <p>浏览器直读失败时，请按上方三步导入 cookies.txt。</p>}
+      {actionError != null && (
+        <p role="alert" className="text-destructive">{errorMessage(actionError)}</p>
+      )}
+      {browserMode && profilesUnavailable && (
+        <p role="alert" className="text-destructive">{errorMessage(profilesQuery.error)}</p>
+      )}
+
+      <Collapsible open={browserOpen ?? browserMode} onOpenChange={setBrowserOpen}>
+        <CollapsibleTrigger
+          render={<Button type="button" variant="ghost" size="sm" />}
+          className="-ml-2 gap-1 px-2 text-xs text-muted-foreground aria-expanded:[&>svg]:rotate-180"
+        >
+          从浏览器读取或停用登录态
+          <ChevronDown aria-hidden="true" />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-2 pt-1">
+          <p className="text-muted-foreground">
+            浏览器登录态仅供解析使用。若播放也需要登录，请导入 cookies.txt。
+          </p>
           <div className="flex flex-wrap gap-1.5">
             <Button
               type="button"
@@ -252,15 +290,11 @@ export function OnlineSourceSettings() {
             ))}
           </div>
 
-          {browserMode ? (
+          {browserMode && !profilesUnavailable && (
             <div className="space-y-1.5">
               <p className="text-[11px] text-muted-foreground">选择配置档案</p>
               {profilesQuery.isLoading ? (
                 <p className="text-muted-foreground">正在扫描本机配置档案…</p>
-              ) : profilesQuery.isError && profiles.length === 0 ? (
-                <p className="break-words text-[11px] text-destructive">
-                  {errorMessage(profilesQuery.error)}
-                </p>
               ) : profiles.length === 0 ? (
                 <p className="text-muted-foreground">
                   未找到可用配置档案，请改用上方导入 cookies.txt。
@@ -270,7 +304,7 @@ export function OnlineSourceSettings() {
                   {profiles.map((profile) => (
                     <Button
                       key={profile.id}
-                      className="max-w-full min-w-0 whitespace-normal break-words text-left"
+                      className="h-auto min-h-9 min-w-0 max-w-full py-1 text-left whitespace-normal wrap-anywhere"
                       type="button"
                       size="sm"
                       variant={
@@ -288,57 +322,9 @@ export function OnlineSourceSettings() {
                 </div>
               )}
             </div>
-          ) : null}
-        </div>
-      </details>
-
-      {cookie?.mode !== "none" ? (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy || !ytdl?.cliReady}
-            onClick={() => void runAction(() => testCookies.mutateAsync())}
-          >
-            {testCookies.isPending ? "测试中…" : "测试登录态是否可读"}
-          </Button>
-          {testCookies.data ? (
-            <span
-              className={
-                testCookies.data.ok ? "inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] font-medium text-foreground" : "break-words text-destructive"
-              }
-            >
-              {testCookies.data.ok ? (
-                <>
-                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-success" />
-                  <span className="min-w-0 break-words">{testCookies.data.message}</span>
-                </>
-              ) : (
-                testCookies.data.message
-              )}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
-      {testCookies.data &&
-      !testCookies.data.ok &&
-      recommendsCookieFile(testCookies.data.message) ? (
-        <p className="break-words text-[11px] text-foreground">
-          <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-warning" />
-          浏览器直读失败时，请按上方三步导入 cookies.txt（不要期待 Google
-          一键授权）。
-        </p>
-      ) : null}
-
-      {(actionError || saveCookies.error || install.error || testCookies.error) && (
-        <p role="alert" className="break-words text-destructive">
-          {errorMessage(
-            actionError ?? saveCookies.error ?? install.error ?? testCookies.error,
           )}
-        </p>
-      )}
-    </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </section>
   );
 }

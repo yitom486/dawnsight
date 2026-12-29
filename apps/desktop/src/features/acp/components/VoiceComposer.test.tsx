@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type ComponentProps } from "react";
@@ -95,13 +96,33 @@ it("keeps local dictation editable offline, appends to the latest draft and neve
   expect(JSON.stringify(localStorage)).not.toContain("角色是谁");
 });
 
+it("lets the user inspect and dismiss visual actions by keyboard without submitting", async () => {
+  const user = userEvent.setup();
+  const onVisual = vi.fn();
+  const { onSend, update } = mount();
+  expect(screen.queryByRole("button", { name: "画面提问" })).not.toBeInTheDocument();
+  update({ visual: { ready: true, onSend: onVisual } });
+  const trigger = button("画面提问");
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("menuitem", { name: "分析刚才画面 · 发送 4 帧" })).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: "找相似画面 · 发送 4 帧" })).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(onVisual).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 it("requires a separate confirmation for raw audio and never stores it or sends it on Enter", async () => {
-  const { onChange, onSend, onSendAudio } = mount();
+  const onVisual = vi.fn();
+  const { onChange, onSend, onSendAudio } = mount({ visual: { ready: true, onSend: onVisual } });
   await open("audio");
   click("开始录音");
   await screen.findByText("停止录音");
+  expect(button("画面提问")).toBeDisabled();
   click("停止录音");
   await screen.findByText(/未发送/);
+  expect(button("画面提问")).toBeDisabled();
   expect(calls("voice_stop")[0]?.[1]).toMatchObject({ mode: "audio", modelId: null });
   fireEvent.keyDown(input(), { key: "Enter" });
   expect(button("发送")).toBeDisabled();
@@ -111,6 +132,8 @@ it("requires a separate confirmation for raw audio and never stores it or sends 
   expect(JSON.stringify(localStorage)).not.toContain(recording.audioBase64);
   click("发送原声");
   expect(onSendAudio).toHaveBeenCalledExactlyOnceWith(recording.audioBase64);
+  expect(onVisual).not.toHaveBeenCalled();
+  expect(button("画面提问")).toBeEnabled();
   expect(screen.queryByText(/未发送/)).toBeNull();
 });
 

@@ -71,6 +71,7 @@ function acpCalls() {
 
 function resetStores() {
   usePlayerStore.setState({
+    underlay: false,
     currentFile: null,
     sourceKind: "local",
     status: "Idle",
@@ -175,6 +176,43 @@ describe("App online media mount", () => {
     expect(
       await screen.findByText("尚未打开在线媒体。"),
     ).toBeInTheDocument();
+  });
+
+  it.each([false, true])("opens the URL form directly from playback controls (underlay %s)", async (underlay) => {
+    const user = userEvent.setup();
+    const surface = screen.getByLabelText("Native video surface");
+    act(() => usePlayerStore.setState({ currentFile: "/sample.mkv", status: "Paused", underlay }));
+    if (underlay) await user.click(screen.getByRole("button", { name: "更多播放操作" }));
+    await user.click(await screen.findByRole(underlay ? "menuitem" : "button", { name: "打开在线视频" }));
+    const input = await screen.findByLabelText("在线视频 URL");
+    expect(input).toBeVisible();
+    expect(input).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "打开在线资源设置" })).toBeNull();
+    expect(screen.getByLabelText("Native video surface")).toBe(surface);
+    expect(surface.closest("div.hidden")).not.toBeNull();
+    expect(acpCalls()).toHaveLength(0);
+  });
+
+  it("waits for the fullscreen exit before opening online settings", async () => {
+    const setFullscreen = useUiStore.getState().setFullscreen;
+    const exit = vi.fn(async () => {});
+    try {
+      act(() => {
+        useUiStore.setState({ fullscreen: true, setFullscreen: exit });
+        usePlayerStore.setState({ currentFile: "/sample.mkv", status: "Paused" });
+      });
+      const user = userEvent.setup();
+      const button = screen.getByRole("button", { name: "打开在线视频" });
+      await user.click(button);
+      expect(exit).toHaveBeenCalledWith(false);
+      expect(useUiStore.getState().sidebarTab).toBe("transcript");
+      exit.mockImplementation(async () => { useUiStore.setState({ fullscreen: false }); });
+      await user.click(button);
+      expect(await screen.findByLabelText("在线视频 URL")).toBeVisible();
+      expect(useUiStore.getState().sidebarTab).toBe("settings");
+    } finally {
+      act(() => useUiStore.setState({ setFullscreen, fullscreen: false }));
+    }
   });
 
   it("keeps the same surface and chat session across cinema, reading and AI layouts", async () => {

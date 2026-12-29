@@ -576,8 +576,6 @@ export function AppShell({ children }: AppShellProps) {
   const [startupNotice, setStartupNotice] = useState<SystemStartupNotice | null>(null);
   const fullscreen = useUiStore((s) => s.fullscreen);
   const fileLabel = usePlayerStore((s) => fileName(s.currentFile));
-  const remote = usePlayerStore((s) => s.sourceKind === "remote");
-  const fileFormat = remote ? null : fileLabel?.match(/\.(\w{2,5})$/)?.[1]?.toUpperCase() ?? null;
   const playlist = usePlayerStore((s) => s.playlist);
   const playlistIndex = usePlayerStore((s) => s.playlistIndex);
   const underlayActive = usePlayerStore(
@@ -654,7 +652,7 @@ export function AppShell({ children }: AppShellProps) {
               alt="Dawnsight"
               className="size-7 rounded-lg border border-ai/40 object-cover shadow-sm pointer-events-none"
             />
-            <div className="flex min-w-0 items-baseline gap-2 max-[560px]:hidden" data-tauri-drag-region>
+            <div className="flex min-w-0 items-baseline gap-2 max-[740px]:hidden" data-tauri-drag-region>
               <p className="text-sm font-semibold tracking-tight text-surface-foreground">
                 Dawnsight
               </p>
@@ -667,14 +665,9 @@ export function AppShell({ children }: AppShellProps) {
             className="flex min-w-0 flex-1 cursor-default items-center gap-2 px-4 max-[560px]:px-1"
             data-tauri-drag-region
           >
-            <span className="truncate text-xs text-muted-foreground max-[640px]:hidden" title={fileLabel ?? undefined} data-tauri-drag-region>
+            <span className="truncate text-xs text-muted-foreground max-[460px]:hidden" title={fileLabel ?? undefined} data-tauri-drag-region>
               {fileLabel}
             </span>
-            {fileFormat ? (
-              <span className="hidden shrink-0 rounded border border-border/80 bg-muted px-1.5 py-0.5 text-[11px] font-medium tracking-wide text-muted-foreground min-[940px]:inline">
-                {fileFormat}
-              </span>
-            ) : null}
             {playlist.length > 1 && playlistIndex >= 0 ? (
               <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums min-[940px]:inline">
                 {playlistIndex + 1}/{playlist.length}

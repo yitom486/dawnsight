@@ -27,10 +27,8 @@ export function StatusLine() {
   return (
     <div
       className={cn(
-        "min-w-0 flex-1 text-xs leading-4 text-player-control-foreground/70",
-        errorText || extraMessage
-          ? "@max-[540px]/player:col-span-full @max-[540px]/player:row-start-2"
-          : "@max-[540px]/player:sr-only",
+        "min-w-0 px-1 text-xs leading-4 text-player-control-foreground/70",
+        !errorText && !extraMessage && (status === "Playing" || status === "Paused" || status === "Ready") && "sr-only",
       )}
     >
       <p role="status" className="truncate" title={statusText}>

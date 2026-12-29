@@ -464,6 +464,7 @@ describe("TranscriptPanel downloaded subtitles", () => {
     });
     useTrackStore.setState({ subtitleChoiceId: null });
     renderWorkshopPanel();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -508,6 +509,7 @@ describe("TranscriptPanel downloaded subtitles", () => {
     });
     useTrackStore.setState({ subtitleChoiceId: null });
     renderWorkshopPanel();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -557,6 +559,7 @@ describe("TranscriptPanel downloaded subtitles", () => {
     });
     useTrackStore.setState({ subtitleChoiceId: "cache:subdl:en" });
     renderWorkshopPanel();
+    fireEvent.click(screen.getByRole("button", { name: "翻译与校对" }));
     await waitFor(() => {
       expect(screen.getByText("校对字幕")).toBeInTheDocument();
       expect(
@@ -585,6 +588,7 @@ describe("TranscriptPanel downloaded subtitles", () => {
     });
     useTrackStore.setState({ subtitleChoiceId: null });
     renderWorkshopPanel();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(
         screen.getByLabelText("片名"),
@@ -633,6 +637,7 @@ describe("TranscriptPanel downloaded subtitles", () => {
     vi.useFakeTimers();
     try {
       renderWorkshopPanel();
+      fireEvent.click(screen.getByRole("button", { name: "翻译与校对" }));
       let enabled = false;
       for (let i = 0; i < 50 && !enabled; i++) {
         await act(async () => {
@@ -673,6 +678,7 @@ describe("TranscriptPanel downloaded subtitles", () => {
     });
     useTrackStore.setState({ subtitleChoiceId: null });
     renderWorkshopPanel();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -715,6 +721,7 @@ describe("TranscriptPanel reading presentation", () => {
       currentTimeMs: 500,
     });
     renderWorkshopPanel();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });

@@ -159,7 +159,8 @@
           model.dispatchEvent(new Event("change",{bubbles:true}));
         }
       }
-      if(phase==="research"){
+      if (phase === "research") {
+        (await action("报告选项")).click();
         await choose();
         const field=document.querySelector('input[aria-label="每次生成调用上限"]');
         const limit=value=>{
@@ -508,8 +509,10 @@
         button("上一个").click();
         await wait("episode six", async () => {
           const s = await state();
+          // Native open completes before playPrev finishes auto-play. Wait
+          // for the next button to unlock so auto-play cannot undo a pause.
           return s.currentFile?.endsWith("episode-6.mp4") && s.durationMs > 30000 &&
-            ["Playing","Paused"].includes(s.status);
+            s.status === "Playing" && button("下一个")?.disabled === false;
         });
       };
       // Deliberately interrupt the line midway. No continuous proof yet.
@@ -627,10 +630,28 @@
       await atRest(16000);
       button("打开 AI 对话").click();
       await wait("agent connection", () => document.body.innerText.includes("已连接"));
-      const analyze = () => wait("visual action", () => {
-        const action = byText(recall ? "找相似画面" : "分析刚才画面");
-        return action && !action.disabled && action;
-      });
+      const analyze = async () => {
+        const trigger = await wait("visual menu", () => {
+          const control = button("画面提问");
+          return control && !control.disabled && control;
+        });
+        // Exercise the real layout with a dock open in the desktop WebView.
+        const row = (name, controls) => {
+          const centers = controls.map(control => {
+            const rect = control?.getBoundingClientRect();
+            check(rect?.width > 0 && rect.height > 0, name + " control missing");
+            return rect.top + rect.height / 2;
+          });
+          check(Math.max(...centers) - Math.min(...centers) <= 2, name + " controls wrapped");
+        };
+        row("playback", [button("播放"), document.querySelector('[data-slot="seek-track"]'),
+          button("静音") || button("取消静音")]);
+        row("composer", [trigger, button("语音输入"), button("发送")]);
+        trigger.click();
+        const label = recall ? "找相似画面" : "分析刚才画面";
+        return wait("visual action", () => [...document.querySelectorAll('[role="menuitem"]')]
+          .find(item => item.textContent.includes(label + " · 发送 4 帧") && item.getAttribute("aria-disabled") !== "true"));
+      };
       (await analyze()).click();
       await wait("insufficient viewing", () => document.body.innerText.includes("请先连续播放几秒正片"));
       check(!byText("看原片"), "offered replay before watching");

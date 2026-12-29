@@ -82,8 +82,31 @@ afterEach(() => {
 });
 
 describe("OnlineSubtitleSection presentation", () => {
+  it("keeps drafts when collapsed and never starts a search or import on expansion", async () => {
+    let release!: (value: unknown) => void;
+    const parsed = new Promise((resolve) => { release = resolve; });
+    mockBackend({ library_parse_filename: () => parsed });
+    renderWorkshop();
+    const online = screen.getByRole("button", { name: "在线字幕" });
+    fireEvent.click(online);
+    fireEvent.change(await screen.findByLabelText("片名"), { target: { value: "示例影片" } });
+    fireEvent.change(screen.getByLabelText(/SubDL Key/), { target: { value: "draft-secret" } });
+    fireEvent.click(online);
+    await waitFor(() => expect(screen.queryByLabelText("片名")).not.toBeInTheDocument());
+    expect(document.body.textContent).not.toContain("draft-secret");
+    release({ key: "迟到的片名", season: 2 });
+    fireEvent.click(online);
+    await waitFor(() => expect(screen.getByLabelText("季")).toHaveValue("2"));
+    expect(screen.getByLabelText("片名")).toHaveValue("示例影片");
+    expect(screen.getByLabelText(/SubDL Key/)).toHaveValue("draft-secret");
+    const commands = vi.mocked(invoke).mock.calls.map(([cmd]) => cmd);
+    expect(commands).not.toContain("subtitle_search_online");
+    expect(commands).not.toContain("research_import");
+  });
+
   it("names fields with their visible Chinese labels", async () => {
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -104,6 +127,7 @@ describe("OnlineSubtitleSection presentation", () => {
       subtitle_provider_status: () => gate as Promise<unknown>,
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText(/检查中/)).toBeInTheDocument();
     });
@@ -120,6 +144,7 @@ describe("OnlineSubtitleSection presentation", () => {
       subtitle_provider_status: () => Promise.reject(new TypeError("providers exploded")),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.queryByText(/检查中/)).not.toBeInTheDocument();
     });
@@ -133,6 +158,7 @@ describe("OnlineSubtitleSection presentation", () => {
         Promise.resolve({ verified: false, message: "Key 无效，请检查后重试" }),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -157,6 +183,7 @@ describe("OnlineSubtitleSection presentation", () => {
         Promise.reject(new TypeError("CHECK_BACKEND exploded")),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -176,6 +203,7 @@ describe("OnlineSubtitleSection presentation", () => {
       subtitle_set_provider_key: () => Promise.resolve({ id: "subdl", hasKey: true }),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -202,6 +230,7 @@ describe("OnlineSubtitleSection presentation", () => {
         Promise.reject(new TypeError("SAVE_BACKEND exploded")),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -224,6 +253,7 @@ describe("OnlineSubtitleSection presentation", () => {
         Promise.reject(new TypeError("SEARCH_BACKEND exploded")),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -256,6 +286,7 @@ describe("OnlineSubtitleSection presentation", () => {
         Promise.reject(new TypeError("DOWNLOAD_BACKEND exploded")),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -288,6 +319,7 @@ describe("OnlineSubtitleSection presentation", () => {
         ]),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -307,6 +339,7 @@ describe("OnlineSubtitleSection presentation", () => {
       subtitle_search_online: () => gate as Promise<unknown>,
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -332,6 +365,7 @@ describe("OnlineSubtitleSection presentation", () => {
         Promise.resolve({ verified: false, message: "Key 无效" }),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
     await waitFor(() => {
       expect(screen.getByText("搜索字幕")).toBeInTheDocument();
     });
@@ -375,6 +409,7 @@ it("only searches for missing subtitles after consent and defers ambiguous impor
     research_import: search,
   });
   renderWorkshop();
+  fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
   const button = await screen.findByRole("button", { name: "自动匹配并入库" });
   await waitFor(() => expect(button).toBeEnabled());
   expect(search).not.toHaveBeenCalled();
@@ -430,6 +465,7 @@ it("separates saving from analysis, labels expanded ideas and exports without an
   fireEvent.click(await screen.findByRole("button", { name: "仅本地入库" }));
   await screen.findByText(/已入库 1 句/);
   expect(run).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
   expect(screen.queryByRole("button", { name: "自动匹配并入库" })).toBeNull();
   fireEvent.change(screen.getByLabelText("本次报告模型"), {
     target: { value: "small" },
@@ -644,6 +680,7 @@ it("refreshes an automatically imported track without starting an AI turn", asyn
     },
   });
   renderWorkshop();
+  fireEvent.click(screen.getByRole("button", { name: "在线字幕" }));
   const button = await screen.findByRole("button", { name: "自动匹配并入库" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);

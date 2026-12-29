@@ -66,6 +66,38 @@ describe("ChatToolbar", () => {
     expect(screen.getByText(longError, { exact: false })).toBeInTheDocument();
   });
 
+  it("keeps the chat title, session metadata and quota in on-demand details", async () => {
+    const user = userEvent.setup();
+    const metadata = ["这集谁最有趣？", "工作目录：D:\\video", "已恢复上次对话记忆", "配额 85%"];
+    renderToolbar({
+      chatTitle: metadata[0],
+      sessionInfo: metadata[1],
+      sessionBanner: metadata[2],
+      quotaBadge: <span>{metadata[3]}</span>,
+    });
+    for (const text of metadata) expect(screen.queryByText(text)).toBeNull();
+    const more = screen.getByRole("button", { name: "更多对话操作" });
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "对话详情" }));
+    for (const text of metadata) expect(screen.getByText(text)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "收起对话详情" }));
+    expect(screen.queryByRole("region", { name: "对话详情" })).toBeNull();
+    expect(more).toHaveFocus();
+  });
+
+  it("keeps queue updates and actionable background activity visible without opening details", () => {
+    const { onSwitchProfile } = renderToolbar({
+      busy: true,
+      activity: { codex: "正在回答", claude: "新回复" },
+      sessionInfo: "工作目录：D:\\video",
+      statusLine: "回合进行中…（已排队 2 条）",
+    });
+    expect(screen.getByText("正在回答")).toHaveClass("sr-only");
+    expect(screen.getByText(/已排队 2 条/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Claude.*新回复/ }));
+    expect(onSwitchProfile).toHaveBeenCalledWith("claude");
+  });
+
   it("renders a plain label when there is only one profile", () => {
     renderToolbar({ profiles: [PROFILES[0]!], onSwitchProfile: vi.fn() });
     expect(screen.queryByRole("button", { name: "切换 Agent" })).not.toBeInTheDocument();

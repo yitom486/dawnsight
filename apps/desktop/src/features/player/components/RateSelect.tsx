@@ -26,7 +26,7 @@ export function RateSelect({
       triggerLabel={`${rate}x`}
       className={
         compact
-          ? "h-8 w-[4.5rem] gap-1 border-transparent bg-transparent px-1.5 text-xs tabular-nums hover:bg-player-control-hover hover:text-player-control-foreground"
+          ? "h-8 w-12 justify-center border-transparent bg-transparent px-1 text-xs tabular-nums [&>span]:text-center [&>svg]:hidden hover:bg-player-control-hover hover:text-player-control-foreground"
           : "h-8 min-w-14 gap-1 px-2 text-xs tabular-nums"
       }
       contentClassName="w-36"

@@ -88,7 +88,9 @@ export function TrackControlButtons({
 
   const compact = variant === "bar";
   const btnClass = cn(
-    compact && "h-8 gap-1 border-player-control/50 bg-player-surface/40 px-2 text-xs text-player-control-foreground hover:bg-player-control-hover/60",
+    compact && "h-8 gap-1 border-transparent bg-transparent px-2 text-xs text-player-control-foreground hover:bg-player-control-hover",
+    compact && "@max-[1080px]/player:size-8 @max-[1080px]/player:justify-center @max-[1080px]/player:px-0 @max-[1080px]/player:[&>span]:sr-only @max-[1080px]/player:[&>svg:last-child]:hidden",
+    !compact && "@max-[340px]/tracks:size-8 @max-[340px]/tracks:justify-center @max-[340px]/tracks:px-0 @max-[340px]/tracks:[&>span]:sr-only @max-[340px]/tracks:[&>svg:last-child]:hidden",
     compact ? "max-w-[7rem]" : "h-8 max-w-[9rem] shrink gap-1 px-2 text-xs",
   );
 
@@ -160,7 +162,7 @@ export function TrackControlButtons({
 
   return (
     <>
-      <div className={cn("flex items-center gap-1", compact ? "shrink-0" : "min-w-0 flex-[1_1_13rem]")}>
+      <div className={cn("flex items-center gap-1", compact ? "shrink-0" : "min-w-0 flex-1")}>
         {cinema ? (
           <>
             <Tooltip>
@@ -230,7 +232,7 @@ export function TrackControlButtons({
       </div>
 
       {cinema && (audioInlineOpen || subtitleInlineOpen) ? (
-        <div className="flex flex-wrap gap-1 border-t border-player-control/50 px-3 py-2">
+        <div className="order-last flex basis-full flex-wrap gap-1 border-t border-player-control/50 px-3 py-2">
           {audioInlineOpen
             ? audioTracks.map((track) => (
                 <Button

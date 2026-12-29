@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OnlineResourceSettingsPanel } from "./OnlineResourceSettingsPanel";
@@ -69,6 +70,10 @@ function renderPanel(onClient?: (client: QueryClient) => void) {
   );
 }
 
+function openBrowserSettings() {
+  fireEvent.click(screen.getByRole("button", { name: "从浏览器读取或停用登录态" }));
+}
+
 const setCookiesCalls = () =>
   vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "ytdl_set_cookies");
 
@@ -86,6 +91,26 @@ afterEach(() => {
 });
 
 describe("OnlineSourceSettings presentation and wiring", () => {
+  it("keeps status and privacy visible while opening help without touching login data", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    expect(await screen.findByText(FILE_COOKIES.message)).toBeVisible();
+    expect(screen.getByText(/不会发送给 AI/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Firefox" })).not.toBeInTheDocument();
+    const guide = screen.getByRole("button", { name: "导入步骤" });
+    expect(guide).toHaveAttribute("aria-expanded", "false");
+    await user.click(guide);
+    expect(screen.getByText(/Netscape 格式/)).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(guide).toHaveAttribute("aria-expanded", "false");
+    openBrowserSettings();
+    expect(screen.getByRole("button", { name: "Firefox" })).toBeVisible();
+    expect(setCookiesCalls()).toHaveLength(0);
+    expect(pickFile).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("ytdl_test_cookies");
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("ytdl_list_browser_profiles");
+  });
+
   it("keeps cached profiles usable when a background refresh fails", async () => {
     let client!: QueryClient;
     let refreshFails = false;
@@ -122,6 +147,7 @@ describe("OnlineSourceSettings presentation and wiring", () => {
       [command]: () => { failedCalls++; return Promise.reject(failure); },
     });
     renderPanel();
+    if (flow === "mode" || flow === "browser") openBrowserSettings();
     const button = await screen.findByRole("button", { name });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
@@ -151,7 +177,8 @@ describe("OnlineSourceSettings presentation and wiring", () => {
     mockBackend({ ytdl_cookie_status: () => Promise.reject(new TypeError("PRIVATE_COOKIE_QUERY")) });
     renderPanel();
     await screen.findByText(errorMessage(new TypeError("PRIVATE_COOKIE_QUERY")));
-    expect(screen.queryByText("登录态仅本机使用，不会交给 AI。公开视频可不导入。")).not.toBeInTheDocument();
+    expect(screen.queryByText("正在检查登录态…")).not.toBeInTheDocument();
+    expect(screen.queryByText(/PRIVATE_COOKIE_QUERY/)).not.toBeInTheDocument();
   });
   it("keeps the functional title separate from the open-form heading", () => {
     renderPanel();
@@ -189,6 +216,8 @@ describe("OnlineSourceSettings presentation and wiring", () => {
 
   it("persists mode none with the exact merged parameters once", async () => {
     renderPanel();
+    await screen.findByText(FILE_COOKIES.message);
+    openBrowserSettings();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "不使用" })).toBeInTheDocument();
     });
@@ -359,6 +388,7 @@ describe("OnlineSourceSettings presentation and wiring", () => {
       expect(testButton).toBeDisabled();
     });
     const before = setCookiesCalls().length;
+    openBrowserSettings();
     fireEvent.click(screen.getByRole("button", { name: "不使用" }));
     fireEvent.click(screen.getByRole("button", { name: /导入 cookies\.txt/ }));
     expect(setCookiesCalls()).toHaveLength(before);
@@ -405,6 +435,7 @@ describe("OnlineSourceSettings presentation and wiring", () => {
       expect(screen.getByText("浏览器加密 Cookie 文件不可读")).toBeInTheDocument();
     });
     expect(screen.getByText(/按上方三步导入 cookies\.txt/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导入步骤" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("shows an honest error instead of a perpetual loader when status fails", async () => {
@@ -450,6 +481,7 @@ describe("OnlineSourceSettings presentation and wiring", () => {
         }),
     });
     renderPanel();
+    openBrowserSettings();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "不使用" })).toHaveAttribute(
         "aria-pressed",

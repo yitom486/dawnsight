@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown, History } from "lucide-react";
 import { useUiStore } from "@/features/player/uiStore";
 import { usePlayerStore } from "@/features/player";
 import { ReportDiscussion } from "./ReportDiscussion";
 import { ReportPreview, type Lookup } from "./ReportPreview";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@dawnsight/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@dawnsight/ui/collapsible";
 import { Checkbox } from "@dawnsight/ui/checkbox";
 import { Input } from "@dawnsight/ui/input";
 import { NativeSelect, NativeSelectOption } from "@dawnsight/ui/native-select";
@@ -64,48 +66,24 @@ export function TranscriptResearch({ selected, tracks, ...props }: Props) {
     available.find((t) => t.id === selected) ??
     available[0];
   return (
-    <section
-      aria-label="字幕研究报告"
-      className="flex flex-col gap-2 rounded-lg border border-border p-3 text-xs"
-    >
-      <h3 className="text-sm font-medium">字幕研究报告</h3>
-      {current ? (
-        <>
-          <NativeSelect
-            className="w-full"
-            aria-label="报告字幕轨"
-            size="sm"
-            disabled={props.disabled}
-            value={current.id}
-            onChange={(e) => setChoice(e.target.value)}
-          >
-            {available.map((t) => (
-              <NativeSelectOption key={t.id} value={t.id}>
-                {t.label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </>
-      ) : (
-        <p className="text-muted-foreground">
-          还没有文本字幕。可在下方在线匹配或整片语音转写，也可单独分析画面。
-        </p>
-      )}
-      <ResearchTask
-        key={current?.id ?? "visual-only"}
-        {...props}
-        choice={current?.id ?? ""}
-      />
-    </section>
+    <ResearchTask
+      key={current?.id ?? "visual-only"}
+      {...props}
+      tracks={available}
+      choice={current?.id ?? ""}
+      onChoiceChange={setChoice}
+    />
   );
 }
 
 function ResearchTask({
   mediaPath,
   choice,
+  tracks,
+  onChoiceChange,
   models,
   disabled,
-}: Pick<Props, "mediaPath" | "models" | "disabled"> & { choice: string }) {
+}: Omit<Props, "selected"> & { choice: string; onChoiceChange: (id: string) => void }) {
   const [depth, setDepth] = useState("0");
   const [custom, setCustom] = useState("8");
   const [budget, setBudget] = useState("");
@@ -338,24 +316,23 @@ function ResearchTask({
   const selectedModel =
     modelOverride.trim() || resolveModelSelection(models).modelId;
   return (
-    <>
-      <p className="text-muted-foreground">
-        {choice ? "生成时将整轨台词分批发给" : "仅将抽样画面发给"}{" "}
-        {modelOverride.trim() || models.modelLabel}
-        ，包含未观看部分，可能产生费用。保存报告会将原句、观察和追问保存在本机。
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() =>
-            versions ? setVersions(null) : action.mutate("versions")
-          }
-        >
-          {versions ? "收起报告历史" : "本片报告历史"}
-        </Button>
-        <span className="text-muted-foreground">标题和正文可能含未看剧情</span>
+    <section aria-label="字幕研究报告" className="flex min-w-0 flex-col gap-3 pb-5 text-xs wrap-anywhere">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-medium">字幕研究报告</h2>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span className="text-muted-foreground">标题和正文可能含未看剧情</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-1.5 text-xs"
+            disabled={busy}
+            aria-expanded={versions !== null}
+            onClick={() => versions ? setVersions(null) : action.mutate("versions")}
+          >
+            <History aria-hidden />
+            {versions ? "收起报告历史" : "本片报告历史"}
+          </Button>
+        </div>
       </div>
       {!!versions?.length && (
         <>
@@ -383,64 +360,96 @@ function ResearchTask({
           </Button>
         </>
       )}
-      <label className="flex flex-col gap-1">
-        本次报告模型
-        {models.hasModelOptions ? (
+      {!choice && (
+        <p className="text-muted-foreground">
+          还没有文本字幕。可在下方在线匹配或整片语音转写，也可单独分析画面。
+        </p>
+      )}
+      <div className={choice
+        ? "grid min-w-0 gap-3 @[26rem]/workshop:grid-cols-[1.1fr_2fr_1.2fr] @[36rem]/workshop:grid-cols-3"
+        : "grid min-w-0 gap-3 @[26rem]/workshop:grid-cols-2"}
+      >
+        {choice && (
+          <label className="flex min-w-0 flex-col gap-1">
+            报告字幕轨
+            <NativeSelect
+              className="w-full [&>select]:text-ellipsis"
+              aria-label="报告字幕轨"
+              title={tracks.find((t) => t.id === choice)?.label}
+              size="sm"
+              disabled={busy}
+              value={choice}
+              onChange={(e) => onChoiceChange(e.target.value)}
+            >
+              {tracks.map((t) => (
+                <NativeSelectOption key={t.id} value={t.id}>
+                  {t.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+        )}
+        <label className="flex min-w-0 flex-col gap-1">
+          本次报告模型
+          {models.hasModelOptions ? (
+            <NativeSelect
+              size="sm"
+              className="w-full [&>select]:text-ellipsis"
+              title={modelOverride || "沿用工作坊 · " + models.modelLabel}
+              value={modelOverride}
+              disabled={busy}
+              onChange={(e) => setModelOverride(e.target.value)}
+            >
+              <NativeSelectOption value="">
+                沿用 · {models.modelLabel}
+              </NativeSelectOption>
+              {models.modelOptions.map((m) => (
+                <NativeSelectOption key={m.value} value={m.value}>
+                  {m.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          ) : (
+            <Input
+              className="h-8"
+              value={modelOverride}
+              maxLength={512}
+              disabled={busy}
+              placeholder={"模型 ID，留空沿用工作坊 · " + models.modelLabel}
+              onChange={(e) => setModelOverride(e.target.value)}
+            />
+          )}
+        </label>
+        <label className="flex min-w-0 flex-col gap-1">
+          本次画面抽样
           <NativeSelect
+            aria-label="本次画面抽样"
             size="sm"
-            className="w-full"
-            value={modelOverride}
+            className="w-full [&>select]:text-ellipsis"
             disabled={busy}
-            onChange={(e) => setModelOverride(e.target.value)}
+            value={depth}
+            onChange={(e) => setDepth(e.target.value)}
           >
-            <NativeSelectOption value="">
-              沿用工作坊 · {models.modelLabel}
+            <NativeSelectOption value="0">
+              {choice ? "仅字幕" : "请选择画面分析深度"}
             </NativeSelectOption>
-            {models.modelOptions.map((m) => (
-              <NativeSelectOption key={m.value} value={m.value}>
-                {m.name}
+            {[
+              ["12", "快速 · 最多 12 张"],
+              ["48", "标准 · 最多 48 张"],
+              ["120", "深度 · 最多 120 张"],
+              ["custom", "自定义上限"],
+            ].map(([value, label]) => (
+              <NativeSelectOption
+                key={value}
+                disabled={!visionCapable || !allowVideoClips}
+                value={value}
+              >
+                {label}
               </NativeSelectOption>
             ))}
           </NativeSelect>
-        ) : (
-          <Input
-            value={modelOverride}
-            maxLength={512}
-            disabled={busy}
-            placeholder={"模型 ID，留空沿用工作坊 · " + models.modelLabel}
-            onChange={(e) => setModelOverride(e.target.value)}
-          />
-        )}
-      </label>
-      <label className="flex flex-col gap-1">
-        本次画面抽样
-        <NativeSelect
-          aria-label="本次画面抽样"
-          size="sm"
-          className="w-full"
-          disabled={busy}
-          value={depth}
-          onChange={(e) => setDepth(e.target.value)}
-        >
-          <NativeSelectOption value="0">
-            {choice ? "仅字幕" : "请选择画面分析深度"}
-          </NativeSelectOption>
-          {[
-            ["12", "快速 · 最多 12 张"],
-            ["48", "标准 · 最多 48 张"],
-            ["120", "深度 · 最多 120 张"],
-            ["custom", "自定义上限"],
-          ].map(([value, label]) => (
-            <NativeSelectOption
-              key={value}
-              disabled={!visionCapable || !allowVideoClips}
-              value={value}
-            >
-              {label}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </label>
+        </label>
+      </div>
       {depth === "custom" && (
         <label className="flex items-center gap-2">
           图片上限
@@ -486,62 +495,8 @@ function ResearchTask({
           </>
         )
       )}
-      <label className="flex items-center gap-2">
-        每次生成调用上限
-        <Input
-          aria-label="每次生成调用上限"
-          type="number"
-          min={1}
-          max={500}
-          step={1}
-          className="h-7 w-32"
-          disabled={busy}
-          value={budget}
-          placeholder="留空不限制"
-          onChange={(e) => setBudget(e.target.value)}
-        />
-      </label>
-      {invalidBudget && <p role="alert">请输入 1 至 500 的整数</p>}
-      {budget && !invalidBudget && (
-        <p>达到上限会停止，未完成时不会生成报告。需要续做请勾选保存进度。</p>
-      )}
-      <div className="space-y-1">
-        <label className="flex items-center gap-2">
-          <Checkbox
-            checked={resume}
-            disabled={busy || (!resume && !selectedModel)}
-            onCheckedChange={setResume}
-          />
-          本次保存并复用报告分析进度
-        </label>
-        {!selectedModel && <p>需先指定模型。</p>}
-        {resume && (
-          <p>
-            本机最多保存最近 256
-            条核验过的字幕解读、画面观察和摘要，不保存图片。中断后使用相同材料、模型和分析要求重新勾选继续。
-          </p>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() =>
-            confirmClear ? action.mutate("clearParts") : setConfirmClear(true)
-          }
-        >
-          {confirmClear ? "确认清除全部视频的报告分析进度" : "清除本机分析进度"}
-        </Button>
-        {confirmClear && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setConfirmClear(false)}
-          >
-            取消
-          </Button>
-        )}
-      </div>
       <Input
+        className="h-8"
         aria-label="分析重点"
         value={focus}
         disabled={busy}
@@ -549,16 +504,97 @@ function ResearchTask({
         placeholder="分析重点（选填），如解释原理并举反例"
         onChange={(e) => setFocus(e.target.value)}
       />
-      {choice && (
-        <label className="flex items-center gap-2">
-          <Checkbox
-            checked={expand}
-            disabled={busy}
-            onCheckedChange={setExpand}
-          />
-          扩展关键点（AI 举例与解释，未经联网核实）
-        </label>
-      )}
+      <Collapsible onOpenChange={(open) => { if (!open) setConfirmClear(false); }}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <CollapsibleTrigger className="group flex h-7 items-center gap-1 rounded-md font-medium hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+            报告选项
+            <ChevronDown className="size-4 text-muted-foreground group-aria-expanded:rotate-180" aria-hidden />
+          </CollapsibleTrigger>
+          {invalidBudget && <p role="alert" className="text-destructive">请在报告选项中输入 1 至 500 的整数</p>}
+          {budget && !invalidBudget && <span>每次最多调用 {budget} 次</span>}
+          {resume && <span>保存并复用分析进度</span>}
+          {resume && !selectedModel && (
+            <span role="alert" className="text-destructive">复用进度需指定模型</span>
+          )}
+          {choice && !expand && <span>不扩展关键点</span>}
+        </div>
+        <CollapsibleContent className="space-y-2 py-2">
+          {choice && (
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={expand}
+                disabled={busy}
+                onCheckedChange={setExpand}
+              />
+              扩展关键点（AI 举例与解释，未经联网核实）
+            </label>
+          )}
+          <label className="flex items-center gap-2">
+            每次生成调用上限
+            <Input
+              aria-label="每次生成调用上限"
+              type="number"
+              min={1}
+              max={500}
+              step={1}
+              className="h-7 w-32"
+              disabled={busy}
+              value={budget}
+              placeholder="留空不限制"
+              onChange={(e) => setBudget(e.target.value)}
+            />
+          </label>
+          {budget && !invalidBudget && (
+            <p>达到上限会停止，未完成时不会生成报告。需要续做请勾选保存进度。</p>
+          )}
+          <div className="space-y-1">
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={resume}
+                disabled={busy || (!resume && !selectedModel)}
+                onCheckedChange={setResume}
+              />
+              本次保存并复用报告分析进度
+            </label>
+            {!selectedModel && !resume && <p>需先指定模型。</p>}
+            {resume && (
+              <p>
+                本机最多保存最近 256
+                条核验过的字幕解读、画面观察和摘要，不保存图片。中断后使用相同材料、模型和分析要求重新勾选继续。
+              </p>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-auto max-w-full whitespace-normal"
+              disabled={busy}
+              onClick={() =>
+                confirmClear ? action.mutate("clearParts") : setConfirmClear(true)
+              }
+            >
+              {confirmClear ? "确认清除全部视频的报告分析进度" : "清除本机分析进度"}
+            </Button>
+            {confirmClear && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setConfirmClear(false)}
+              >
+                取消
+              </Button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+      <p className="text-muted-foreground">
+        {choice
+          ? depth === "0"
+            ? "生成时将整轨台词分批发给"
+            : "生成时将整轨台词和抽样画面分批发给"
+          : "仅将抽样画面发给"}{" "}
+        {modelOverride.trim() || models.modelLabel}
+        ，包含未观看部分，可能产生费用。保存报告会将原句、观察和追问保存在本机。
+      </p>
       <div className="flex flex-wrap items-center gap-2">
         {choice && (
           <Button
@@ -668,6 +704,6 @@ function ResearchTask({
           />
         </>
       )}
-    </>
+    </section>
   );
 }

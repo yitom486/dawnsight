@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "@/features/player";
@@ -74,6 +75,35 @@ afterEach(() => {
 });
 
 describe("SubtitleWorkshopPanel presentation", () => {
+  it("keeps report actions and costs visible while keyboard toggles preserve the budget", async () => {
+    const user = userEvent.setup();
+    renderWorkshop();
+    const generate = await screen.findByRole("button", { name: "生成详细报告" });
+    expect(screen.getByRole("button", { name: "仅本地入库" })).toBeVisible();
+    for (const name of ["报告选项", "在线字幕", "语音转写", "翻译与校对"]) {
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-expanded", "false");
+    }
+
+    const options = screen.getByRole("button", { name: "报告选项" });
+    options.focus();
+    await user.keyboard("{Enter}");
+    const limit = { name: "每次生成调用上限" };
+    fireEvent.change(screen.getByRole("spinbutton", limit), { target: { value: "6" } });
+    await user.click(options);
+    expect(screen.getByText("每次最多调用 6 次")).toBeVisible();
+    expect(screen.getByText(/包含未观看部分，可能产生费用/)).toBeVisible();
+    expect(generate).toBeEnabled();
+
+    await user.click(options);
+    const input = screen.getByRole("spinbutton", limit);
+    expect(input).toHaveValue(6);
+    fireEvent.change(input, { target: { value: "501" } });
+    await user.click(options);
+    expect(screen.getByRole("alert")).toHaveTextContent("1 至 500");
+    expect(generate).toBeDisabled();
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "research_report")).toBe(false);
+  });
+
   it.each([
     ["asr_install", "下载模型"],
     ["asr_transcribe", "生成字幕 (ASR)"],
@@ -81,6 +111,7 @@ describe("SubtitleWorkshopPanel presentation", () => {
   ])("shows a mapped %s failure in the workshop and enables retry", async (command, name) => {
     mockBackend({ [command]: () => Promise.reject(new TypeError("PRIVATE_TASK_FAILURE")) });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: command.startsWith("asr_") ? "语音转写" : "翻译与校对" }));
     const button = await screen.findByRole("button", { name });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
@@ -99,6 +130,7 @@ describe("SubtitleWorkshopPanel presentation", () => {
         }),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "语音转写" }));
     fireEvent.change(await screen.findByLabelText("ASR transcription scope"), {
       target: { value: "chapter" },
     });
@@ -119,6 +151,7 @@ describe("SubtitleWorkshopPanel presentation", () => {
         Promise.resolve({ choiceId: "asr-new", cues: [{ index: 0, startMs: 0, endMs: 1000, text: "hi" }] }),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "语音转写" }));
     const generate = await screen.findByRole("button", { name: "生成字幕 (ASR)" });
     await waitFor(() => {
       expect(generate).toBeEnabled();
@@ -147,6 +180,7 @@ describe("SubtitleWorkshopPanel presentation", () => {
       subtitle_translate_track: () => gate as Promise<unknown>,
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "翻译与校对" }));
     const translate = await screen.findByRole("button", { name: "翻译字幕" });
     await waitFor(() => {
       expect(translate).toBeEnabled();
@@ -162,7 +196,12 @@ describe("SubtitleWorkshopPanel presentation", () => {
     expect(
       vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "subtitle_translate_track"),
     ).toHaveLength(before);
+    const task = screen.getByRole("button", { name: "翻译与校对" });
+    fireEvent.click(task);
+    expect(screen.getByText("准备翻译字幕…")).toBeVisible();
     release({ choiceId: "s1", cues: [] });
+    expect(await screen.findByText(/翻译完成|已写入/)).toBeVisible();
+    fireEvent.click(task);
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "翻译字幕" })).toBeEnabled();
     });
@@ -174,13 +213,15 @@ describe("SubtitleWorkshopPanel presentation", () => {
         Promise.reject(new TypeError("PIPELINE_BACKEND exploded")),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "翻译与校对" }));
     const translate = await screen.findByRole("button", { name: "翻译字幕" });
     await waitFor(() => {
       expect(translate).toBeEnabled();
     });
     fireEvent.click(translate);
+    fireEvent.click(screen.getByRole("button", { name: "翻译与校对" }));
     await waitFor(() => {
-      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toBeVisible();
     });
     expect(screen.queryByText(/PIPELINE_BACKEND exploded/)).not.toBeInTheDocument();
     expect(document.body.textContent ?? "").not.toMatch(/TypeError|details/i);
@@ -193,6 +234,7 @@ describe("SubtitleWorkshopPanel presentation", () => {
         Promise.reject({ code: "TranslateFailed", message: longError }),
     });
     renderWorkshop();
+    fireEvent.click(screen.getByRole("button", { name: "翻译与校对" }));
     const translate = await screen.findByRole("button", { name: "翻译字幕" });
     await waitFor(() => {
       expect(translate).toBeEnabled();

@@ -105,12 +105,27 @@ describe("MediaLibraryPanel cards", () => {
     mockBackend({
       library_pending_groups: () => fail ? Promise.reject(new TypeError("PRIVATE_PENDING_FAILURE")) : Promise.resolve([pendingGroup("p", "缓存待匹配")]),
       library_list_groups: () => fail ? Promise.reject(new TypeError("PRIVATE_GROUPS_FAILURE")) : Promise.resolve([{ ...pendingGroup("m", "缓存已匹配").group, resolution: { state: "matched" } }]),
-      library_wiki_statuses: () => Promise.resolve([]),
+      library_wikipedia_statuses: () => Promise.resolve([]),
       library_tmdb_statuses: () => Promise.resolve([]),
     });
     renderPanel(value => { client = value; });
-    await screen.findByText("缓存待匹配");
-    await screen.findByText("缓存已匹配");
+    const pending = await screen.findByText("缓存待匹配");
+    const toggle = await screen.findByRole("button", { name: "已匹配分组（1）" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(pending.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("缓存已匹配")).toBeNull();
+    const metadataCalls = () => vi.mocked(invoke).mock.calls.filter(
+      ([cmd]) => cmd === "library_wikipedia_statuses" || cmd === "library_tmdb_statuses",
+    );
+    expect(metadataCalls()).toHaveLength(0);
+    fireEvent.click(toggle);
+    expect(await screen.findByText("缓存已匹配")).toBeVisible();
+    expect(metadataCalls()).toHaveLength(2);
+    fireEvent.click(toggle);
+    expect(screen.getByText("缓存已匹配")).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(screen.getByText("缓存已匹配")).toBeVisible();
+    expect(metadataCalls()).toHaveLength(2);
     fail = true;
     await client.refetchQueries({ predicate: query => ["library-pending", "library-groups"].includes(String(query.queryKey[0])) });
     expect(screen.getByText("缓存待匹配")).toBeInTheDocument();
@@ -284,7 +299,7 @@ describe("MediaLibraryPanel cards", () => {
             resolution: { state: "matched" },
           },
         ]),
-      library_wiki_statuses: () => Promise.resolve([]),
+      library_wikipedia_statuses: () => Promise.resolve([]),
       library_tmdb_statuses: () =>
         Promise.resolve([
           {
@@ -300,8 +315,9 @@ describe("MediaLibraryPanel cards", () => {
         ]),
     });
     renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "已匹配分组（1）" }));
     await waitFor(() => {
-      expect(screen.getByText(LONG_TITLE, { exact: false })).toBeInTheDocument();
+      expect(screen.getByText(LONG_TITLE, { exact: false })).toBeVisible();
     });
     await waitFor(() => {
       expect(screen.getByText(/2 个文件/)).toBeInTheDocument();

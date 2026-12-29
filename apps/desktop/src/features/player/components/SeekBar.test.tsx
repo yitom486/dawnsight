@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 describe("SeekBar", () => {
-  it("renders the hover preview below the HTML seek track", () => {
+  it("previews the time inline without crossing native child window bounds", () => {
     usePlayerStore.setState({
       currentTimeMs: 10_000,
       durationMs: 60_000,
@@ -50,9 +50,11 @@ describe("SeekBar", () => {
     });
 
     const preview = screen.getByRole("tooltip");
-    expect(preview).toHaveAttribute("data-seek-preview-placement", "below");
-    expect(preview.className).toContain("top-full");
-    expect(preview.className).not.toContain("bottom-full");
+    expect(preview).toHaveTextContent("0:30");
+    expect(track?.previousElementSibling).toContainElement(preview);
+    expect(slider).toHaveAttribute("aria-valuetext", "0:10 / 1:00");
+    fireEvent.pointerLeave(track as HTMLElement);
+    expect(track?.previousElementSibling).toHaveTextContent("0:10");
   });
 });
 

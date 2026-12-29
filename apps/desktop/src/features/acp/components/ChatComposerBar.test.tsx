@@ -258,12 +258,20 @@ describe("ChatComposerBar focus and controls", () => {
     });
   });
 
-  it("offers auto/ask permission modes", () => {
+  it("keeps one permission control and preserves the chosen mode across toggles", () => {
     renderBar({});
-    expect(screen.getByRole("combobox", { name: "权限模式" })).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("combobox", { name: "权限模式" }), {
-      target: { value: "ask" },
-    });
+    const settings = screen.getByRole("button", { name: "模型设置" });
+    expect(settings).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(settings);
+    expect(settings).toHaveAttribute("aria-expanded", "true");
+    const mode = screen.getByRole("combobox", { name: "权限模式" });
+    expect(mode).toHaveValue("auto");
+    fireEvent.change(mode, { target: { value: "ask" } });
+    fireEvent.click(settings);
+    expect(settings).toHaveAttribute("aria-expanded", "false");
+    expect(settings).toHaveAttribute("title", "模型设置 · 每次询问");
+    fireEvent.click(settings);
+    expect(screen.getByRole("combobox", { name: "权限模式" })).toHaveValue("ask");
     expect(useAcpSettingsStore.getState().permissionMode).toBe("ask");
   });
 
@@ -271,8 +279,11 @@ describe("ChatComposerBar focus and controls", () => {
     const longId = `超长模型标识-${"m".repeat(60)}`;
     renderBar({});
     const input = screen.getByRole("textbox", { name: "模型 ID" }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "超" } });
+    expect(screen.getByRole("textbox", { name: "模型 ID" })).toBe(input);
     fireEvent.change(input, { target: { value: longId } });
     expect(input.value).toBe(longId);
+    expect(input).toHaveAttribute("title", longId);
     expect(useAcpSettingsStore.getState().modelId).toBe(longId);
   });
 

@@ -14,6 +14,7 @@ const AUTO_DISMISS_MS = 4_000;
 
 export function ResumeChip() {
   const toast = usePlayerStore((s) => s.resumeToast);
+  const underlay = usePlayerStore((s) => s.underlay);
   const cinema = useUiStore((s) => s.fullscreen);
   const dismissResumeToast = usePlayerStore((s) => s.dismissResumeToast);
   const restartFromBeginning = usePlayerStore((s) => s.restartFromBeginning);
@@ -30,7 +31,11 @@ export function ResumeChip() {
 
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center"
+      data-resume-chip=""
+      className={cn(
+        "pointer-events-none absolute inset-x-0 z-40 flex items-center justify-center",
+        underlay ? "bottom-full mb-3 group-has-[[data-seek-preview-placement=above]]/cinema:hidden" : "inset-y-0",
+      )}
       role="status"
     >
       <div

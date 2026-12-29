@@ -234,12 +234,29 @@ describe("AcpPanel", () => {
       expect(screen.getByRole("button", { name: "新建对话" })).toBeInTheDocument();
     });
 
-    // 模式切换已合并：没有 tab，只有手风琴里的观剧流（默认展开）。
+    // 没有模式切换，观剧流从同一行的工具栏展开。
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "展开观剧助手" });
+    expect(trigger.closest("header")).toContainElement(screen.getByRole("button", { name: "新建对话" }));
+    expect(screen.queryByRole("region", { name: "AI 观剧流" })).not.toBeInTheDocument();
+    await userEvent.click(trigger);
     expect(
       screen.getByRole("region", { name: "AI 观剧流" }),
     ).toBeInTheDocument();
+  });
+
+  it("opens Agent settings from More and closes them without a footer", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const more = await screen.findByRole("button", { name: "更多对话操作" });
+    expect(screen.queryByText("Agent 设置")).not.toBeInTheDocument();
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Agent 设置" }));
+    expect(await screen.findByLabelText("思考展示")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Agent 设置" }));
+    expect(screen.queryByText("Agent 设置")).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
   });
 
   it("switches agents from the header without losing either side", async () => {

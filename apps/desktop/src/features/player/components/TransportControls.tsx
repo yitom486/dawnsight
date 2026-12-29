@@ -1,26 +1,20 @@
-import type { ReactNode } from "react";
-import {
-  Captions,
-  FolderOpen,
-  Pause,
-  Play,
-  SkipBack,
-  SkipForward,
-  Square,
-} from "lucide-react";
+import { Captions, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 
+import { cn } from "@dawnsight/ui/utils";
 import { Button } from "@dawnsight/ui/button";
 import { useChatUiStore } from "@dawnsight/chat-ui/chatUiStore";
 import { usePairedWorkspace } from "@/layouts/useRightPanelSize";
 
 import { usePlayerStore } from "../store";
 import { useUiStore } from "../uiStore";
-import { OpenUrlButton } from "./OpenUrlButton";
+import { PlaybackActions } from "./PlaybackActions";
 import { RateSelect } from "./RateSelect";
-import { StatusLine } from "./StatusLine";
+import { ResumeChip } from "./ResumeChip";
+import { SeekBar } from "./SeekBar";
+import { TrackControlButtons } from "./TrackControlButtons";
 import { VolumeControl } from "./VolumeControl";
 
-type MenuProps = { onMenuOpenChange?: (open: boolean) => void };
+type MenuProps = { onMenuOpenChange: (open: boolean) => void };
 
 function WindowedOptions({ onMenuOpenChange }: MenuProps) {
   const underlay = usePlayerStore((s) => s.underlay);
@@ -33,10 +27,10 @@ function WindowedOptions({ onMenuOpenChange }: MenuProps) {
   const tracksVisible = readingTranscript && (!chatOpen || paired);
 
   return (
-    <div className="flex min-w-0 items-center justify-end gap-1">
+    <>
       {/* A child video window would obscure a popup above the bar. */}
       {underlay && !tracksVisible ? (
-        <div className="hidden @[640px]/player:flex">
+        <div className="hidden @[580px]/player:flex">
           <RateSelect compact onOpenChange={onMenuOpenChange} />
         </div>
       ) : null}
@@ -44,7 +38,7 @@ function WindowedOptions({ onMenuOpenChange }: MenuProps) {
       <Button
         variant="ghost"
         size="icon"
-        className="hidden size-8 shrink-0 aria-pressed:bg-player-control-hover aria-pressed:text-playback-accent @[460px]/player:inline-flex"
+        className="hidden size-8 shrink-0 aria-pressed:bg-player-control-hover aria-pressed:text-playback-accent @[440px]/player:inline-flex"
         aria-label={tracksVisible ? "收起音轨和字幕设置" : "打开音轨和字幕设置"}
         aria-pressed={tracksVisible}
         title={tracksVisible ? "收起文稿" : "在文稿中选择音轨、字幕和倍速"}
@@ -59,23 +53,21 @@ function WindowedOptions({ onMenuOpenChange }: MenuProps) {
       >
         <Captions />
       </Button>
-      <VolumeControl className="w-24 min-w-0 @[460px]/player:w-28 @[740px]/player:w-36" />
-    </div>
+    </>
   );
 }
 
 export function TransportControls({
-  windowed = false,
-  children,
   onMenuOpenChange,
-}: MenuProps & { windowed?: boolean; children?: ReactNode }) {
+  onOpenOnline,
+}: MenuProps & { onOpenOnline: () => void }) {
+  const fullscreen = useUiStore((s) => s.fullscreen);
+  const underlay = usePlayerStore((s) => s.underlay);
   const busy = usePlayerStore((s) => s.busy);
   const status = usePlayerStore((s) => s.status);
   const playlist = usePlayerStore((s) => s.playlist);
   const playlistIndex = usePlayerStore((s) => s.playlistIndex);
-  const openFile = usePlayerStore((s) => s.openFile);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
-  const stop = usePlayerStore((s) => s.stop);
   const playNext = usePlayerStore((s) => s.playNext);
   const playPrev = usePlayerStore((s) => s.playPrev);
 
@@ -85,125 +77,87 @@ export function TransportControls({
     status !== "Idle" &&
     status !== "Loading" &&
     status !== "Error";
+  const hasPlaylist = playlistIndex >= 0 && playlist.length > 1;
   const canPrev = !busy && playlistIndex > 0;
   const canNext =
     !busy && playlistIndex >= 0 && playlistIndex < playlist.length - 1;
 
-  const sources = (
-    <>
-      <Button
-        type="button"
-        variant="secondary"
-        size="icon"
-        className="size-8"
-        onClick={() => void openFile()}
-        disabled={busy}
-        aria-label="打开文件"
-        title="打开本地视频"
-      >
-        <FolderOpen className="size-4" />
-      </Button>
-
-      <OpenUrlButton />
-    </>
-  );
-
-  const playback = (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="size-8"
-        onClick={() => void playPrev()}
-        disabled={!canPrev}
-        aria-label="上一个"
-        aria-keyshortcuts="P"
-        title="上一个 (P)"
-      >
-        <SkipBack className="size-4" />
-      </Button>
-
-      <Button
-        type="button"
-        variant="default"
-        size="icon"
-        className="size-10 rounded-full bg-playback-accent text-playback-accent-foreground shadow-sm hover:bg-playback-accent/90 focus-visible:ring-playback-accent @[520px]/player:[&_svg]:size-5"
-        onClick={() => void togglePlayPause()}
-        disabled={!canToggle}
-        aria-label={playing ? "暂停" : "播放"}
-        aria-keyshortcuts="Space"
-        title="空格或单击画面播放 / 暂停 · F 或双击画面切换全屏 · Esc 退出全屏"
-      >
-        {playing ? (
-          <Pause className="size-4 fill-current" />
-        ) : (
-          <Play className="ml-0.5 size-4 fill-current" />
-        )}
-      </Button>
-
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="size-8"
-        onClick={() => void playNext()}
-        disabled={!canNext}
-        aria-label="下一个"
-        aria-keyshortcuts="N"
-        title="下一个 (N)"
-      >
-        <SkipForward className="size-4" />
-      </Button>
-    </>
-  );
-  const stopButton = (
-    <Button
-      variant="ghost"
-      size="icon"
-      className="size-8"
-      onClick={() => void stop()}
-      disabled={busy || status === "Idle"}
-      aria-label="停止"
-      title="停止"
-    >
-      <Square className="size-3.5" />
-    </Button>
-  );
-
-  if (!windowed) {
-    return (
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1">
-        <div className="contents @[1000px]/player:flex @[1000px]/player:items-center">
-          <div className="flex items-center gap-0.5 [&>button]:bg-transparent [&>button]:text-player-control-foreground/85 [&>button:hover]:bg-player-control-hover @max-[360px]/player:[&>button]:size-7">
-            {sources}
-            {stopButton}
-          </div>
-          <VolumeControl className="col-start-3 row-start-1 w-full max-w-36 min-w-0 justify-self-end @[1000px]/player:ml-3 @[1000px]/player:border-l @[1000px]/player:border-player-control-foreground/20 @[1000px]/player:pl-3" />
-        </div>
-        <div className="flex items-center gap-1 @[520px]/player:gap-3 @[780px]/player:gap-5">
-          {playback}
-        </div>
-        <div className="col-span-full flex min-w-0 flex-wrap items-center justify-center gap-1 @[1000px]/player:col-span-1 @[1000px]/player:justify-end">
-          {children}
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1">
-      <div className="flex min-w-0 items-center gap-2 @max-[540px]/player:contents">
-        <div className="flex shrink-0 items-center gap-0.5 [&>button]:bg-transparent [&>button]:text-player-control-foreground/85 [&>button:hover]:bg-player-control-hover">
-          {sources}
-          {stopButton}
-        </div>
-        <StatusLine />
+    <div
+      data-slot="transport-controls"
+      className={cn(
+        "relative flex min-w-0 items-center gap-1 @[780px]/player:gap-1.5",
+        // Only the explicitly expanded native track list takes a separate row.
+        fullscreen && !underlay && "flex-wrap",
+      )}
+    >
+      <div className="flex shrink-0 items-center @[540px]/player:gap-1">
+        {hasPlaylist && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 @[540px]/player:size-8"
+            onClick={() => void playPrev()}
+            disabled={!canPrev}
+            aria-label="上一个"
+            aria-keyshortcuts="P"
+            title="上一个 (P)"
+          >
+            <SkipBack className="size-4" />
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          variant="default"
+          size="icon"
+          className="size-8 rounded-full @[540px]/player:size-9 bg-playback-accent text-playback-accent-foreground shadow-sm hover:bg-playback-accent/90 focus-visible:ring-playback-accent @[540px]/player:[&_svg]:size-5"
+          onClick={() => void togglePlayPause()}
+          disabled={!canToggle}
+          aria-label={playing ? "暂停" : "播放"}
+          aria-keyshortcuts="Space"
+          title="空格或单击画面播放 / 暂停 · F 或双击画面切换全屏 · Esc 退出全屏"
+        >
+          {playing ? (
+            <Pause className="size-4 fill-current" />
+          ) : (
+            <Play className="ml-0.5 size-4 fill-current" />
+          )}
+        </Button>
+
+        {hasPlaylist && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 @[540px]/player:size-8"
+            onClick={() => void playNext()}
+            disabled={!canNext}
+            aria-label="下一个"
+            aria-keyshortcuts="N"
+            title="下一个 (N)"
+          >
+            <SkipForward className="size-4" />
+          </Button>
+        )}
       </div>
-      <div className="flex items-center gap-1 @[520px]/player:gap-2 @[780px]/player:gap-3">
-        {playback}
-      </div>
-      <WindowedOptions onMenuOpenChange={onMenuOpenChange} />
+      <SeekBar />
+      <ResumeChip />
+      {fullscreen ? (
+        <>
+          {underlay && (
+            <div className="hidden @[680px]/player:flex">
+              <RateSelect compact onOpenChange={onMenuOpenChange} />
+            </div>
+          )}
+          <TrackControlButtons variant="bar" cinema={!underlay} onMenuOpenChange={onMenuOpenChange} />
+        </>
+      ) : (
+        <WindowedOptions onMenuOpenChange={onMenuOpenChange} />
+      )}
+      <VolumeControl className="w-8 shrink-0 @[600px]/player:w-24 @[1080px]/player:w-28" />
+      <PlaybackActions onOpenOnline={onOpenOnline} onOpenChange={onMenuOpenChange} />
     </div>
   );
 }

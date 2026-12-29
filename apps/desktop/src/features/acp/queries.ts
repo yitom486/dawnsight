@@ -23,6 +23,9 @@ export type HistorySessionListSnapshot = {
 
 /** 跨文件复用 Query key 必须走这里，不手写字面量。 */
 export const acpQueryKeys = {
+  statusRoot: ["acp-status"] as const,
+  status: (profileId: string, signature: string) =>
+    ["acp-status", profileId, signature] as const,
   sessionList: (profileId: string, cwd: string | null) =>
     ["acp-session-list", profileId, cwd] as const,
   transcript: (profileId: string, cwd: string | null, sessionId: string) =>

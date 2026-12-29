@@ -88,7 +88,7 @@ describe("OnlineSourcePanel settings form", () => {
       expect((screen.getByLabelText("在线视频 URL") as HTMLInputElement).value).toBe(SIGNED);
     },
   );
-  it("keeps the functional title and links the visible label to the input", () => {
+  it("keeps the functional title and links the label and hint to the input", () => {
     renderSettings();
     expect(screen.getByRole("heading", { name: "打开在线视频" })).toBeInTheDocument();
     const input = screen.getByLabelText("在线视频 URL");
@@ -195,6 +195,7 @@ describe("OnlineSourcePanel settings form", () => {
     // Raw technical text never surfaces; user-typed input value is exempt
     // (kept editable by contract) but must not leak into copy or naming.
     expect(screen.queryByText(/failed to fetch/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导入步骤" })).toHaveAttribute("aria-expanded", "false");
     const surfaced = surfacedText();
     expect(surfaced.html).not.toContain("token=secret123");
     expect(surfaced.html).not.toContain("sig=abcdef");
@@ -204,15 +205,16 @@ describe("OnlineSourcePanel settings form", () => {
     ).not.toMatch(/TypeError|details|stderr/i);
   });
 
-  it("shows a business failure message and the recovery hint", () => {
+  it.each(["AuthRequired", "LoginRequired", "LoadError"])("shows recovery steps for %s login failures", (code) => {
     usePlayerStore.setState({
       status: "Error",
-      error: { code: "AuthRequired", message: "该视频需要登录后才能播放" },
+      error: { code, message: "该视频需要登录后才能播放" },
     } as never);
     renderSettings();
     expect(screen.getByText("该视频需要登录后才能播放")).toBeInTheDocument();
     const alert = screen.getByRole("alert");
     expect(alert.textContent ?? "").toMatch(/cookies\.txt/);
+    expect(screen.getByRole("button", { name: "导入步骤" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("shows only the hostname in the playing summary, never signatures", async () => {
@@ -220,6 +222,7 @@ describe("OnlineSourcePanel settings form", () => {
       currentFile: SIGNED,
       sourceKind: "remote",
       status: "Playing",
+      statusMessage: SIGNED,
     } as never);
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },

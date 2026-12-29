@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePlayerStore } from "@/features/player";
@@ -284,11 +285,19 @@ describe("MediaLibraryPanel scan area", () => {
     });
   });
 
-  it("clamps the scan interval to a minimum of five seconds", async () => {
+  it("keeps the interval optional and applies the saved value at the next start", async () => {
+    const user = userEvent.setup();
+    useLibrarySettingsStore.setState({ roots: ["D:/媒体"] });
+    usePlayerStore.setState({ currentFile: "D:/媒体/剧集.mkv", status: "Paused" });
     renderPanel();
-    const input = (await screen.findByLabelText(
-      "扫描周期（秒）",
-    )) as HTMLInputElement;
+    const toggle = await screen.findByRole("button", { name: "扫描周期" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "library_series_for_media")).toBe(false);
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    const input = await screen.findByRole("spinbutton", { name: "扫描周期（秒）" });
+    expect(input).toHaveValue(30);
     fireEvent.change(input, { target: { value: "0" } });
     await waitFor(() => {
       expect(useLibrarySettingsStore.getState().pollIntervalSecs).toBe(5);
@@ -297,6 +306,13 @@ describe("MediaLibraryPanel scan area", () => {
     await waitFor(() => {
       expect(useLibrarySettingsStore.getState().pollIntervalSecs).toBe(120);
     });
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(watchCalls()).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "启动扫描" }));
+    await waitFor(() => expect(watchCalls()[0]?.[1]).toMatchObject({
+      config: { roots: ["D:/媒体"], pollIntervalSecs: 120 },
+    }));
   });
 
   it("maps the persisted scan error to business copy and retries once", async () => {

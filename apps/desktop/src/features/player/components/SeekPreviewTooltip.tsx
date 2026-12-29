@@ -8,7 +8,6 @@ type Position = {
   time: number;
   percent: number;
   title: string | null;
-  above: boolean;
 };
 
 type Picture = { time: number; src: string };
@@ -38,7 +37,7 @@ function Neighbor({ picture }: { picture: Picture }) {
 /** Anchor the selected image, not the midpoint of the strip. At a file edge
  * or the spoiler boundary all available neighbours can be on the same side. */
 export function SeekPreviewTooltip({
-  time, percent, title, above, src, sample, neighbors = [], onError,
+  time, percent, title, src, sample, neighbors = [], onError,
 }: Position & {
   src?: string | null;
   sample?: number | null;
@@ -57,9 +56,9 @@ export function SeekPreviewTooltip({
       className={cn(
         "pointer-events-none absolute z-20 flex w-max max-w-full flex-col overflow-hidden rounded-lg border border-border/70 bg-popover text-xs text-popover-foreground shadow-lg",
         !strip && "-translate-x-1/2",
-        above ? "bottom-full mb-2" : "top-full mt-2",
+        "bottom-full mb-2",
       )}
-      data-seek-preview-placement={above ? "above" : "below"}
+      data-seek-preview-placement="above"
       role="tooltip"
       style={{ left }}
     >

@@ -15,7 +15,6 @@ import { usePlayerStore } from "../store";
 import { SeekPicturePreview, SeekPreviewTooltip } from "./SeekPreviewTooltip";
 import { projectChapterMarkers } from "./chapterMarkers";
 import { PlayerSlider } from "./PlayerSlider";
-import { ResumeChip } from "./ResumeChip";
 import {
   getSeekPreviewPercent,
   getSeekPreviewTimeMs,
@@ -30,15 +29,14 @@ function TimelineToggle() {
   return (
     <Button type="button" size="icon" variant="ghost"
       aria-label={visible ? "收起时间轴" : "打开时间轴"} aria-pressed={visible}
-      title="按章节、笔记或台词定位"
-      className="hidden h-6 w-auto shrink-0 gap-1.5 px-1.5 text-xs text-player-control-foreground/80 hover:bg-player-control-hover hover:text-player-control-foreground aria-pressed:text-playback-accent @[460px]/player:inline-flex"
+      title="时间轴 · 按章节、笔记或台词定位"
+      className="hidden size-8 shrink-0 text-player-control-foreground/80 hover:bg-player-control-hover hover:text-player-control-foreground aria-pressed:text-playback-accent @[740px]/player:inline-flex"
       onClick={() => {
         if (visible) return useUiStore.getState().setSidebarOpen(false);
         if (!paired) useChatUiStore.getState().closeChat();
         useUiStore.getState().setSidebarTab("timeline");
       }}>
       <ListTree />
-      <span className="hidden @[780px]/player:inline">时间轴</span>
     </Button>
   );
 }
@@ -158,12 +156,14 @@ export function SeekBar() {
   };
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 @[520px]/player:gap-3">
+    <div className="flex min-w-0 flex-1 items-center gap-1.5 @[540px]/player:gap-2">
       <span
         title="← / → 后退或快进 5 秒"
-        className="min-w-9 shrink-0 text-xs font-medium tabular-nums text-player-control-foreground"
+        className="min-w-9 shrink-0 text-center text-xs font-medium tabular-nums text-player-control-foreground"
       >
-        {formatTime(currentTimeMs)}
+        {!above && ready && previewTimeMs !== null ? (
+          <span role="tooltip" className="text-playback-accent">{formatTime(previewTimeMs)}</span>
+        ) : formatTime(currentTimeMs)}
       </span>
       <div
         className="relative min-w-0 flex-1"
@@ -173,7 +173,6 @@ export function SeekBar() {
         onPointerMove={handlePointerMove}
         onPointerLeave={() => setPointer(null)}
       >
-        <ResumeChip />
         {ready && above && previewPercent !== null && !dragging && (
           <span
             aria-hidden
@@ -182,14 +181,14 @@ export function SeekBar() {
             style={{ left: `${previewPercent}%` }}
           />
         )}
-        {ready && previewTooltipPercent !== null && previewTimeMs !== null ? (
+        {above && ready && previewTooltipPercent !== null && previewTimeMs !== null ? (
           target !== null ? (
             <SeekPicturePreview key={`${session}:${revision}:${dragging}:${showLater}:${hover?.at}`}
               track={trackRef} target={target} last={last} max={max} duration={effectiveDuration}
-              showLater={showLater} dragging={dragging} above={above} title={title}
+              showLater={showLater} dragging={dragging} title={title}
               time={previewTimeMs} percent={previewTooltipPercent} />
           ) : (
-            <SeekPreviewTooltip above={above} title={title} time={previewTimeMs} percent={previewTooltipPercent} />
+            <SeekPreviewTooltip title={title} time={previewTimeMs} percent={previewTooltipPercent} />
           )
         ) : null}
         <SeekTicks ticks={ticks} />
@@ -212,7 +211,7 @@ export function SeekBar() {
           aria-valuetext={`${formatTime(value)} / ${formatTime(effectiveDuration)}`}
         />
       </div>
-      <span className="min-w-9 shrink-0 text-right text-xs tabular-nums text-player-control-foreground/70">
+      <span className="hidden min-w-9 shrink-0 text-center text-xs @[500px]/player:inline tabular-nums text-player-control-foreground/70">
         {formatTime(effectiveDuration)}
       </span>
       {path && ready && !fullscreen && !replaying && <TimelineToggle />}

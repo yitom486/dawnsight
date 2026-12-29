@@ -320,6 +320,9 @@ describe("session lifecycle e2e blackbox (connect resume + history reload)", () 
     expect(screen.getByText("cursor 远端老回答")).toBeInTheDocument();
     // sessionSaved must not spawn another connect while loading the transcript.
     expect(connectCalls()).toHaveLength(2);
+    expect(screen.queryByText(/已恢复/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "更多对话操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "对话详情" }));
     expect(
       (await screen.findAllByText(/已恢复/)).length,
     ).toBeGreaterThanOrEqual(1);
@@ -448,6 +451,8 @@ describe("session lifecycle e2e blackbox (connect resume + history reload)", () 
       (await screen.findAllByText("历史远端问题 A")).length,
     ).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("历史远端回答 A")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "更多对话操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "对话详情" }));
     expect(
       (await screen.findAllByText(/已恢复/)).length,
     ).toBeGreaterThanOrEqual(1);
@@ -458,7 +463,7 @@ describe("session lifecycle e2e blackbox (connect resume + history reload)", () 
     expect(cached?.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("history resume failure is honest: reports missing memory, skips wasted reload, keeps cache", async () => {
+  it.each(["unavailable", undefined] as const)("shows failed history recovery (%s) outside details and keeps cached turns", async (resume) => {
     usePlayerStore.setState({ currentFile: MEDIA });
     useAcpSessionStore.getState().setSavedSessionFor("codex", {
       sessionId: "codex-current-0",
@@ -500,7 +505,7 @@ describe("session lifecycle e2e blackbox (connect resume + history reload)", () 
         sessionId: "codex-new-9",
         profileId: "codex",
         cwd: CWD,
-        resume: "unavailable",
+        resume,
       });
     });
 

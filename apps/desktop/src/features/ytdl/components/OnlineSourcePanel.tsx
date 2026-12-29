@@ -1,4 +1,4 @@
-/** Online URL open + cookie settings — lives in sidebar (never over HWND). */
+/** Online playback details live in the reader. URL entry and login stay in settings. */
 
 import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -95,11 +95,8 @@ function OnlineWorkspaceContent({
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3 text-xs">
-      <p className="text-muted-foreground">
-        在线 URL、下载和解析配置已集中到设置；此处只显示当前真实在线媒体状态。
-      </p>
       {isRemote ? (
-        <div className="mt-3 space-y-1.5">
+        <div className="space-y-1.5">
           <p
             className="truncate text-[length:var(--text-ui-body)] leading-[var(--text-ui-body--line-height)] font-medium text-foreground"
             title={title}
@@ -134,7 +131,7 @@ function OnlineWorkspaceContent({
           ) : null}
         </div>
       ) : currentFile ? (
-        <div className="mt-3 space-y-1.5">
+        <div className="space-y-1.5">
           <p
             className="truncate text-[length:var(--text-ui-body)] leading-[var(--text-ui-body--line-height)] font-medium text-foreground"
             title={currentFile}
@@ -146,7 +143,7 @@ function OnlineWorkspaceContent({
           </p>
         </div>
       ) : (
-        <p className="mt-3 text-muted-foreground">尚未打开在线媒体。</p>
+        <p className="text-muted-foreground">尚未打开在线媒体。</p>
       )}
       <div className="mt-3 border-t border-border pt-3">
         {onOpenSettings ? (
@@ -166,7 +163,6 @@ function OnlineWorkspaceContent({
 function OnlineSettingsContent() {
   const busy = usePlayerStore((s) => s.busy);
   const openUrl = usePlayerStore((s) => s.openUrl);
-  const statusMessage = usePlayerStore((s) => s.statusMessage);
   const error = usePlayerStore((s) => s.error);
   const status = usePlayerStore((s) => s.status);
   const currentFile = usePlayerStore((s) => s.currentFile);
@@ -197,35 +193,36 @@ function OnlineSettingsContent() {
     staleTime: Infinity,
   });
 
+  // The desktop player may wrap a resolver rejection as a generic LoadError.
+  const loginRequired = openFailed && (
+    error?.code === "LoginRequired" || error?.code === "AuthRequired" ||
+    (error?.code === "LoadError" && /登录|Cookie/i.test(error.message))
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="space-y-2">
-        <h2 className="text-sm font-medium">打开在线视频</h2>
-        <label htmlFor={urlInputId} className="block text-sm font-medium">
-          在线视频 URL
-        </label>
-        <p id={urlHelpId} className="text-xs text-muted-foreground">
-          粘贴完整链接后点「打开链接」。公开视频通常可直接播；若提示需要登录，请用下方「导入
-          cookies.txt」（不是 Google 一键授权）。
-        </p>
-        <Input
-          id={urlInputId}
-          aria-describedby={urlHelpId}
-          type="url"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://www.youtube.com/watch?v=…"
-          className="h-auto w-full rounded-md px-3 py-2 text-sm"
-          disabled={busy}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void submit();
-            }
-          }}
-        />
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="@container/online min-w-0 space-y-6">
+      <section className="space-y-2">
+        <h3 className="text-sm font-medium">打开在线视频</h3>
+        <div className="flex flex-col gap-2 @[380px]/online:flex-row">
+          <label htmlFor={urlInputId} className="sr-only">在线视频 URL</label>
+          <Input
+            id={urlInputId}
+            autoFocus
+            aria-describedby={urlHelpId}
+            type="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://www.youtube.com/watch?v=…"
+            className="text-sm @[380px]/online:flex-1"
+            disabled={busy}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+          />
           <Button
             type="button"
             size="sm"
@@ -234,27 +231,21 @@ function OnlineSettingsContent() {
           >
             {busy ? "解析打开中…" : "打开链接"}
           </Button>
-          {busy ? (
-            <span className="text-[11px] text-muted-foreground">
-              正在解析在线视频，可能需要十几秒…
-            </span>
-          ) : null}
         </div>
+        <p id={urlHelpId} className="text-xs text-muted-foreground" aria-live="polite">
+          {busy ? "正在解析在线视频，可能需要十几秒…" : "粘贴完整链接，按 Enter 打开。"}
+        </p>
         {openFailed ? (
-          <Alert
-            variant="destructive"
-            className="rounded-md border-destructive/40 px-3 py-2 text-xs text-destructive"
-          >
+          <Alert variant="destructive" className="wrap-anywhere px-3 py-2 text-xs">
             <p className="font-medium">未能打开在线视频</p>
-            <p className="mt-1 break-words leading-relaxed">{formatPlayerError(error)}</p>
-            <p className="mt-1 text-muted-foreground">
-              若提示登录或登录态失败：用浏览器扩展导出 cookies.txt → 下方导入 →
-              测试可读 → 再打开链接。失败时左侧可能仍显示上一段画面。
-            </p>
+            <p>{formatPlayerError(error)}</p>
+            {loginRequired && (
+              <p className="text-muted-foreground">请在下方导入 cookies.txt，确认登录态可读后重试。</p>
+            )}
           </Alert>
         ) : null}
         {playingRemote ? (
-          <div className="space-y-1 break-words text-[11px] text-muted-foreground">
+          <div className="space-y-1 wrap-anywhere text-xs text-muted-foreground">
             <p>当前在线源：{sourceHost(currentFile) ?? "在线视频"}</p>
             {mediaQuery.data ? (
               <p>
@@ -262,17 +253,14 @@ function OnlineSettingsContent() {
                 {mediaQuery.data.chapters.length} 个章节 ·{" "}
                 {mediaQuery.data.subtitles.length} 条字幕轨道
               </p>
+            ) : mediaQuery.isError ? (
+              <p role="alert" className="text-destructive">{errorMessage(mediaQuery.error)}</p>
             ) : null}
           </div>
         ) : null}
-        {!openFailed && statusMessage ? (
-          <p className="truncate text-[11px] text-muted-foreground">
-            {statusMessage}
-          </p>
-        ) : null}
-      </div>
+      </section>
 
-      <OnlineSourceSettings />
+      <OnlineSourceSettings loginRequired={loginRequired} />
     </div>
   );
 }
