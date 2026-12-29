@@ -314,12 +314,12 @@ describe("profile switch isolation blackbox (switch world entry)", () => {
     submit("第一条");
     await waitFor(() => expect(promptResolvers).toHaveLength(1));
     const first = channels[channels.length - 1];
-    act(() => useAcpSettingsStore.setState({ modelId: "origin-model" }));
+    act(() => useAcpSettingsStore.setState({ modelId: "origin-model", spoilerPreset: "noPreview" }));
     submit("排队的第二条");
     expect(await screen.findByRole("button", { name: "移除排队" })).toBeEnabled();
     act(() => useAcpProfilesStore.getState().switchActiveProfileId("cursor"));
     await screen.findByPlaceholderText(/输入问题/);
-    act(() => useAcpSettingsStore.setState({ modelId: "other-model" }));
+    act(() => useAcpSettingsStore.setState({ modelId: "other-model", spoilerPreset: "series" }));
     await act(async () => {
       first?.onmessage?.({ type: "finished", text: "第一条回答" });
       promptResolvers[0]?.("第一条回答");
@@ -329,7 +329,7 @@ describe("profile switch isolation blackbox (switch world entry)", () => {
     expect(call?.[1]).toMatchObject({
       profileId: "codex", text: "排队的第二条",
       profiles: { activeProfileId: "codex" },
-      clientSettings: { modelId: "origin-model" },
+      clientSettings: { modelId: "origin-model", spoilerPreset: "noPreview" },
     });
     expect(screen.queryByText("排队的第二条")).not.toBeInTheDocument();
     await act(async () => {

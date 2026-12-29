@@ -303,3 +303,15 @@ it("grants frames for one AI question only and never for local search", async ()
   await waitFor(() => expect(search).toHaveBeenCalledOnce());
   expect(search.mock.calls[0][0]).not.toHaveProperty("allowFrames");
 });
+
+it("retries the same question at its original focus with a fresh request and revision", async () => {
+  ask.mockRejectedValueOnce(new Error("暂时失败")).mockResolvedValueOnce(replay);
+  mount();
+  submit();
+  await screen.findByText(/暂时失败/);
+  act(() => usePlayerStore.setState({ currentTimeMs: 14000, revision: 4 }));
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  await screen.findByText("门铃响了。");
+  expect(ask.mock.calls[1][0]).toMatchObject({ positionMs: 9000, revision: 4 });
+  expect(ask.mock.calls[1][0].requestId).not.toBe(ask.mock.calls[0][0].requestId);
+});

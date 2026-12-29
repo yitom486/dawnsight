@@ -26,6 +26,8 @@ type Mode = "strict" | "rewatch";
 // Each mode has its own transient composer. Normal chat history, markdown,
 // attachments and shortcut actions never mount in this view.
 export function WatchedChat(props: Props) {
+  const delay = usePlayerStore((s) => s.subtitleDelayMs);
+  const version = usePlayerStore((s) => s.mediaVersion);
   const [local, setLocal] = useState(false);
   const [mode, setMode] = useState<Mode>("strict");
   return (
@@ -42,7 +44,7 @@ export function WatchedChat(props: Props) {
           </Button>
         ))}
       </div>
-      <WatchedQuestion key={JSON.stringify([mode, props.mediaPath, props.subtitleChoiceId])} {...props} mode={mode} local={local} onLocalChange={setLocal} />
+      <WatchedQuestion key={JSON.stringify([mode, props.mediaPath, props.subtitleChoiceId, delay, version])} {...props} mode={mode} local={local} onLocalChange={setLocal} />
     </ChatShell>
   );
 }
@@ -141,7 +143,7 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
     setError("");
     setAnswer(undefined);
     const player = usePlayerStore.getState();
-    const anchor = previous?.anchor ?? Math.min((local ? searchAnchor : questionAnchor).consumeAnchorPositionMs(), player.currentTimeMs);
+    const anchor = previous?.anchor ?? Math.min((local ? searchAnchor : questionAnchor).peekFocus()?.positionMs ?? player.currentTimeMs, player.currentTimeMs);
     try {
       const question = {
         requestId: id, mediaPath, subtitleChoiceId, mode, text, revision: player.revision, positionMs: anchor,
@@ -160,7 +162,10 @@ function WatchedQuestion({ mediaPath, subtitleChoiceId, mode, local, onLocalChan
       }
       if (replay) granted.current = id;
       setAnswer({ text, anchor: replay?.page?.anchorMs ?? anchor, replay });
-      if (!local) setQuestionDraft("");
+      if (!local) {
+        questionAnchor.clearTypingAnchor();
+        setQuestionDraft("");
+      }
     } catch (cause) {
       if (request.current === turn) setError(errorMessage(cause));
     } finally {

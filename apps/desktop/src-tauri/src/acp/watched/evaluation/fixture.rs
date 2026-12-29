@@ -256,6 +256,7 @@ impl Fixture {
                 sent_at_ms: 1,
                 subtitle_choice_id: Some(choice),
                 transcript_window_radius_sec: None,
+                evidence: Default::default(),
                 max_spoiler_scope: None,
             });
             snap.session = Some(SessionPolicy {

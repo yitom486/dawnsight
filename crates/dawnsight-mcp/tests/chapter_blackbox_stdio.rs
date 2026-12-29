@@ -246,6 +246,7 @@ fn fixture(scenario: &str) -> Fixture {
             sent_at_ms: 1,
             subtitle_choice_id: Some(choice_id.clone()),
             transcript_window_radius_sec: Some(3),
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         capabilities: Some(AgentCapabilities {
@@ -1645,8 +1646,9 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         text_payload(&episode_index)["episodes"]
             .as_array()
             .map(Vec::len),
-        Some(2)
+        Some(1)
     );
+    assert_eq!(text_payload(&episode_index)["episodes"][0]["episode"], 1);
 
     let local_choice = format!(
         "sidecar:{}",
@@ -1773,6 +1775,17 @@ fn mcp_stdio_blackbox_exercises_non_chapter_tool_matrix() {
         assert!(!message.contains("serde"));
         assert!(!message.contains("stack backtrace"));
     }
+    let mut full = dawnsight_mcp::read_snapshot(&fixture.snapshot_path).unwrap();
+    full.anchor.as_mut().unwrap().max_spoiler_scope = Some("full_series".into());
+    dawnsight_mcp::write_snapshot(&fixture.snapshot_path, &full).unwrap();
+    let full_index = text_payload(&chat.call(
+        "dawnsight_get_episode_index",
+        json!({}),
+        "full_index",
+        &mut chat_log,
+    ));
+    assert_eq!(full_index["episodes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(full_index["episodes"][1]["episode"], 2);
     chat_log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&chat_log, "completed");
     drop(chat);
@@ -2805,7 +2818,13 @@ fn chat_followups_reapply_windows_search_pages_and_evidence_cutoffs() {
         assert_eq!(last["totalMatches"], 2);
         assert!(last["nextOffset"].is_null());
         assert_eq!(last["matches"][0]["hit"]["text"], "été 第二句");
-        assert_eq!(last["matches"][0]["before"][0], page["matches"][0]["hit"]);
+        // The same cached cue crossed the focus between the two turns.
+        let mut first_hit = page["matches"][0]["hit"].clone();
+        assert_eq!(
+            first_hit.as_object_mut().unwrap().remove("afterFocus"),
+            Some(json!(true))
+        );
+        assert_eq!(last["matches"][0]["before"][0], first_hit);
         range["throughMs"] = json!(2999);
         let cut = read(collect, range);
         assert_eq!(cut["totalCues"], 1);
@@ -3980,6 +3999,7 @@ fn chapter_agent_distills_story_memory_shared_with_spoiler_safe_chat() {
             sent_at_ms: 2,
             subtitle_choice_id: None,
             transcript_window_radius_sec: None,
+            evidence: Default::default(),
             max_spoiler_scope: None,
         }),
         ..DawnsightMcpSnapshot::empty()
@@ -4687,5 +4707,207 @@ fn host_display_flag_only_omits_duplicate_chat_guidance() {
         assert_eq!(probe(modern, Some("1")), chat);
     }
     log.final_status(requests, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn chat_presets_bound_cached_search_and_future_episodes_per_turn() {
+    use dawnsight_mcp::ChatSpoilerPreset::*;
+    let f = fixture("spoiler-presets");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "spoiler_presets",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let sidecar = Path::new(&f.context.media_path).with_extension("srt");
+    fs::write(
+        &sidecar,
+        concat!(
+            "1\n00:00:01,000 --> 00:00:02,000\nline one\n\n",
+            "2\n00:00:31,000 --> 00:00:32,000\nline two\n\n",
+            "3\n00:04:01,000 --> 00:04:02,000\nline three\n\n",
+            "4\n00:10:01,000 --> 00:10:02,000\nline four\n\n",
+            "5\n00:10:02,000 --> 00:10:02,001\nline five\n",
+        ),
+    )
+    .unwrap();
+    publish_chat_turn(&f, 0, |_| {});
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let list = chat.initialize(&mut log);
+    let playback = "dawnsight_get_playback_context";
+    let search = "dawnsight_search_transcript";
+    let index = "dawnsight_get_episode_index";
+    let window = "dawnsight_get_transcript_window";
+    let library = "dawnsight_get_library_context";
+    for name in [playback, search, index, window, library] {
+        assert!(list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == name));
+    }
+    // Narrow again on the very same process and cached track.
+    for (i, (preset, cutoff, count, episodes)) in [
+        (Standard, 242_000, 3, 1),
+        (Relaxed, 602_000, 4, 1),
+        (Series, 900_000, 5, 2),
+        (Episode, 900_000, 5, 1),
+        (Strict, 32_000, 2, 1),
+        (NoPreview, 2_000, 1, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        publish_chat_turn(&f, i as u32 + 1, |a| {
+            a.duration_ms = Some(900_000);
+            a.subtitle_choice_id = Some(format!("sidecar:{}", sidecar.display()));
+            a.apply_chat_spoiler_preset(preset);
+        });
+        let ctx = text_payload(&chat.call(playback, json!({}), "preset_context", &mut log));
+        assert_eq!(ctx["previewThroughMs"], cutoff);
+        assert_eq!(ctx["clipThroughMs"], 2000);
+        let page =
+            text_payload(&chat.call(search, json!({"query": "line"}), "preset_search", &mut log));
+        assert_eq!(page["totalMatches"], count);
+        let visible = text_payload(&chat.call(index, json!({}), "preset_index", &mut log));
+        assert_eq!(visible["episodes"].as_array().unwrap().len(), episodes);
+        let metadata = text_payload(&chat.call(library, json!({}), "preset_metadata", &mut log));
+        assert_eq!(metadata["series"]["synopsis"].is_string(), preset == Series);
+        assert_eq!(
+            metadata["episode"]["overview"].is_string(),
+            matches!(preset, Episode | Series)
+        );
+        if preset != Series {
+            assert!(metadata["merged"].is_null());
+        }
+        if cutoff < 900_000 {
+            let denied = chat.call(
+                window,
+                json!({"centerMs":cutoff + 1, "spoilerPreset":"series"}),
+                "preset_denied",
+                &mut log,
+            );
+            assert!(is_tool_error(&denied));
+        }
+    }
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn chat_preview_ceiling_precedes_search_context_paging_and_frame_decode() {
+    let f = fixture("preview-ceiling");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "preview_ceiling",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    let sidecar = Path::new(&f.context.media_path).with_extension("srt");
+    fs::write(&sidecar, "1\n00:04:00,000 --> 00:04:01,500\nallowed needle\n\n2\n00:04:01,400 --> 00:04:01,700\nhidden needle\n\n3\n00:04:03,000 --> 00:04:04,000\nhidden neighbor\n").unwrap();
+    publish_chat_turn(&f, 1, |a| {
+        a.position_ms = 2000;
+        a.duration_ms = Some(600_000);
+        a.max_spoiler_scope = None;
+        a.subtitle_choice_id = Some(format!("sidecar:{}", sidecar.display()));
+        a.evidence = dawnsight_mcp::EvidenceScope::new(None, 500, None);
+    });
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    let list = chat.initialize(&mut log);
+    let window = "dawnsight_get_transcript_window";
+    let search = "dawnsight_search_transcript";
+    let chapter = "dawnsight_collect_chapter_evidence";
+    let stills = "dawnsight_capture_frames";
+    let playback = "dawnsight_get_playback_context";
+    for name in [window, search, chapter, stills, playback] {
+        assert!(list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == name));
+    }
+    let context = text_payload(&chat.call(playback, json!({}), "context", &mut log));
+    assert_eq!(context["anchor"]["positionMs"], 2000);
+    assert_eq!(context["previewThroughMs"], 242_000);
+    assert_eq!(context["clipThroughMs"], 2000);
+    for _ in 0..2 {
+        let page = text_payload(&chat.call(
+            search,
+            json!({"query":"needle","limit":1,"contextLines":2}),
+            "search",
+            &mut log,
+        ));
+        assert_eq!(page["totalMatches"], 1);
+        assert_eq!(page["matches"][0]["hit"]["afterFocus"], true);
+        assert!(page["nextOffset"].is_null());
+        assert!(!page.to_string().contains("hidden"));
+    }
+    let near = text_payload(&chat.call(window, json!({"centerMs":241900}), "window", &mut log));
+    assert_eq!(near["lines"][0]["afterFocus"], true);
+    assert!(near.to_string().contains("allowed"));
+    assert!(!near.to_string().contains("hidden"));
+    let bounded = text_payload(&chat.call(
+        chapter,
+        json!({"startMs":0,"endMs":500000,"throughMs":500000}),
+        "bounded",
+        &mut log,
+    ));
+    assert_eq!(bounded["evidenceEndMs"], 242000);
+    assert!(!bounded.to_string().contains("hidden"));
+    for (name, args) in [
+        (window, json!({"centerMs":242001})),
+        (stills, json!({"timestampsMs":[242001]})),
+        (chapter, json!({"startMs":243000,"endMs":250000})),
+    ] {
+        assert!(is_tool_error(&chat.call(name, args, "outside", &mut log)));
+    }
+    log.final_status(chat.turn, "completed", None);
+    assert_jsonl_contract(&log, "completed");
+}
+
+#[test]
+fn queued_chat_captures_cannot_inherit_the_next_question() {
+    let f = fixture("queued-stale");
+    let mut log = JsonlLog::new(
+        &f.root,
+        "queued_stale",
+        f.context.task_id,
+        f.context.attempt_id,
+    );
+    publish_chat_turn(&f, 1, |_| {});
+    let claims = f.capture_dir.join("decode-once");
+    fs::create_dir(&claims).unwrap();
+    fs::write(claims.join("pause"), []).unwrap();
+    let mut chat = McpDriver::spawn(&f, &mut log);
+    chat.modern = false;
+    let listed = chat.initialize(&mut log);
+    let name = "dawnsight_capture_frames";
+    assert!(listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["name"] == name));
+    for id in 101..105 {
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":{"timestampsMs":[id]}}});
+        writeln!(chat.stdin, "{call}").unwrap();
+    }
+    let context = chat.call(
+        "dawnsight_get_playback_context",
+        json!({}),
+        "barrier",
+        &mut log,
+    );
+    assert_eq!(text_payload(&context)["anchor"]["positionMs"], 2000);
+    publish_chat_turn(&f, 2, |a| a.position_ms = 11000);
+    fs::remove_file(claims.join("pause")).unwrap();
+    for _ in 0..4 {
+        let mut line = String::new();
+        chat.stdout.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert!(is_tool_error(&response["result"]), "{response}");
+    }
+    log.final_status(chat.turn, "completed", None);
     assert_jsonl_contract(&log, "completed");
 }

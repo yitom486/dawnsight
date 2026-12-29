@@ -93,6 +93,10 @@ import type {
   ThinkingLevel,
 } from "../types";
 import { useVideoPromptContext } from "../useVideoPromptContext";
+import { Button } from "@dawnsight/ui/button";
+import { useTrackStore } from "@/features/player/trackStore";
+import { sameSource, type QuestionFocus } from "../questionFocus";
+import { captureFocus } from "@/features/player/questionFocus";
 import { useTypingPlaybackAnchor } from "../typingPlaybackAnchor";
 import { AgentSettingsPanel } from "./AgentSettingsPanel";
 import { ChatHistorySheet } from "@dawnsight/chat-ui/components/ChatHistorySheet";
@@ -129,6 +133,12 @@ import { useAcpConnection } from "./useAcpConnection";
 import { useHistoryConversation } from "./useHistoryConversation";
 
 const ChapterEvidenceCard = lazy(() => import("./ChapterEvidenceCard"));
+
+function matchesTurn(turn: ChatTurn) {
+  const live = usePlayerStore.getState();
+  return Boolean(turn.evidenceMediaPath && turn.evidenceMediaPath === live.currentFile &&
+    turn.evidenceMediaVersion === (live.mediaVersion ?? undefined));
+}
 
 type AssistantActionHandlerDeps = {
   mediaPath: string | null;
@@ -449,8 +459,24 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     handleDraftChange,
     clearTypingAnchor,
     seedAnchorPositionMs,
-    consumeAnchorPositionMs,
-  } = useTypingPlaybackAnchor();
+    focus, restoreFocus, peekFocus,
+  } = useTypingPlaybackAnchor(initialRestore?.draftFocus);
+  const mediaVersion = usePlayerStore((s) => s.mediaVersion ?? null);
+  const delay = usePlayerStore((s) => s.subtitleDelayMs);
+  const audioStream = useTrackStore((s) => s.audioStreamIndex);
+  const voiceFocus = useRef<QuestionFocus | undefined>(undefined);
+  const unbound = Boolean(draft.trim() && !focus);
+  const stale = unbound || Boolean(focus && !sameSource(focus, captureFocus()));
+  // Check again inside each command. A store change can precede React's render.
+  function submissionFocus(recorded?: QuestionFocus) {
+    const live = captureFocus();
+    const subject = peekFocus() ?? recorded ?? live;
+    if (unbound || !sameSource(subject, live) || live.mediaPath !== currentFile) {
+      pushSystem("视频或轨道已变化，请确认提问位置");
+      return;
+    }
+    return subject;
+  }
   const setDraftEmpty = () => {
     clearTypingAnchor();
     setDraft("");
@@ -489,6 +515,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
       session.hydrateTurns(activeProfileIdRef.current, snapshot.turns, {
         clearNotices: false,
       });
+      restoreFocus(snapshot.draftFocus);
       setDraft(snapshot.draft);
     },
   });
@@ -619,6 +646,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
       sessionId: savedSession?.sessionId ?? "",
       cwd: sessionCwd ?? null,
       draft,
+      draftFocus: focus,
       turns: persistTurns,
     };
     if (isRestorable(input)) {
@@ -626,7 +654,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     } else {
       scheduleClearChatRestore(activeProfileId, savedSession?.sessionId ?? "");
     }
-  }, [hydrated, persistTurns, draft, activeProfileId, sessionCwd, savedSession?.sessionId]);
+  }, [hydrated, persistTurns, draft, focus, activeProfileId, sessionCwd, savedSession?.sessionId]);
   const handlePasteImages = (files: File[]) => {
     const { accepted, rejected } = pickAcceptableFiles(files, attachments.length);
     for (const reason of rejected) pushSystem(reason);
@@ -655,23 +683,23 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
   };
 
   const onDraftChange = (next: string) => {
-    handleDraftChange(next);
+    if (!unbound || !next.trim()) handleDraftChange(next);
     setDraft(next);
   };
 
-  // P6-M3 shortcut-ask: seed the anchor at the asked-about time BEFORE the
-  // draft change, so the idle window keeps it instead of re-anchoring live.
+  // A click can precede opening this panel or switching profiles.
   const askAboutRequest = useAskAboutStore((s) => foreground ? s.request : null);
   useEffect(() => {
     if (!askAboutRequest) return;
-    seedAnchorPositionMs(askAboutRequest.anchorMs);
+    if (askAboutRequest.selection) restoreFocus({ ...askAboutRequest.selection, positionMs: askAboutRequest.anchorMs });
+    else seedAnchorPositionMs(askAboutRequest.anchorMs);
     handleDraftChange(askAboutRequest.text);
     setDraft(askAboutRequest.text);
     useAskAboutStore.getState().consume();
     useChatUiStore.getState().openChat();
     window.setTimeout(() => composerRef.current?.focusInput(), 0);
     window.setTimeout(() => composerRef.current?.focusInput(), 120);
-  }, [askAboutRequest, seedAnchorPositionMs, handleDraftChange]);
+  }, [askAboutRequest, seedAnchorPositionMs, handleDraftChange, restoreFocus]);
 
   const activeProfile = statusQuery.data?.profiles.find(
     (profile) => profile.id === activeProfileId,
@@ -927,42 +955,41 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
 
   // A queue item can run after another profile becomes visible. Keep its
   // model, permissions, subtitle track and playback anchor from submission.
-  function captureScope(anchorPositionMs: number) {
+  function captureScope(subject: QuestionFocus) {
     const settings = useAcpSettingsStore.getState();
     return {
-      media: currentFile,
+      media: subject.mediaPath,
+      version: subject.mediaVersion,
       clientSettings: clientSettingsFromStore(settings),
       profilesHint: profilesHintFromStore(activeProfileId, useAcpProfilesStore.getState().profiles),
       thinkingLevel: settings.thinkingLevel,
       frozenContext: buildAnchoredVideoPromptContext({
         base: videoContext,
-        anchorPositionMs,
+        focus: subject,
         durationMs: usePlayerStore.getState().durationMs,
       }),
     };
   }
 
-  function queuedTurn(text: string, anchor: number, images: ChatImageAttachment[]): PendingTurn {
+  function queuedTurn(text: string, subject: QuestionFocus, images: ChatImageAttachment[]): PendingTurn {
     return {
-      ...createQueuedPrompt(text, anchor, undefined, images),
-      scope: captureScope(anchor),
+      ...createQueuedPrompt(text, subject.positionMs, undefined, images),
+      scope: captureScope(subject),
     };
   }
 
   const launchTurn = ({
     text,
-    anchorPositionMs,
     images,
-    scope = captureScope(anchorPositionMs),
+    scope,
     recording,
     taskId,
     visualRevision,
     visualRecall,
   }: {
     text: string;
-    anchorPositionMs: number;
     images: ChatImageAttachment[];
-    scope?: ReturnType<typeof captureScope>;
+    scope: ReturnType<typeof captureScope>;
     recording?: { data: string; sessionId: string; modelId: string | null };
     taskId?: AcpTaskId;
     visualRevision?: number;
@@ -985,9 +1012,10 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
           const turnId = session.beginTurn(profileId, {
             text: recording ? (text ? "语音消息 · " + text : "语音消息") : text,
             images,
-            anchorMs: anchorPositionMs,
+            anchorMs: frozenContext?.positionMs ?? undefined,
             shortcutTaskId: taskId,
             evidenceMediaPath,
+            evidenceMediaVersion: frozenContext?.mediaVersion,
             thinkingLevel: level,
             idSeq,
           });
@@ -1088,27 +1116,31 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
       return;
     }
 
-    const anchorPositionMs = consumeAnchorPositionMs();
+    const subject = captureFocus("manual");
     history.setStickToEnd(true);
     scrollViewportToBottom();
     launchTurn({
       text: COMPANION_TASK_LABELS[taskId],
       taskId,
-      anchorPositionMs,
+      scope: captureScope(subject),
       images: [],
     });
   };
 
   const onAssistantAction = useCallback(
-    (action: AssistantAction) => {
+    (action: AssistantAction, source?: ChatTurn) => {
       const live = usePlayerStore.getState();
+      if (source && !matchesTurn(source)) {
+        pushSystem("请先打开提问时的原视频");
+        return;
+      }
       void handleAssistantAction(action, {
         mediaPath: live.currentFile,
-        currentTimeMs: live.currentTimeMs,
+        currentTimeMs: source?.anchorMs ?? captureFocus().positionMs,
         busy: composerBusy,
         seek: (positionMs) => usePlayerStore.getState().seek(positionMs),
         askAbout: (anchorMs, prompt) =>
-          useAskAboutStore.getState().askAbout(anchorMs, prompt),
+          useAskAboutStore.getState().askAbout(anchorMs, prompt, captureFocus("selection")),
         saveNote: async ({ mediaPath, positionMs, body }) => {
           await createNote({
             mediaPath,
@@ -1136,14 +1168,13 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     }
     if (!available || connection.connectionState !== "connected") return;
     const { next, rest } = dequeuePrompt(promptQueueRef.current);
-    if (!next || next.scope.media !== currentFile) return;
+    if (!next || next.scope.media !== currentFile || next.scope.version !== mediaVersion) return;
     drainLockRef.current = true;
     busyRef.current = true;
     syncPromptQueue(rest);
     launchTurn({
       text: next.text,
       scope: next.scope,
-      anchorPositionMs: next.anchorPositionMs,
       images: next.images ?? [],
     });
   };
@@ -1155,6 +1186,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     launchNextQueuedPrompt();
   }, [
     currentFile,
+    mediaVersion,
     available,
     busy,
     composerBusy,
@@ -1171,14 +1203,16 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     ) {
       return;
     }
-    const anchorPositionMs = consumeAnchorPositionMs();
+    const subject = submissionFocus();
+    if (!subject) return;
+    clearTypingAnchor();
     history.setStickToEnd(true);
     scrollViewportToBottom();
     if (busy || busyRef.current || pendingPermission) {
       syncPromptQueue(
         enqueuePrompt(
           promptQueueRef.current,
-          queuedTurn(text, anchorPositionMs, images),
+          queuedTurn(text, subject, images),
         ),
       );
       setDraft("");
@@ -1187,10 +1221,10 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     }
     setDraft("");
     setAttachments([]);
-    launchTurn({ text, anchorPositionMs, images });
+    launchTurn({ text, scope: captureScope(subject), images });
   };
 
-  const visualReady = visualEnabled && canSample && available &&
+  const visualReady = !stale && visualEnabled && canSample && available &&
     connection.connectionState === "connected" && !composerBusy &&
     !attachments.length && !promptQueue.length && !pendingPermission;
   const sendVisual = (recall = false) => {
@@ -1199,6 +1233,8 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
         player.currentFile !== videoContext?.mediaPath || !localEvidenceSource(player.currentFile)) {
       return;
     }
+    const subject = submissionFocus();
+    if (!subject) return;
     const text = draft.trim() || (recall
       ? "较早和刚才的画面有哪些相似和不同？哪些细节可以核对？"
       : "刚才画面里发生了什么？请结合动作和细节，区分看到的变化与推测。");
@@ -1207,7 +1243,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     scrollViewportToBottom();
     setDraft("");
     launchTurn({
-      text, images: [], anchorPositionMs: player.currentTimeMs, visualRevision: player.revision,
+      text, images: [], scope: captureScope(subject), visualRevision: player.revision,
       visualRecall: recall,
     });
   };
@@ -1253,11 +1289,13 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
       send();
       return;
     }
-    const anchorPositionMs = consumeAnchorPositionMs();
+    const subject = submissionFocus();
+    if (!subject) return;
+    clearTypingAnchor();
     syncPromptQueue(
       bargeInPrompt(
         promptQueueRef.current,
-        queuedTurn(text, anchorPositionMs, images),
+        queuedTurn(text, subject, images),
       ),
     );
     setDraft("");
@@ -1351,7 +1389,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     : promptQueue.length > 0
       ? busy
         ? `回合进行中…（已排队 ${promptQueue.length} 条）`
-        : promptQueue[0]?.scope.media !== currentFile
+        : promptQueue[0]?.scope.media !== currentFile || promptQueue[0]?.scope.version !== mediaVersion
           ? "排队已暂停，请回到原视频或移除排队消息"
           : `排队 ${promptQueue.length} 条，即将发送…`
       : connected
@@ -1391,11 +1429,14 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
         const evidence = parseChapterEvidence(answer);
         return evidence ? (
           <Suspense fallback={<p className="text-xs text-muted-foreground">正在加载章节证据…</p>}>
-            <ChapterEvidenceCard id={turn.id} evidence={evidence} source={turn.evidenceMediaPath} />
+            <ChapterEvidenceCard id={turn.id} evidence={evidence} source={turn.evidenceMediaPath} version={turn.evidenceMediaVersion} />
           </Suspense>
         ) : null;
       },
-      onAssistantAction,
+      onTurnAction: (action: AssistantAction, source?: ChatTurn) => {
+        if (source) onAssistantAction(action, source);
+        else pushSystem("无法确认原视频");
+      },
       renderAnnotationProposal: (turn: ChatTurn) =>
         turn.annotationProposal && sessionCwd ? (
           <AnnotationProposalCard
@@ -1408,12 +1449,13 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
             }
           />
         ) : null,
-      renderAnchorChip: (anchorMs: number) => (
+      renderAnchorChip: (anchorMs: number, turn: ChatTurn) => (
         <ContextView
           anchorMs={anchorMs}
           label={formatTime(anchorMs)}
           onSeek={(ms) => {
-            void usePlayerStore.getState().seek(ms);
+            if (matchesTurn(turn)) void usePlayerStore.getState().seek(ms);
+            else pushSystem("请先打开提问时的原视频");
           }}
         />
       ),
@@ -1427,6 +1469,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     [
       session,
       onAssistantAction,
+      pushSystem,
       sessionCwd,
       handleDismissAnnotation,
       handleSaveAnnotation,
@@ -1447,13 +1490,15 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
     if (!visible || !nativeAudio || !live?.liveSessionId || composerBusy || busyRef.current ||
         attachments.length || promptQueueRef.current.length || connection.connectionState !== "connected" ||
         useAcpProfilesStore.getState().activeProfileId !== activeProfileId) return;
-    const anchorPositionMs = consumeAnchorPositionMs();
+    const subject = submissionFocus(voiceFocus.current);
+    if (!subject) return;
+    clearTypingAnchor();
     history.setStickToEnd(true);
     scrollViewportToBottom();
     setDraft("");
     launchTurn({
       text: draft.trim(),
-      anchorPositionMs,
+      scope: captureScope(subject),
       images: [],
       recording: { data, sessionId: live.liveSessionId, modelId: liveModel },
     });
@@ -1497,12 +1542,30 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
           {connection.progress}
         </p>
       ) : null}
+      {(draft.trim() || focus) && (currentFile || stale) ? (
+        <div className="flex items-center gap-2 px-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate" title={focus?.mediaPath ?? undefined}>
+            {unbound ? "旧草稿没有记录来源" : stale ? "原视频或轨道已变化" : "提问位置"}
+            {focus && ` · ${formatTime(focus.positionMs)}`}
+          </span>
+          <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 text-xs"
+            onClick={() => restoreFocus(captureFocus("manual"))}>
+            {stale ? "改问当前内容" : "使用当前进度"}
+          </Button>
+        </div>
+      ) : null}
       <VoiceComposer
+        sendDisabled={stale}
+        onRecordingStart={() => { voiceFocus.current = captureFocus("voice"); }}
+        onDictation={(text) => {
+          if (!unbound) restoreFocus(peekFocus() ?? voiceFocus.current);
+          setDraft(text);
+        }}
         active={visible}
         visual={visualEnabled && localEvidenceSource(videoContext?.mediaPath)
           ? { ready: visualReady, onSend: sendVisual }
           : undefined}
-        scopeKey={JSON.stringify([activeProfileId, live?.liveSessionId, savedSession?.sessionId, currentFile, selectedModel, liveModel, viewportEpoch])}
+        scopeKey={JSON.stringify([activeProfileId, live?.liveSessionId, savedSession?.sessionId, currentFile, mediaVersion, delay, audioStream, videoContext?.subtitleChoiceId, selectedModel, liveModel, viewportEpoch])}
         nativeAudio={nativeAudio}
         onSendAudio={sendAudio}
         ref={composerRef}
@@ -1524,7 +1587,7 @@ function ProfileChat({ activeProfileId, foreground, visible, activity, report }:
         queue={promptQueue}
         onSend={send}
         onBargeIn={bargeIn}
-        onSteer={busy && steeringToken && !pendingPermission && !questions.length ? () => void steer() : undefined}
+        onSteer={!stale && busy && steeringToken && !pendingPermission && !questions.length ? () => void steer() : undefined}
         steeringPending={steeringInFlight}
         onCancel={cancelCurrentTurn}
         onRemoveQueued={(id) => {

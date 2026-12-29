@@ -53,6 +53,8 @@ pub struct PlayerSnapshot {
     /// Stable id for notes / history (`path` or `youtube:…` / `bilibili:…`).
     #[serde(default)]
     pub media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_version: Option<String>,
     #[serde(default)]
     pub source_kind: Option<MediaSourceKind>,
     /// Active online format id when `source_kind` is remote; local stays `None`.
@@ -79,6 +81,7 @@ impl PlayerSnapshot {
             volume: 100.0,
             rate: 1.0,
             current_file: None,
+            media_version: None,
             media_id: None,
             source_kind: None,
             playback_format_id: None,
@@ -145,6 +148,7 @@ mod tests {
             volume: 100.0,
             rate: 1.0,
             current_file: Some("https://www.youtube.com/watch?v=abc".into()),
+            media_version: None,
             media_id: Some("youtube:abc".into()),
             source_kind: Some(MediaSourceKind::Remote),
             playback_format_id: Some("22".into()),

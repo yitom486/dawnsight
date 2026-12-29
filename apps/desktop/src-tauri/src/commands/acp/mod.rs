@@ -404,6 +404,19 @@ pub async fn acp_prompt(
                 }
             }
         }
+        if let (Some(anchor), Some(ctx)) = (snapshot.anchor.as_mut(), context.as_ref()) {
+            freeze_evidence(
+                &app.state::<AppState>(),
+                anchor,
+                ctx,
+                settings.spoiler_preset,
+            )?;
+            if anchor.partial_episode() {
+                if let Some(episode) = snapshot.current_episode.as_mut() {
+                    episode.overview = None;
+                }
+            }
+        }
         if let Some(anchor) = snapshot.anchor.as_ref() {
             tracing::info!(
                 position_ms = anchor.position_ms,
@@ -476,6 +489,12 @@ pub async fn acp_prompt(
                 crate::acp::model::validate_prompt_images(&images)?;
                 prompt
             };
+            // This turn may be more restrictive than earlier conversation history.
+            // Send the actual deadline even when no context tool is needed.
+            if let Some(anchor) = snapshot.anchor.as_ref() {
+                let at = prompt_text.find('\n').unwrap_or(prompt_text.len());
+                prompt_text.insert_str(at, &chat_read_boundary(anchor));
+            }
             let chat_profile =
                 crate::acp::AcpService::resolve_profile(&profiles, profile_id.as_deref())?
                     .id
@@ -670,6 +689,17 @@ fn run_shortcut_with_validation(
     }
 }
 
+fn chat_read_boundary(anchor: &dawnsight_mcp::PromptAnchor) -> String {
+    match anchor.max_spoiler_scope.as_deref() {
+        Some("full_series") => "｜本轮可查全剧".into(),
+        Some("up_to_episode") => "｜本轮可查至本集结束".into(),
+        _ => format!(
+            "｜本轮可查至本集 {}，勿引用范围外的历史剧情",
+            format_timestamp_ms(anchor.preview_through_ms())
+        ),
+    }
+}
+
 /// Fold the enriched video context into plain prompt text.
 ///
 /// The sidecar engine takes text + image blocks (no structured context
@@ -748,7 +778,64 @@ fn format_timestamp_ms(ms: u64) -> String {
     }
 }
 
-/// Per-turn: progress always. Episode plot only when media/episode switched.
+// The renderer supplies the subject, never an evidence ceiling. A selection
+// can only extend clip access after checking the active file and watch ledger.
+fn freeze_evidence(
+    state: &AppState,
+    anchor: &mut crate::mcp::PromptAnchor,
+    ctx: &VideoPromptContext,
+    preset: dawnsight_mcp::ChatSpoilerPreset,
+) -> Result<(), AcpError> {
+    use crate::state::watch::{media_key, open_library_database};
+    anchor.evidence = crate::mcp::EvidenceScope::new(
+        ctx.media_version.clone(),
+        ctx.subtitle_delay_ms,
+        ctx.audio_stream_index,
+    );
+    anchor.apply_chat_spoiler_preset(preset);
+    let stale = || AcpError::bad_request("原视频已变化，请重新确认提问位置");
+    if !anchor.media_matches() {
+        return Err(stale());
+    }
+    if ctx.media_version.is_none() && ctx.selected_end_ms.is_none() {
+        return Ok(());
+    }
+    let active = || {
+        state
+            .with_player(|p| {
+                Ok(p.local_media().and_then(|(_, media)| {
+                    let file = p.watch_revision()?;
+                    (media.playback_target() == anchor.media_path
+                        && ctx
+                            .media_version
+                            .as_ref()
+                            .is_none_or(|v| *v == file.version()))
+                    .then_some(file)
+                }))
+            })
+            .map_err(|_| stale())
+    };
+    let file = active()?;
+    if ctx.media_version.is_some() && file.is_none() {
+        return Err(stale());
+    }
+    if let (Some(end), Some(file)) = (ctx.selected_end_ms, file) {
+        state
+            .flush_watched()
+            .map_err(|_| AcpError::bad_request("无法保存观看记录，请重试"))?;
+        let coverage = open_library_database()
+            .map_err(|_| stale())?
+            .watched(&media_key(&file))
+            .map_err(|_| stale())?;
+        if active()?.as_ref() != Some(&file) || !anchor.media_matches() {
+            return Err(stale());
+        }
+        anchor.verify_selection(end, &coverage);
+    }
+    Ok(())
+}
+
+/// Include the episode plot only on a media switch and within scope.
 fn enrich_prompt_context(
     context: Option<VideoPromptContext>,
     snapshot: &dawnsight_mcp::DawnsightMcpSnapshot,

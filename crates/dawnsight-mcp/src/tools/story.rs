@@ -15,10 +15,10 @@ use std::path::PathBuf;
 
 use dawnsight_core::tool_contract as contract;
 use dawnsight_library::{
-    load_library_index, resolve_series_stable_id, spoiler_cutoff_ms, Database,
-    MediaMetadataContext, StoryAliasInput, StoryClaimInput, StoryEntityInput, StoryEvidenceInput,
-    StoryItemOutcome, StoryQueryParams, StorySpoilerScope, SubtitleSearchHit, VALID_CLAIM_KINDS,
-    VALID_CLAIM_STATUSES, VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
+    load_library_index, resolve_series_stable_id, Database, MediaMetadataContext, StoryAliasInput,
+    StoryClaimInput, StoryEntityInput, StoryEvidenceInput, StoryItemOutcome, StoryQueryParams,
+    StorySpoilerScope, SubtitleSearchHit, VALID_CLAIM_KINDS, VALID_CLAIM_STATUSES,
+    VALID_ENTITY_KINDS, VALID_EPISTEMICS, VALID_EVIDENCE_MEDIA_TYPES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -888,7 +888,7 @@ pub(super) fn query_story(
                 &database,
                 &resolved.series_stable_id,
                 &terms,
-                scope,
+                super::context::subtitle_scope(scope, anchor),
             );
         }
     }
@@ -1103,9 +1103,8 @@ pub(super) fn record_story_memory(
 
     let anchor_season = resolved.season;
     let anchor_episode = resolved.episode;
-    let anchor_cutoff_ms = spoiler_cutoff_ms(anchor.position_ms, anchor.duration_ms);
-    // Write ceiling can never exceed UpToEpisode (for chapter tasks with episode/full_media
-    // boundary) or UpToAnchor (+4 min within-episode grace for normal chat).
+    let anchor_cutoff_ms = anchor.story_write_cutoff_ms();
+    // Broader read presets do not grant new write privileges.
     let write_ceiling = if chapter_task.is_some() {
         match host_max_spoiler_scope_with_coords(
             anchor,

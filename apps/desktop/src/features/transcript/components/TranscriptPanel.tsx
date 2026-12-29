@@ -23,6 +23,7 @@ import { usePlayerStore } from "@/features/player";
 import { applySubtitleChoice } from "@/features/player/hooks/useTrackControls";
 import { useUiStore } from "@/features/player/uiStore";
 import { useTrackStore } from "@/features/player/trackStore";
+import { captureFocus } from "@/features/player/questionFocus";
 import { getCachedYtdlResolve } from "@/features/ytdl";
 import { Button } from "@dawnsight/ui/button";
 import { Checkbox } from "@dawnsight/ui/checkbox";
@@ -948,6 +949,7 @@ export function TranscriptPanel({
                         askAbout(
                           activeChapter.startMs,
                           summarizeChapterPreset(title, range),
+                          { ...captureFocus("selection"), mediaPath: path },
                         );
                         openChat();
                       }}
@@ -1330,6 +1332,7 @@ export function TranscriptPanel({
                             cue.text,
                             formatTime(cue.startMs),
                           ),
+                          { ...captureFocus("selection"), mediaPath: path, subtitleChoiceId: choiceId, selectedEndMs: cue.endMs },
                         );
                         openChat();
                       }}

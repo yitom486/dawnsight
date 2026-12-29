@@ -2,6 +2,9 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 import {
+  DEFAULT_CHAT_SPOILER_PRESET,
+  normalizeChatSpoilerPreset,
+  type ChatSpoilerPreset,
   DEFAULT_TRANSCRIPT_WINDOW_PRESET,
   normalizeCodeModePreference,
   normalizeTranscriptWindowPreset,
@@ -15,6 +18,7 @@ type AcpSettingsStore = AcpClientSettings & {
   modelDefaultsInitializedByProfile: Record<string, boolean>;
   markModelDefaultsInitialized: (profileId: string) => void;
   selectModelProfile: (previousId: string, nextId: string) => void;
+  spoilerPreset: ChatSpoilerPreset;
   transcriptWindowPreset: TranscriptWindowPreset;
   patchSettings: (
     patch: Partial<AcpClientSettings> & {
@@ -34,6 +38,7 @@ const DEFAULT_SETTINGS: Omit<AcpSettingsStore, "patchSettings" | "selectModelPro
   codeMode: "auto" as CodeModePreference,
   modelId: "",
   reasoningEffort: "",
+  spoilerPreset: DEFAULT_CHAT_SPOILER_PRESET,
   transcriptWindowPreset: DEFAULT_TRANSCRIPT_WINDOW_PRESET,
 };
 
@@ -65,6 +70,7 @@ export function mergeAcpSettings(
     modelId: saved.modelId ?? current.modelId ?? DEFAULT_SETTINGS.modelId,
     reasoningEffort:
       saved.reasoningEffort ?? current.reasoningEffort ?? DEFAULT_SETTINGS.reasoningEffort,
+    spoilerPreset: normalizeChatSpoilerPreset(saved.spoilerPreset),
     transcriptWindowPreset: normalizeTranscriptWindowPreset(
       saved.transcriptWindowPreset ??
         current.transcriptWindowPreset ??
@@ -92,6 +98,7 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
             patch.codeMode === undefined
               ? state.codeMode
               : normalizeCodeModePreference(patch.codeMode),
+          spoilerPreset: normalizeChatSpoilerPreset(patch.spoilerPreset ?? state.spoilerPreset),
           transcriptWindowPreset:
             patch.transcriptWindowPreset === undefined
               ? state.transcriptWindowPreset
@@ -111,6 +118,7 @@ export const useAcpSettingsStore = create<AcpSettingsStore>()(
         codeMode: state.codeMode,
         modelId: state.modelId,
         reasoningEffort: state.reasoningEffort,
+        spoilerPreset: state.spoilerPreset,
         transcriptWindowPreset: state.transcriptWindowPreset,
       }),
       merge: (persisted, current) => mergeAcpSettings(persisted, current),
@@ -125,6 +133,7 @@ export function clientSettingsFromStore(
     permissionMode: settings.permissionMode,
     thinkingLevel: settings.thinkingLevel,
     agentMode: settings.agentMode,
+    spoilerPreset: normalizeChatSpoilerPreset(settings.spoilerPreset),
     transcriptWindowPreset: normalizeTranscriptWindowPreset(
       settings.transcriptWindowPreset,
     ),

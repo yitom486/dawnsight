@@ -78,9 +78,10 @@ impl WatchedCatalog {
             let span = coverage
                 .intervals()
                 .partition_point(|&(a, _)| a <= c.start_ms);
-            let after_anchor = series.map_or(c.end_ms > offer.turn.anchor_ms, |(ep, current)| {
-                ep > current || (ep == current && c.end_ms > offer.turn.anchor_ms)
-            });
+            let after_anchor =
+                series.map_or(offer.turn.cue_after_focus(c.end_ms), |(ep, current)| {
+                    ep > current || (ep == current && offer.turn.cue_after_focus(c.end_ms))
+                });
             let quote = crate::evidence::preview(&c.text).0.to_owned();
             let key = if let Some(key) = initial.get(&(c.start_ms, c.end_ms, c.text.as_str())) {
                 (*key).clone()

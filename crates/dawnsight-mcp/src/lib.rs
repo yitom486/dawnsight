@@ -6,6 +6,8 @@
 mod build;
 pub mod control;
 mod evidence;
+mod evidence_scope;
+pub use evidence_scope::{ChatSpoilerPreset, EvidenceScope};
 mod executor;
 mod policy;
 pub mod replay;

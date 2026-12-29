@@ -154,7 +154,23 @@ export type AgentProfilesHint = {
   profiles: AgentProfileInput[];
 };
 
+/** A draft names its subject. It carries no permission to read media. */
+export type QuestionFocus = {
+  mediaPath: string | null;
+  mediaVersion: string | null;
+  subtitleChoiceId: string | null;
+  subtitleDelayMs: number;
+  audioStreamIndex: number | null;
+  positionMs: number;
+  selectedEndMs?: number;
+  origin: "typing" | "selection" | "voice" | "manual";
+};
+
 export type VideoPromptContext = {
+  mediaVersion?: string;
+  selectedEndMs?: number;
+  subtitleDelayMs?: number;
+  audioStreamIndex?: number;
   mediaPath?: string | null;
   mediaTitle?: string | null;
   positionMs?: number | null;
@@ -169,6 +185,24 @@ export type VideoPromptContext = {
 
 export type PermissionMode = "auto" | "ask";
 export type ThinkingLevel = "hidden" | "minimal" | "verbose";
+
+/** Ordinary chat read ceiling. Clip consent and watched-only mode are independent. */
+export const CHAT_SPOILER_PRESETS = [
+  { value: "noPreview", label: "极严格 · 仅到提问位置" },
+  { value: "strict", label: "严格 · 最多预读 30 秒" },
+  { value: "standard", label: "标准 · 最多预读 4 分钟" },
+  { value: "relaxed", label: "宽松 · 最多预读 10 分钟" },
+  { value: "episode", label: "本集自由 · 允许查看本集结尾" },
+  { value: "series", label: "完全开放 · 允许查看全剧" },
+] as const;
+
+export type ChatSpoilerPreset = (typeof CHAT_SPOILER_PRESETS)[number]["value"];
+export const DEFAULT_CHAT_SPOILER_PRESET: ChatSpoilerPreset = "standard";
+
+export function normalizeChatSpoilerPreset(value: unknown): ChatSpoilerPreset {
+  return CHAT_SPOILER_PRESETS.find((option) => option.value === value)?.value
+    ?? DEFAULT_CHAT_SPOILER_PRESET;
+}
 
 export type TranscriptWindowPreset = "compact" | "standard" | "expanded";
 
@@ -224,6 +258,7 @@ export type AcpClientSettings = {
   permissionMode: PermissionMode;
   thinkingLevel: ThinkingLevel;
   agentMode: string;
+  spoilerPreset?: ChatSpoilerPreset;
   transcriptWindowPreset?: TranscriptWindowPreset;
   visionCapable?: boolean;
   allowVideoClips?: boolean;
@@ -344,6 +379,7 @@ export type ChatTurn = {
   shortcutTaskId?: ChatShortcutTaskId;
   /** Host-observed local source for an evidence card; not sent to the model. */
   evidenceMediaPath?: string;
+  evidenceMediaVersion?: string;
   /** Pre-tool agent stream; sealed when a tool call starts. */
   agentDraft?: string;
   /** Sealed agent segments before tool calls (not shown in UI). */

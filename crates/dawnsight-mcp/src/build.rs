@@ -141,6 +141,7 @@ impl PromptSnapshotState {
                 .and_then(|ctx| ctx.subtitle_choice_id.clone())
                 .filter(|value| !value.trim().is_empty()),
             transcript_window_radius_sec: context.and_then(|ctx| ctx.transcript_window_radius_sec),
+            evidence: Default::default(),
             max_spoiler_scope: context.and_then(|ctx| ctx.max_spoiler_scope.clone()),
         });
         if media_changed

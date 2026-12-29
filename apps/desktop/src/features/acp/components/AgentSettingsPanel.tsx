@@ -19,6 +19,8 @@ import {
   useAcpSettingsStore,
 } from "@dawnsight/chat-ui/acpSettingsStore";
 import {
+  CHAT_SPOILER_PRESETS,
+  normalizeChatSpoilerPreset,
   TRANSCRIPT_WINDOW_PRESET_OPTIONS,
   type CodeModePreference,
   type TranscriptWindowPreset,
@@ -53,6 +55,7 @@ export function AgentSettingsPanel({
   const clips = useAcpSettingsStore((s) => s.allowVideoClips);
   const codeMode = useAcpSettingsStore((s) => s.codeMode ?? "auto");
   const visionCapable = useAcpSettingsStore((s) => s.visionCapable ?? true);
+  const spoilerPreset = useAcpSettingsStore((s) => s.spoilerPreset);
   const transcriptWindowPreset = useAcpSettingsStore((s) => s.transcriptWindowPreset);
   const patchSettings = useAcpSettingsStore((s) => s.patchSettings);
   const syncVision = useMutation({ mutationFn: acpSyncMcpCapabilities });
@@ -162,6 +165,30 @@ export function AgentSettingsPanel({
             </NativeSelect>
           </Preference>
         </div>
+
+        <Preference label="普通问答防剧透范围" htmlFor={id + "-spoilers"}>
+          <NativeSelect
+            id={id + "-spoilers"}
+            size="sm"
+            className="w-full"
+            value={spoilerPreset}
+            aria-describedby={id + "-spoilers-help"}
+            disabled={controlsDisabled}
+            onChange={(event) => patchSettings({ spoilerPreset: normalizeChatSpoilerPreset(event.target.value) })}
+          >
+            {CHAT_SPOILER_PRESETS.map(({ value, label }) => (
+              <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <p id={id + "-spoilers-help"} className="text-xs leading-relaxed text-muted-foreground">
+            {spoilerPreset === "series"
+              ? "助手可查后续剧集，可能提前揭晓结局。"
+              : spoilerPreset === "episode"
+                ? "可查本集和前集，不含后续剧集。"
+                : "从提问位置计算，最多到本集片尾。只想查完整看过的内容，请用「已看问答」。"}
+            从新提交的问题起生效，不改变已排队的问题、聊天历史或音视频片段权限。
+          </p>
+        </Preference>
 
         <div className="space-y-4 border-t border-border pt-4">
           <Field orientation="horizontal" className="items-center justify-between">

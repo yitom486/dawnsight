@@ -61,14 +61,15 @@ impl ReplayTurn {
     fn window_cues(&self, args: &Value) -> Result<impl DoubleEndedIterator<Item = Cue>, Reason> {
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
         let (center, before, after) = transcript::current_window(&self.snapshot, anchor, args);
-        Ok(self
-            .cues()?
-            .into_iter()
-            .filter(transcript::in_window(center, before, after)))
+        Ok(self.cues()?.into_iter().filter(transcript::in_window(
+            anchor.evidence.raw_center(center),
+            before,
+            after,
+        )))
     }
 
     fn eligible_dialogue(&self, cue: &Cue) -> bool {
-        !cue.text.trim().is_empty() && self.range(cue.start_ms, cue.end_ms).is_ok()
+        !cue.text.trim().is_empty() && self.cue_range(cue.start_ms, cue.end_ms).is_ok()
     }
 
     /// Limit the prompt before allocating any proof or turn-local handles.
@@ -78,8 +79,12 @@ impl ReplayTurn {
         track: Option<&transcript::Track>,
     ) -> Result<Vec<Cue>, Reason> {
         let anchor = self.snapshot.anchor.as_ref().ok_or(Reason::Unavailable)?;
-        let (center, before, after) =
-            transcript::current_window(&self.snapshot, anchor, &serde_json::json!({"afterSec":0}));
+        let (center, before, after) = transcript::current_window(
+            &self.snapshot,
+            anchor,
+            &serde_json::json!({"centerMs":self.clip_limit(), "afterSec":0}),
+        );
+        let center = anchor.evidence.raw_center(center);
         let raw;
         let candidates = if let Some(track) = track {
             track.window(center, before, after)

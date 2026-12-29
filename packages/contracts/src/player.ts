@@ -18,6 +18,7 @@ export type ReplayStatus = {
 };
 
 export type PlayerSnapshot = {
+  mediaVersion?: string | null;
   replay?: ReplayStatus | null;
   revision: number;
   status: string;

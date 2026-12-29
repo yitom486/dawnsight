@@ -442,6 +442,25 @@ fn empty_watch_feed_response_is_safe_and_explicit() {
 }
 
 #[test]
+fn chat_header_reflects_the_current_host_boundary_after_switching_presets() {
+    use dawnsight_mcp::ChatSpoilerPreset::*;
+    let mut anchor: dawnsight_mcp::PromptAnchor = serde_json::from_value(serde_json::json!({
+        "mediaPath": "fixture.mp4", "positionMs": 42_000, "durationMs": 600_000, "sentAtMs": 1
+    }))
+    .unwrap();
+    for (preset, expected) in [
+        (Series, "全剧"),
+        (Episode, "本集结束"),
+        (Standard, "4:42"),
+        (Strict, "1:12"),
+        (NoPreview, "0:42"),
+    ] {
+        anchor.apply_chat_spoiler_preset(preset);
+        assert!(chat_read_boundary(&anchor).contains(expected));
+    }
+}
+
+#[test]
 fn fold_context_text_includes_episode_metadata_when_populated() {
     let mut context = video_context();
     context.episode_overview = Some("第一line\n第二line".to_string());

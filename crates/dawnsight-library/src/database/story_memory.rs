@@ -1821,7 +1821,7 @@ impl Repository<'_> {
                        OR (?2 = 0 AND (
                            COALESCE(ep.season_number, 1) < ?3
                            OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) < ?4)
-                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) = ?4 AND ch.start_ms <= ?5)
+                           OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) = ?4 AND ch.end_ms <= ?5)
                        ))
                    )
                  ORDER BY COALESCE(ep.season_number, 1) DESC,
@@ -1876,7 +1876,7 @@ impl Repository<'_> {
         scope: StorySpoilerScope,
     ) -> DatabaseResult<usize> {
         require_text(series_stable_id, "剧集标识不能为空")?;
-        let (mode, max_s, max_e, _) = scope_bounds(scope);
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
         let count: i64 = self
             .connection
             .query_row(
@@ -1889,9 +1889,10 @@ impl Repository<'_> {
                    AND (
                        ?2 = 2
                        OR COALESCE(ep.season_number, 1) < ?3
-                       OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) <= ?4)
+                       OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) < ?4)
+                       OR (COALESCE(ep.season_number, 1) = ?3 AND COALESCE(ep.episode_number, 1) = ?4 AND ch.end_ms <= ?5)
                    )",
-                params![series_stable_id, mode, max_s, max_e],
+                params![series_stable_id, mode, max_s, max_e, max_ms],
                 |row| row.get(0),
             )
             .map_err(|error| map_read_error("count analyzed chapter episodes", error))?;
@@ -3194,10 +3195,24 @@ mod tests {
         ch2.status = "published".into();
         repo.insert_chapter(&ch2).expect("ch2");
 
-        let ep1_scope = StorySpoilerScope::UpToAnchor {
+        let mid_chapter = StorySpoilerScope::UpToAnchor {
             season: 1,
             episode: 1,
             position_ms: 15_000,
+        };
+        assert!(repo
+            .list_series_chapters_in_scope("tmdb:tv:42", mid_chapter, None, 10)
+            .expect("mid-chapter query")
+            .is_empty());
+        assert_eq!(
+            repo.count_analyzed_chapter_episodes("tmdb:tv:42", mid_chapter)
+                .expect("mid-chapter count"),
+            0
+        );
+        let ep1_scope = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 1,
+            position_ms: 30_000,
         };
         let visible = repo
             .list_series_chapters_in_scope("tmdb:tv:42", ep1_scope, None, 10)

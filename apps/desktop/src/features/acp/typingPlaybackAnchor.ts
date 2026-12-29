@@ -1,6 +1,7 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 
-import { usePlayerStore } from "@/features/player";
+import { captureFocus } from "@/features/player/questionFocus";
+import { sameSource, type QuestionFocus } from "./questionFocus";
 
 /** Max gap between draft edits before the next keystroke starts a new anchor. */
 export const TYPING_ANCHOR_IDLE_MS = 10_000;
@@ -24,51 +25,34 @@ export function nextTypingAnchorState(
   return { positionMs: prev.positionMs, lastInputAt: now };
 }
 
-export function useTypingPlaybackAnchor() {
-  const anchorRef = useRef<TypingAnchorState | null>(null);
-
+export function useTypingPlaybackAnchor(initial?: QuestionFocus) {
+  const [focus, setFocus] = useState(initial);
+  const current = useRef(initial);
+  const lastInput = useRef(Date.now());
+  const restoreFocus = useCallback((next?: QuestionFocus, now = Date.now()) => {
+    current.current = next;
+    lastInput.current = now;
+    setFocus(next);
+  }, []);
+  const clearTypingAnchor = useCallback(() => restoreFocus(), [restoreFocus]);
   const syncAnchorForDraft = useCallback((draft: string, now = Date.now()) => {
-    const positionMs = usePlayerStore.getState().currentTimeMs;
-    anchorRef.current = nextTypingAnchorState(
-      anchorRef.current,
-      now,
-      positionMs,
-      draft.trim().length > 0,
-    );
-  }, []);
+    if (!draft.trim()) return clearTypingAnchor();
+    const prev = current.current;
+    const live = captureFocus();
+    // Never migrate a draft across sources on a keystroke, even after idle.
+    if (prev && (prev.origin !== "typing" || !sameSource(prev, live))) return;
+    const next = nextTypingAnchorState(prev ? {
+      positionMs: prev.positionMs, lastInputAt: lastInput.current,
+    } : null, now, live.positionMs, true);
+    if (!prev || next?.positionMs !== prev.positionMs) restoreFocus(live, now);
+    else lastInput.current = now;
+  }, [clearTypingAnchor, restoreFocus]);
 
-  const clearTypingAnchor = useCallback(() => {
-    anchorRef.current = null;
-  }, []);
+  const seedAnchorPositionMs = useCallback((positionMs: number, selectedEndMs?: number) => {
+    restoreFocus({ ...captureFocus("selection"), positionMs, selectedEndMs });
+  }, [restoreFocus]);
+  const peekFocus = useCallback(() => current.current, []);
 
-  /**
-   * P6-M3 shortcut entry: seed the anchor at an explicit media time
-   * (e.g. the cue the user asked about). A subsequent draft change within
-   * the idle window keeps it — the freeze/consume machinery is untouched.
-   */
-  const seedAnchorPositionMs = useCallback((positionMs: number) => {
-    anchorRef.current = { positionMs, lastInputAt: Date.now() };
-  }, []);
-
-  const consumeAnchorPositionMs = useCallback(() => {
-    const fallback = usePlayerStore.getState().currentTimeMs;
-    const positionMs = anchorRef.current?.positionMs ?? fallback;
-    anchorRef.current = null;
-    return positionMs;
-  }, []);
-
-  const handleDraftChange = useCallback(
-    (next: string) => {
-      syncAnchorForDraft(next);
-    },
-    [syncAnchorForDraft],
-  );
-
-  return {
-    handleDraftChange,
-    clearTypingAnchor,
-    seedAnchorPositionMs,
-    consumeAnchorPositionMs,
-    syncAnchorForDraft,
-  };
+  return { focus, peekFocus, restoreFocus, handleDraftChange: syncAnchorForDraft,
+    clearTypingAnchor, seedAnchorPositionMs };
 }

@@ -156,15 +156,19 @@ pub(crate) fn preview(text: &str) -> (&str, bool) {
         .map_or((text, false), |(index, _)| (&text[..index], true))
 }
 
-fn cited_cue(cue: &Cue) -> Value {
+fn cited_cue(cue: &Cue, scope: Option<&PromptAnchor>) -> Value {
     let (text, truncated) = preview(&cue.text);
-    json!({
+    let mut result = json!({
         "text": text,
         "textTruncated": truncated,
         "startMs": cue.start_ms,
         "endMs": cue.end_ms,
         "ref": timestamp_ref(cue.start_ms),
-    })
+    });
+    if scope.is_some_and(|a| a.evidence.cue_span(cue.start_ms, cue.end_ms).1 > a.position_ms) {
+        result["afterFocus"] = json!(true);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -199,6 +203,7 @@ pub(crate) fn search_transcript_with_hits(
         cues.as_slice(),
         index,
         snapshot_duration_ms(snapshot),
+        Some(anchor),
         &args,
         hit,
     )
@@ -306,10 +311,14 @@ pub(crate) fn collect_chapter_evidence_with_hits(
         .unwrap_or_default();
     let duration = duration.or_else(|| local.as_ref().and_then(|local| local.duration_ms));
     let range = chapter_range(&args, chapters, anchor.position_ms, duration)?;
+    if range.start_ms > anchor.preview_through_ms() {
+        return Err("章节超出本轮取证范围".into());
+    }
     let end = args
         .through_ms
         .unwrap_or(range.end_ms)
-        .clamp(range.start_ms, range.end_ms);
+        .clamp(range.start_ms, range.end_ms)
+        .min(anchor.preview_through_ms());
     let offset = args.offset.unwrap_or(0);
     let limit = args.limit.unwrap_or(12).clamp(1, MAX_EVIDENCE_PAGE);
     let (status, reason, cues) = match current_cues(snapshot, anchor, request) {
@@ -327,14 +336,18 @@ pub(crate) fn collect_chapter_evidence_with_hits(
     );
     let scoped: Vec<_> = ordered_cues(candidates, duration)
         .into_iter()
-        .filter(|cue| cue.start_ms >= range.start_ms && cue.start_ms < end && cue.end_ms <= end)
+        .filter(|cue| {
+            cue.start_ms >= range.start_ms
+                && cue.start_ms < end
+                && anchor.evidence.cue_span(cue.start_ms, cue.end_ms).1 <= end
+        })
         .collect();
     let (start, count, has_more) = contract::paginate(scoped.len(), offset, limit);
     let evidence: Vec<_> = scoped[start..start + count]
         .iter()
         .map(|cue| {
             hit(cue);
-            cited_cue(cue)
+            cited_cue(cue, Some(anchor))
         })
         .collect();
     let frame_candidate = (vision_capable(snapshot)
@@ -342,7 +355,9 @@ pub(crate) fn collect_chapter_evidence_with_hits(
         && media_path.is_file()
         && end > range.start_ms)
         .then(|| range.start_ms + (end - range.start_ms) / 2);
-    let title = (end > range.start_ms).then_some(range.title).flatten();
+    let title = (end > range.start_ms && range.end_ms <= anchor.preview_through_ms())
+        .then_some(range.title)
+        .flatten();
     text_result(&json!({
         "chapter": {"id": range.id, "title": title, "startMs": range.start_ms, "endMs": range.end_ms},
         "evidenceEndMs": end, "subtitleStatus": status, "subtitleNote": reason,
@@ -365,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn local_selected_sidecar_searches_the_whole_file_and_preserves_original_text() {
+    fn full_media_selected_sidecar_searches_the_whole_file_and_preserves_original_text() {
         let dir = std::env::temp_dir().join(format!(
             "dawn-transcript-{}-{}",
             std::process::id(),
@@ -392,7 +407,8 @@ mod tests {
             sent_at_ms: 0,
             subtitle_choice_id: Some(format!("sidecar:{}", subtitles.display())),
             transcript_window_radius_sec: None,
-            max_spoiler_scope: None,
+            evidence: Default::default(),
+            max_spoiler_scope: Some("full_media".into()),
         });
         let page = payload(
             search_transcript(&snapshot, &json!({"query":"go now","offset":1,"limit":1})).unwrap(),

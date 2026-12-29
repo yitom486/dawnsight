@@ -287,8 +287,19 @@ pub fn analyze_audio_window(
     to_ms: u64,
     cancelled: impl Fn() -> bool,
 ) -> Result<AudioMarks, MediaError> {
+    analyze_audio_track_window(media_path, 0, from_ms, to_ms, cancelled)
+}
+
+pub fn analyze_audio_track_window(
+    media_path: &Path,
+    audio_track_index: u32,
+    from_ms: u64,
+    to_ms: u64,
+    cancelled: impl Fn() -> bool,
+) -> Result<AudioMarks, MediaError> {
     let range = Some((from_ms, to_ms));
-    let (source, rate) = decode_source_mono(media_path, 0, range, false, &cancelled)?;
+    let (source, rate) =
+        decode_source_mono(media_path, audio_track_index, range, false, &cancelled)?;
     let from_sec = from_ms as f64 / 1000.0;
     let silences = {
         let samples = at_rate(Cow::Borrowed(&source), rate, 16_000, range, &cancelled)?;

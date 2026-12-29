@@ -288,7 +288,7 @@ const SPOILER_WHERE_SQL: &str = "(
     OR (?3 = 0 AND (
         c.season_number < ?4
         OR (c.season_number = ?4 AND c.episode_number < ?5)
-        OR (c.season_number = ?4 AND c.episode_number = ?5 AND c.start_ms <= ?6)
+        OR (c.season_number = ?4 AND c.episode_number = ?5 AND c.end_ms <= ?6)
     ))
 )";
 
@@ -951,7 +951,7 @@ impl Repository<'_> {
         scope: StorySpoilerScope,
     ) -> DatabaseResult<usize> {
         require_text(series_stable_id, "剧集标识不能为空")?;
-        let (mode, max_s, max_e, _) = scope_bounds(scope);
+        let (mode, max_s, max_e, max_ms) = scope_bounds(scope);
         let count: i64 = self
             .connection
             .query_row(
@@ -962,9 +962,15 @@ impl Repository<'_> {
                    AND (
                        ?2 = 2
                        OR season_number < ?3
-                       OR (season_number = ?3 AND episode_number <= ?4)
+                       OR (season_number = ?3 AND episode_number < ?4)
+                       OR (season_number = ?3 AND episode_number = ?4 AND
+                           (?2 = 1 OR EXISTS (
+                               SELECT 1 FROM subtitle_cues c
+                               WHERE c.source_id = subtitle_index_sources.id AND c.end_ms <= ?5
+                           ))
+                       )
                    )",
-                params![series_stable_id, mode, max_s, max_e],
+                params![series_stable_id, mode, max_s, max_e, max_ms],
                 |row| row.get(0),
             )
             .map_err(|error| map_read_error("count indexed subtitle episodes", error))?;
@@ -1165,6 +1171,60 @@ mod tests {
             .expect("new search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].start_ms, 3_000);
+    }
+
+    #[test]
+    fn a_cue_straddling_the_boundary_is_absent_from_search_neighbors_and_counts() {
+        let mut db = Database::open_in_memory().unwrap();
+        db.sync_episode_subtitle_index(
+            "test",
+            1,
+            1,
+            "embedded:0",
+            "v1",
+            &[
+                cue(1, 1000, "visible person"),
+                cue(2, 9900, "hidden person"),
+            ],
+        )
+        .unwrap();
+        let scope = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 1,
+            position_ms: 10000,
+        };
+        let repo = db.repository();
+        let before_first_end = StorySpoilerScope::UpToAnchor {
+            season: 1,
+            episode: 1,
+            position_ms: 1000,
+        };
+        assert_eq!(
+            repo.count_indexed_subtitle_episodes("test", before_first_end)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            repo.count_indexed_subtitle_episodes("test", scope).unwrap(),
+            1
+        );
+        assert_eq!(
+            repo.search_series_subtitles("test", "person", scope, 8)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            repo.aggregate_series_entity_hits("test", "person", scope)
+                .unwrap()[0]
+                .occurrences,
+            1
+        );
+        assert!(repo
+            .get_subtitle_neighbor_context("test", 1, 1, 1, scope)
+            .unwrap()
+            .1
+            .is_none());
     }
 
     #[test]

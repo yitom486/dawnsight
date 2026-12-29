@@ -308,10 +308,18 @@ pub(super) fn capture(
         .map(|h| h.start(snapshot))
         .transpose()
         .map_err(|_| FAILED)?;
+    let limit = anchor.preview_through_ms();
+    if super::transcript::parse_time_center_ms(args, anchor.position_ms, None) > limit {
+        return Err("截图超出本轮取证范围".into());
+    }
     let (center, times) = plan(
         args,
         anchor.position_ms,
-        snapshot_duration_ms(snapshot),
+        Some(
+            snapshot_duration_ms(snapshot)
+                .unwrap_or(u64::MAX)
+                .min(limit.saturating_add(1)),
+        ),
         media,
         cancel,
         window.as_mut(),
