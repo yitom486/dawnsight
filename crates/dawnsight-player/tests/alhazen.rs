@@ -264,7 +264,10 @@ fn late_subtitle_jobs_cannot_override_a_new_choice_or_media() {
             .unwrap();
     };
     open(&mut player);
+    // An invalid index would error if the obsolete job actually ran.
+    let skipped = player.prepare_embedded_subtitle(u32::MAX).unwrap();
     let old = player.prepare_embedded_subtitle(1).unwrap();
+    assert!(player.apply_embedded_subtitle(skipped().unwrap()).is_err());
     let new = player.prepare_embedded_subtitle(2).unwrap();
     player.apply_embedded_subtitle(new().unwrap()).unwrap();
     assert!(player.apply_embedded_subtitle(old().unwrap()).is_err());

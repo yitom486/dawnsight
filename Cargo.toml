@@ -23,7 +23,7 @@ dirs-sys = { path = "vendor/dirs-sys" }
 dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
-alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "8afb1a9a7e9cdb43e48f2cd77d2bd65f2cc591cd", default-features = false, features = ["native-h26x"] }
+alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "61a26238c5e98d27111994c2acfde4fc4c0d75e9", default-features = false, features = ["native-h26x"] }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }

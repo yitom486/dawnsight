@@ -182,3 +182,39 @@ fn slider_disables_native_sampling_until_release_and_ignores_stale_drags() {
     assert!(frames.ass_request(size).is_none());
     player.shutdown();
 }
+
+#[test]
+fn font_work_survives_ticks_but_not_resize_clear_or_reselection() {
+    let session = || {
+        Arc::new(Session {
+            track: Arc::new(DisplaySubtitle::sidecar(
+                include_bytes!("../../../tests/fixtures/native.ass").to_vec(),
+            )),
+            media: None,
+            delay: 0,
+            shown: Mutex::default(),
+        })
+    };
+    let req = Request {
+        session: session(),
+        size: (640, 360),
+        now: 100,
+    };
+    let mut state = Mailbox::default();
+    assert!(!state.wants(&req));
+    state.active = true;
+    assert!(state.wants(&req));
+    let next = |session, size| {
+        Some(Request {
+            session,
+            size,
+            now: 140,
+        })
+    };
+    state.pending = next(req.session.clone(), req.size);
+    assert!(state.wants(&req));
+    state.pending = next(req.session.clone(), (800, 450));
+    assert!(!state.wants(&req));
+    state.pending = next(session(), req.size);
+    assert!(!state.wants(&req));
+}

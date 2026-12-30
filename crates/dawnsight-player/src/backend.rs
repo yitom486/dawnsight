@@ -27,7 +27,8 @@ pub(crate) struct Tracks {
 }
 
 /// Optional disk work that the host runs outside its PlayerService mutex.
-pub(crate) type SubtitlePreload = Box<dyn FnOnce() -> Result<(), PlayerError> + Send>;
+pub(crate) type SubtitlePreload =
+    Box<dyn FnOnce(&dyn Fn() -> bool) -> Result<(), PlayerError> + Send>;
 
 /// Probing runs outside the control mutex. The short activation reads the
 /// current clock only after the host has revalidated the page and request.

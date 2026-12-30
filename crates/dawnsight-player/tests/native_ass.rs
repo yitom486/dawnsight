@@ -1,4 +1,4 @@
-use dawnsight_media::alhazen_probe::attachment_fonts;
+use dawnsight_media::alhazen_probe::{display_subtitle, DisplaySubtitle};
 use dawnsight_player::{alhazen_backend::AssRenderer, MediaSource, PlayerService};
 use std::{
     env,
@@ -14,16 +14,30 @@ fn collection_and_mixed_cjk_playback() {
     let dir = env::var("DAWNSIGHT_CJK_DIR").unwrap();
     let mkv = Path::new(&dir).join("多言語.mkv");
     let ass = mkv.with_extension("ass");
-    let bytes = attachment_fonts(&mkv);
-    assert_eq!(bytes.len(), 1);
+    let Some(DisplaySubtitle::Styled {
+        fonts: Some(fonts), ..
+    }) = display_subtitle(&mkv, 1).unwrap()
+    else {
+        panic!("missing embedded font directory");
+    };
 
     let mut library = Library::new(LibraryConfig {
         scan_system_fonts: false,
         ..Default::default()
     });
-    for font in bytes {
-        assert!(library.add_memory_font("", font));
-    }
+    let mut attachments = 0;
+    let mut faces = 0;
+    fonts.visit(
+        || false,
+        |font| {
+            attachments += 1;
+            assert_eq!(&font[..4], b"ttcf");
+            faces = u32::from_be_bytes(font[8..12].try_into().unwrap()) as usize;
+            assert!(library.add_memory_font("", font));
+        },
+    );
+    assert_eq!(attachments, 1);
+    assert_eq!(library.memory_font_count(), faces);
     let mut ids = vec![];
     for (lang, probe) in [
         ("SC", "杭州字幕"),
@@ -72,7 +86,13 @@ fn collection_and_mixed_cjk_playback() {
         ("Embedded", Some(1), None),
         ("Sidecar", None, Some(ass.to_str().unwrap())),
     ] {
-        player.set_subtitle(kind, index, path).unwrap();
+        if let Some(index) = index {
+            let load = player.prepare_embedded_subtitle(index).unwrap();
+            let prepared = thread::spawn(load).join().unwrap().unwrap();
+            player.apply_embedded_subtitle(prepared).unwrap();
+        } else {
+            player.set_subtitle(kind, None, path).unwrap();
+        }
         let lines = player.active_subtitle_lines();
         assert_eq!(lines, ["杭州，字幕測試\n東京駅・한국어"]);
         let image = render(&mut renderer);

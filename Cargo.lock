@@ -123,7 +123,7 @@ dependencies = [
 [[package]]
 name = "alhazen-core"
 version = "0.9.2"
-source = "git+https://github.com/yitom486/alhazen-core?rev=8afb1a9a7e9cdb43e48f2cd77d2bd65f2cc591cd#8afb1a9a7e9cdb43e48f2cd77d2bd65f2cc591cd"
+source = "git+https://github.com/yitom486/alhazen-core?rev=61a26238c5e98d27111994c2acfde4fc4c0d75e9#61a26238c5e98d27111994c2acfde4fc4c0d75e9"
 dependencies = [
  "aes",
  "cbc",

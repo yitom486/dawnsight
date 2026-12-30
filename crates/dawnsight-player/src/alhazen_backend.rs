@@ -364,7 +364,7 @@ impl AlhazenBackend {
         let player = self.current_player()?;
         let track = match &selection {
             Subtitle::Sidecar(revision) => Arc::new(load_sidecar(revision)?),
-            Subtitle::Embedded(index) => self.embedded()?.get(*index)?,
+            Subtitle::Embedded(index) => self.embedded()?.get(*index, &|| false)?,
         };
         let mut guard = self
             .inner
@@ -607,7 +607,9 @@ impl PlaybackBackend for AlhazenBackend {
         index: i64,
     ) -> Result<Option<crate::backend::SubtitlePreload>, PlayerError> {
         let tracks = self.embedded()?;
-        Ok(Some(Box::new(move || tracks.get(index).map(|_| ()))))
+        Ok(Some(Box::new(move |cancelled| {
+            tracks.get(index, cancelled).map(|_| ())
+        })))
     }
 
     fn set_embedded_subtitle(&self, stream_index: i64) -> Result<(), PlayerError> {
