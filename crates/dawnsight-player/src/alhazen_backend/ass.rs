@@ -27,8 +27,10 @@ pub(super) fn has_drawing(track: &DisplaySubtitle) -> bool {
             .any(|x| x.starts_with(b"\\p") && matches!(x[2], b'1'..=b'9'))
     };
     match raw {
-        AssInput::Script(bytes) => drawing(bytes),
-        AssInput::Matroska { packets, .. } => packets.iter().any(|p| drawing(&p.packet.data)),
+        // A drawing-only sidecar has no text cues. Check its decoded
+        // commands so the UTF-16 padding bytes do not hide the drawing.
+        AssInput::Script(bytes) => drawing(alhazen_core::subtitle::decode_text(bytes).as_bytes()),
+        AssInput::Matroska(raw) => raw.packets.iter().any(|p| drawing(&p.packet.data)),
     }
 }
 
@@ -130,6 +132,14 @@ struct Mailbox {
     latest: Option<Arc<Output>>,
     active: bool,
 }
+impl Mailbox {
+    fn wants(&self, req: &Request) -> bool {
+        self.active
+            && self.pending.as_ref().is_none_or(|next| {
+                Arc::ptr_eq(&next.session, &req.session) && next.size == req.size
+            })
+    }
+}
 struct Worker {
     state: Arc<Mutex<Mailbox>>,
     wake: mpsc::SyncSender<()>,
@@ -154,8 +164,24 @@ impl Worker {
                         }
                         continue;
                     };
-                    let value =
-                        catch_unwind(AssertUnwindSafe(|| raster::render(&mut engine, &req)));
+                    // Clock ticks of the same request may share an in-progress
+                    // load. A different session or canvas supersedes it.
+                    // Once observed, cancellation stays in effect even if the
+                    // canvas returns to the old size before rendering unwinds.
+                    let stopped = std::cell::Cell::new(false);
+                    let cancelled = || {
+                        if !stopped.get() && !shared.lock().is_ok_and(|s| s.wants(&req)) {
+                            stopped.set(true);
+                        }
+                        stopped.get()
+                    };
+                    let value = catch_unwind(AssertUnwindSafe(|| {
+                        raster::render(&mut engine, &req, &cancelled)
+                    }));
+                    if stopped.get() {
+                        engine = None;
+                        continue;
+                    }
                     let (span, image) = match value {
                         Ok(Some(result)) => result,
                         _ => {
@@ -172,11 +198,7 @@ impl Worker {
                         }
                     };
                     let Ok(mut s) = shared.lock() else { break };
-                    if s.active
-                        && s.pending.as_ref().is_none_or(|next| {
-                            Arc::ptr_eq(&next.session, &req.session) && next.size == req.size
-                        })
-                    {
+                    if s.wants(&req) {
                         // The presenter may have polled again while shaping.
                         // Don't render a queued duplicate (or retry a failed script).
                         if s.pending.as_ref().is_some_and(|p| !span.refresh(p.now)) {
@@ -272,6 +294,9 @@ impl AssRenderer {
 }
 impl Drop for AssRenderer {
     fn drop(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.clear();
+        }
         self.replace(None);
     }
 }

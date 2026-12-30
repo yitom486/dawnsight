@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use dawnsight_media::alhazen_probe::{display_subtitle, AssInput, DisplaySubtitle};
 use dawnsight_subtitle::extract::extract_text_subtitle_native;
 use dawnsight_subtitle::{SubtitleErrorCode, SubtitleService};
 
@@ -33,6 +34,16 @@ fn embedded_mkv_and_mp4_subtitles_extract_natively_without_ffmpeg() {
             );
             let transcript =
                 SubtitleService::load_choice(&path, &choice_id).expect("load transcript");
+            let display = display_subtitle(&path, stream_index as usize)
+                .unwrap()
+                .unwrap();
+            let cues = display.text().cues();
+            assert_eq!(transcript.cues.len(), cues.len());
+            for (cue, shown) in transcript.cues.iter().zip(cues) {
+                assert_eq!(cue.text, shown.plain_text());
+                assert_eq!(u128::from(cue.start_ms), shown.start.as_millis());
+                assert_eq!(u128::from(cue.end_ms), shown.end.as_millis());
+            }
             let choice = choices.iter().find(|c| c.id == choice_id).unwrap();
             assert_eq!(transcript.choice_id, choice.id);
             assert_eq!(transcript.codec_name, choice.codec_name);
@@ -100,4 +111,34 @@ fn interleaved_audio_and_subtitles_use_full_stream_indices() {
         assert_eq!(error.code, SubtitleErrorCode::ExtractFailed);
         assert_eq!(error.message, "无法提取字幕");
     }
+}
+
+#[test]
+#[ignore = "generate DAWNSIGHT_ASS_FIXTURE per docs/native-ass.md"]
+fn raw_drawing_survives_for_playback_only() {
+    let path = PathBuf::from(std::env::var_os("DAWNSIGHT_ASS_FIXTURE").unwrap());
+    let transcript = SubtitleService::load_choice(&path, "embedded:1").unwrap();
+    let DisplaySubtitle::Styled {
+        layout,
+        raw: Some(AssInput::Matroska(raw)),
+        fonts: Some(_),
+    } = display_subtitle(&path, 1).unwrap().unwrap()
+    else {
+        panic!("missing raw ASS or attachment directory");
+    };
+    assert_eq!(raw.packets.len(), 4);
+    assert_eq!(layout.text().cues().len(), 3);
+    let actual = transcript
+        .cues
+        .iter()
+        .map(|x| (x.start_ms, x.end_ms, x.text.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            (0, 1000, "First, line\nSecond"),
+            (1000, 3000, "Moving"),
+            (1500, 2000, "Overlap")
+        ]
+    );
 }

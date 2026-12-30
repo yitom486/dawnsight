@@ -1,21 +1,15 @@
-//! Collect the raw ASS data alongside alhazen's lightweight fallback, in one
-//! demux pass. Transcript callers keep using embedded_subtitle without this copy.
-use super::{demux, open_file, subtitle_slots, MediaError, Path};
+//! Playback requests renderer input only for Matroska ASS/SSA. Text-only
+//! callers use the same selection policy without retaining timed packets.
+use super::{demux, select_subtitle, AttachmentFonts, MediaError, Path, SelectedSubtitle};
 use alhazen_core::{
-    demux::{Demuxer, Packet, StreamInfo, SubtitleCodec, SubtitleTrackInfo, TimedPacket},
-    subtitle::{ass, SubtitleFormat, SubtitleTrack},
+    demux::SubtitleCodec,
+    subtitle::{ass, decode_text, ScanProgress, SubtitleFormat, SubtitleScan, SubtitleTrack},
 };
 use std::time::Duration;
 
-const SCRIPT_LIMIT: usize = 8 * 1024 * 1024;
-const EVENT_LIMIT: usize = 50_000;
-
 pub enum AssInput {
     Script(Vec<u8>),
-    Matroska {
-        header: Vec<u8>,
-        packets: Vec<TimedPacket>,
-    },
+    Matroska(ass::RawTrack),
 }
 
 pub enum DisplaySubtitle {
@@ -23,14 +17,17 @@ pub enum DisplaySubtitle {
     Styled {
         layout: ass::Track,
         raw: Option<AssInput>,
+        fonts: Option<AttachmentFonts>,
     },
 }
 
 impl DisplaySubtitle {
     pub fn sidecar(bytes: Vec<u8>) -> Self {
-        let text = SubtitleTrack::parse_bytes(&bytes);
-        if text.format() == Some(SubtitleFormat::Ass) && bytes.len() <= SCRIPT_LIMIT {
-            let layout = ass::Track::parse_bytes(&bytes);
+        let decoded = decode_text(&bytes);
+        if bytes.len() <= ass::RawLimits::default().max_bytes
+            && SubtitleFormat::detect(&decoded) == Some(SubtitleFormat::Ass)
+        {
+            let layout = ass::Track::parse(&decoded);
             // subrs accepts Unicode. For legacy encodings keep the core's
             // detected code page instead of replacing non-ASCII characters.
             let unicode = bytes.starts_with(&[0xff, 0xfe])
@@ -39,9 +36,10 @@ impl DisplaySubtitle {
             return Self::Styled {
                 layout,
                 raw: unicode.then_some(AssInput::Script(bytes)),
+                fonts: None,
             };
         }
-        Self::Text(text)
+        Self::Text(SubtitleTrack::parse(&decoded))
     }
     pub fn text(&self) -> &SubtitleTrack {
         match self {
@@ -51,93 +49,76 @@ impl DisplaySubtitle {
     }
 }
 
-// Tap only the selected stream, preserving original block timing and ReadOrder.
-// Losing the optional copy must never truncate the text or trigger a second scan.
-struct Capture {
-    reader: Box<dyn Demuxer>,
-    remaining: usize,
-    raw: Option<AssInput>,
-}
-
-impl Demuxer for Capture {
-    fn streams(&self) -> &[StreamInfo] {
-        self.reader.streams()
-    }
-    fn subtitle_tracks(&self) -> &[SubtitleTrackInfo] {
-        self.reader.subtitle_tracks()
-    }
-    fn seek(&mut self, t: Duration) -> alhazen_core::Result<Duration> {
-        self.reader.seek(t)
-    }
-    fn next_packet(&mut self) -> alhazen_core::Result<Option<Packet>> {
-        self.reader.next_packet()
-    }
-    fn next_packet_for(&mut self, id: u32) -> alhazen_core::Result<Option<TimedPacket>> {
-        let next = self.reader.next_packet_for(id)?;
-        if let (Some(AssInput::Matroska { packets, .. }), Some(sample)) = (&mut self.raw, &next) {
-            let size = sample.packet.data.len();
-            if size > self.remaining || packets.len() >= EVENT_LIMIT {
-                self.raw = None;
-            } else {
-                self.remaining -= size;
-                packets.push(sample.clone());
-            }
-        }
-        Ok(next)
-    }
-}
-
 pub fn display_subtitle(
     path: &Path,
     ordinal: usize,
 ) -> Result<Option<DisplaySubtitle>, MediaError> {
-    let (format, mut reader) = open_file(path)?;
-    let Some(info) = subtitle_slots(reader.as_ref())?
-        .get(ordinal)
-        .copied()
-        .flatten()
+    display_subtitle_cancellable(path, ordinal, || false)
+}
+
+/// The caller owns selection identity. Obsolete scans never publish a partial track.
+pub fn display_subtitle_cancellable(
+    path: &Path,
+    ordinal: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<DisplaySubtitle>, MediaError> {
+    if cancelled() {
+        return Ok(None);
+    }
+    let Some(SelectedSubtitle {
+        format,
+        mut reader,
+        info,
+    }) = select_subtitle(path, ordinal)?
     else {
         return Ok(None);
     };
-    let id = info.id;
-    if !info.is_text()
-        || (format == demux::ContainerFormat::Mp4
-            && super::scan_mp4_extras(path)
-                .is_some_and(|extra| extra.chapter_track_ids.contains(&id)))
-    {
+    if !info.is_text() || cancelled() {
         return Ok(None);
     }
     let error =
         |e: alhazen_core::Error| MediaError::probe_failed(Some(&format!("subtitle display: {e}")));
-    if info.codec != SubtitleCodec::Ass || format != demux::ContainerFormat::Matroska {
-        return Ok(alhazen_core::subtitle::extract_track(reader.as_mut(), id)
-            .map_err(error)?
-            .map(|item| DisplaySubtitle::Text(item.track)));
+    if info.codec == SubtitleCodec::Ass && format == demux::ContainerFormat::Matroska {
+        let result = ass::Track::extract_with_raw(
+            reader.as_mut(),
+            info.id,
+            ass::RawLimits::default(),
+            &cancelled,
+        );
+        if cancelled() {
+            return Ok(None);
+        }
+        return Ok(result.map_err(error)?.map(|out| {
+            // A full scan can discover unindexed fonts far past the probe window.
+            // Keep that cursor only when a renderer can actually use its directory.
+            let fonts = out
+                .raw
+                .as_ref()
+                .and_then(|_| AttachmentFonts::from_scan(reader));
+            DisplaySubtitle::Styled {
+                layout: out.track,
+                raw: out.raw.map(AssInput::Matroska),
+                fonts,
+            }
+        }));
     }
-    // Presentation order can differ from demux order. Match CodecPrivate
-    // to the same container ID used for packets and the fallback layout.
-    let header = reader
-        .streams()
-        .iter()
-        .find(|s| s.id == id)
-        .and_then(|s| s.extradata.as_deref())
-        .unwrap_or_default();
-    let remaining = SCRIPT_LIMIT.saturating_sub(header.len());
-    let raw = (remaining > 0).then(|| AssInput::Matroska {
-        header: header.to_vec(),
-        packets: Vec::new(),
-    });
-    let mut capture = Capture {
-        reader,
-        remaining,
-        raw,
-    };
-    Ok(ass::Track::extract(&mut capture, id)
-        .map_err(error)?
-        .map(|layout| DisplaySubtitle::Styled {
-            layout,
-            raw: capture.raw,
-        }))
+
+    let mut scan = SubtitleScan::new(reader.as_mut(), |t| t.id == info.id).map_err(error)?;
+    loop {
+        match scan
+            .advance_for(4096, Duration::from_millis(20), &cancelled)
+            .map_err(error)?
+        {
+            ScanProgress::More => continue,
+            ScanProgress::Cancelled => return Ok(None),
+            ScanProgress::Complete => break,
+        }
+    }
+    let selected = scan.finish().map_err(error)?.into_iter().next();
+    if cancelled() {
+        return Ok(None);
+    }
+    Ok(selected.map(|s| DisplaySubtitle::Text(s.track)))
 }
 
 #[cfg(test)]

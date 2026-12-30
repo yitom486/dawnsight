@@ -64,6 +64,9 @@ jobs:
       - name: Check desktop dependency licenses
         run: bun run check:licenses
 
+      - name: Prepare AppImage launcher
+        run: bash .github/scripts/prepare-appimage.sh
+
       - name: Build Linux bundles
         working-directory: apps/desktop
         env:
@@ -130,6 +133,15 @@ jobs:
           work="$(mktemp -d)"
           (cd "$work" && "$appimage" --appimage-extract >/dev/null)
           check_bundle "AppImage" "$work/squashfs-root"
+          for launcher in AppRun AppRun.wrapped; do
+            file="$work/squashfs-root/$launcher"
+            mode="$(stat -Lc '%a' "$file")"
+            echo "$launcher mode $mode"
+            if [[ ! -f "$file" ]] || (( (8#$mode & 0555) != 0555 )); then
+              echo "::error::$launcher must be readable and executable by all users"
+              exit 1
+            fi
+          done
 
           debroot="$(mktemp -d)"
           dpkg-deb -x "$deb" "$debroot"

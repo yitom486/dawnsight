@@ -1,5 +1,6 @@
 //! Parse SRT / WebVTT / ASS dialogue into cues.
 
+use alhazen_core::subtitle::{SubtitleFormat, SubtitleTrack};
 use std::borrow::Cow;
 
 use crate::error::SubtitleError;
@@ -29,6 +30,10 @@ pub fn parse_subtitle_text(content: &str) -> Result<Vec<Cue>, SubtitleError> {
         return Err(SubtitleError::parse_failed(Some("empty subtitle content")));
     }
 
+    // An ASS dialogue can itself contain an arrow, e.g. a translated sign.
+    if SubtitleFormat::detect(trimmed) == Some(SubtitleFormat::Ass) {
+        return parse_ass(trimmed);
+    }
     if trimmed.starts_with("WEBVTT") || looks_like_vtt(trimmed) {
         return parse_vtt(trimmed);
     }
@@ -120,6 +125,40 @@ fn push_timed_cue<'a>(
 }
 
 pub fn parse_ass(content: &str) -> Result<Vec<Cue>, SubtitleError> {
+    // The native parser owns ASS/SSA field order, drawings and timing. Never
+    // turn a drawing-only track back into dialogue on an empty result.
+    if content
+        .split(['\r', '\n'])
+        .any(|s| s.trim().eq_ignore_ascii_case("[events]"))
+    {
+        return ass_cues(&SubtitleTrack::from_ass(content));
+    }
+    parse_dialogue_fragment(content)
+}
+
+// Both embedded and external ASS are already decoded by the core. Running
+// them through the SRT tag stripper again loses literal text such as "-->".
+pub(crate) fn ass_cues(track: &SubtitleTrack) -> Result<Vec<Cue>, SubtitleError> {
+    let ms = |time: std::time::Duration| {
+        u64::try_from(time.as_millis()).map_err(|_| {
+            SubtitleError::parse_failed(Some("ASS timestamp exceeds milliseconds range"))
+        })
+    };
+    let mut cues = Vec::with_capacity(track.cues().len());
+    for cue in track.cues() {
+        cues.push(Cue {
+            index: 0,
+            start_ms: ms(cue.start)?,
+            end_ms: ms(cue.end)?,
+            text: trimmed_lines(&cue.plain_text()),
+        });
+    }
+    finish(cues, "no ASS Dialogue entries found")
+}
+
+// Compatibility with pasted dialogue fragments lacking an [Events] section.
+// These historically use fixed columns and truncate fractions to centiseconds.
+fn parse_dialogue_fragment(content: &str) -> Result<Vec<Cue>, SubtitleError> {
     let mut cues = Vec::new();
     for line in content.lines() {
         let line = line.trim();

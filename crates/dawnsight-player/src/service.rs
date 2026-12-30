@@ -43,7 +43,7 @@ fn subtitle_owner_matches(owner: Option<&str>, current: Option<&str>) -> bool {
 /// Only the request that still owns the selection may commit after disk I/O.
 pub struct PreparedSubtitle {
     media_epoch: u64,
-    request: u64,
+    request: std::sync::Weak<()>,
     index: u32,
 }
 
@@ -57,7 +57,8 @@ pub struct PlayerService {
     /// When set, remote open is waiting for backend demux (duration/position).
     remote_demux_deadline: Option<Instant>,
     active_subtitle: Option<ActiveSubtitle>,
-    subtitle_request: u64,
+    // Only the service owns this token. Replacing it also stops in-flight scans.
+    subtitle_request: std::sync::Arc<()>,
     format_request: Option<std::sync::Arc<()>>,
     last_subtitle: crate::model::SubtitleFrame,
     native_ass: bool,
@@ -75,7 +76,7 @@ impl PlayerService {
             shutdown: false,
             remote_demux_deadline: None,
             active_subtitle: None,
-            subtitle_request: 0,
+            subtitle_request: std::sync::Arc::new(()),
             format_request: None,
             last_subtitle: Default::default(),
             native_ass: false,
@@ -713,10 +714,10 @@ impl PlayerService {
     ) -> Result<impl FnOnce() -> Result<PreparedSubtitle, PlayerError> + Send + 'static, PlayerError>
     {
         self.check_subtitle_change()?;
-        self.subtitle_request = self.subtitle_request.wrapping_add(1);
+        self.subtitle_request = std::sync::Arc::new(());
         let prepared = PreparedSubtitle {
             media_epoch: self.media_epoch,
-            request: self.subtitle_request,
+            request: std::sync::Arc::downgrade(&self.subtitle_request),
             index,
         };
         let job = self
@@ -725,8 +726,13 @@ impl PlayerService {
             .ok_or_else(PlayerError::backend_missing)?
             .preload_embedded(i64::from(index))?;
         Ok(move || {
-            if let Some(job) = job {
-                job()?;
+            let cancelled = || prepared.request.strong_count() == 0;
+            if let Some(job) = job.filter(|_| !cancelled()) {
+                let result = job(&cancelled);
+                // Keep stale work on the existing InvalidState path in apply.
+                if !cancelled() {
+                    result?;
+                }
             }
             Ok(prepared)
         })
@@ -736,7 +742,11 @@ impl PlayerService {
         &mut self,
         prepared: PreparedSubtitle,
     ) -> Result<PlayerSnapshot, PlayerError> {
-        if prepared.media_epoch != self.media_epoch || prepared.request != self.subtitle_request {
+        if prepared.media_epoch != self.media_epoch
+            || !prepared
+                .request
+                .ptr_eq(&std::sync::Arc::downgrade(&self.subtitle_request))
+        {
             return Err(PlayerError::new(
                 crate::PlayerErrorCode::InvalidState,
                 "播放内容或字幕选择已更改",
@@ -765,7 +775,7 @@ impl PlayerService {
         external_path: Option<&str>,
     ) -> Result<PlayerSnapshot, PlayerError> {
         self.check_subtitle_change()?;
-        self.subtitle_request = self.subtitle_request.wrapping_add(1);
+        self.subtitle_request = std::sync::Arc::new(());
         let backend = self
             .backend
             .as_ref()

@@ -2,9 +2,9 @@
 //! header-only Matroska/MP4 chapter and track-hint parsers (zero `ffprobe` spawn).
 
 mod playback;
-pub use playback::{display_subtitle, AssInput, DisplaySubtitle};
+pub use playback::{display_subtitle, display_subtitle_cancellable, AssInput, DisplaySubtitle};
 mod fonts;
-pub use fonts::attachment_fonts;
+pub use fonts::AttachmentFonts;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -20,7 +20,10 @@ use alhazen_core::source::FileSource;
 use crate::error::MediaError;
 use crate::model::{MediaChapter, MediaInfo, MediaStream, StreamKind};
 
-fn open_file(path: &Path) -> Result<(ContainerFormat, Box<dyn demux::Demuxer>), MediaError> {
+fn open_file(
+    path: &Path,
+    subtitles: bool,
+) -> Result<(ContainerFormat, Box<dyn demux::Demuxer>), MediaError> {
     if !path.is_file() {
         return Err(MediaError::file_not_found(&path.to_string_lossy()));
     }
@@ -31,6 +34,11 @@ fn open_file(path: &Path) -> Result<(ContainerFormat, Box<dyn demux::Demuxer>), 
         .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen probe: {error}"))))?
         .ok_or_else(|| MediaError::invalid_media(Some("unsupported container format")))?;
 
+    if subtitles && format == ContainerFormat::Matroska {
+        let reader = demux::MatroskaDemuxer::open_for_subtitles(Box::new(source))
+            .map_err(|e| MediaError::probe_failed(Some(&format!("subtitle reader: {e}"))))?;
+        return Ok((format, Box::new(reader)));
+    }
     let registry = Registry::empty_with_native();
     let demuxer = registry
         .open_demuxer(
@@ -42,6 +50,35 @@ fn open_file(path: &Path) -> Result<(ContainerFormat, Box<dyn demux::Demuxer>), 
         .map_err(|error| MediaError::probe_failed(Some(&format!("alhazen demux: {error}"))))?;
 
     Ok((format, demuxer))
+}
+
+struct SelectedSubtitle {
+    reader: Box<dyn demux::Demuxer>,
+    format: ContainerFormat,
+    info: demux::SubtitleTrackInfo,
+}
+
+// Playback, search and AI must interpret saved ordinals and chapter slots identically.
+fn select_subtitle(path: &Path, ordinal: usize) -> Result<Option<SelectedSubtitle>, MediaError> {
+    let (format, reader) = open_file(path, true)?;
+    let Some(info) = subtitle_slots(reader.as_ref())?
+        .get(ordinal)
+        .copied()
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    // Old saved choices can address a chapter slot without listing tracks first.
+    if format == ContainerFormat::Mp4
+        && scan_mp4_extras(path).is_some_and(|extra| extra.chapter_track_ids.contains(&info.id))
+    {
+        return Ok(None);
+    }
+    Ok(Some(SelectedSubtitle {
+        format,
+        info: info.clone(),
+        reader,
+    }))
 }
 
 /// Extract a Dawnsight stream ordinal on its own cursor. No text is available
@@ -65,22 +102,14 @@ pub fn embedded_subtitle(
     path: &Path,
     ordinal: usize,
 ) -> Result<Option<EmbeddedSubtitle>, MediaError> {
-    let (format, mut reader) = open_file(path)?;
-    let Some(info) = subtitle_slots(reader.as_ref())?
-        .get(ordinal)
-        .copied()
-        .flatten()
+    let Some(SelectedSubtitle {
+        mut reader, info, ..
+    }) = select_subtitle(path, ordinal)?
     else {
         return Ok(None);
     };
-    // Old saved choices can address a chapter slot without listing tracks first.
-    if format == ContainerFormat::Mp4
-        && scan_mp4_extras(path).is_some_and(|extra| extra.chapter_track_ids.contains(&info.id))
-    {
-        return Ok(None);
-    }
     let mut selected = EmbeddedSubtitle {
-        codec_name: subtitle_codec(info).0,
+        codec_name: subtitle_codec(&info).0,
         language: info.language.clone(),
         track: None,
     };
@@ -96,7 +125,7 @@ pub fn embedded_subtitle(
 
 /// Probe a local media file without touching the playback cursor.
 pub fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
-    let (format, demuxer) = open_file(path)?;
+    let (format, demuxer) = open_file(path, false)?;
     let size_bytes = std::fs::metadata(path).ok().map(|meta| meta.len());
     let core_streams = demuxer.streams();
     if core_streams.is_empty() {

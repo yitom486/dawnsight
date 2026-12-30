@@ -1,4 +1,5 @@
 use super::{AssBitmap, AssInput, DisplaySubtitle, FileRevision, Request, Span};
+use dawnsight_media::alhazen_probe::AttachmentFonts;
 use std::{collections::BTreeMap, sync::Arc};
 use subrs_core::{
     cache::event_has_time_tags,
@@ -18,8 +19,9 @@ pub(super) struct Engine {
 fn parse(raw: &AssInput) -> Option<ParsedTrack> {
     let mut track = match raw {
         AssInput::Script(data) => parse_script(data),
-        AssInput::Matroska { header, packets } => {
-            let mut track = parse_script(header);
+        AssInput::Matroska(raw) => {
+            let packets = &raw.packets;
+            let mut track = parse_script(raw.codec_private.as_deref().unwrap_or_default());
             // CodecPrivate supplies styles only. The container owns event times.
             track.events.clear();
             let mut state = TrackPriv::new();
@@ -123,26 +125,39 @@ fn canvas((w, h): (u32, u32)) -> Option<(u32, u32)> {
     ))
 }
 
-fn register_fonts(lib: &mut Library, media: &FileRevision) -> Option<()> {
-    let valid = || FileRevision::read(&media.canonical).ok().as_ref() == Some(media);
+fn register_fonts(
+    lib: &mut Library,
+    media: &FileRevision,
+    raw: &AssInput,
+    embedded: Option<&AttachmentFonts>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<()> {
+    let valid =
+        || !cancelled() && FileRevision::read(&media.canonical).ok().as_ref() == Some(media);
     if !valid() {
         return None;
     }
-    let data = dawnsight_media::alhazen_probe::attachment_fonts(&media.canonical);
-    if !valid() {
-        return None;
+    let sidecar = match raw {
+        AssInput::Script(_) => AttachmentFonts::for_sidecar(&media.canonical),
+        AssInput::Matroska(_) => None,
+    };
+    if let Some(fonts) = embedded.or(sidecar.as_ref()) {
+        fonts.visit(cancelled, |bytes| {
+            lib.add_memory_font("", bytes);
+        });
     }
-    for bytes in data {
-        lib.add_memory_font("", bytes);
-    }
-    Some(())
+    valid().then_some(())
 }
 
 impl Engine {
-    fn open(req: &Request) -> Option<Self> {
+    fn open(req: &Request, cancelled: &dyn Fn() -> bool) -> Option<Self> {
+        if cancelled() {
+            return None;
+        }
         let DisplaySubtitle::Styled {
             raw: Some(raw),
             layout,
+            fonts: embedded,
         } = req.session.track.as_ref()
         else {
             return None;
@@ -177,7 +192,7 @@ impl Engine {
             ..Default::default()
         });
         if let Some(media) = &req.session.media {
-            register_fonts(&mut fonts, media)?;
+            register_fonts(&mut fonts, media, raw, embedded.as_ref(), cancelled)?;
         }
         Some(Self {
             source: req.session.track.clone(),
@@ -219,13 +234,14 @@ impl Engine {
 pub(super) fn render(
     engine: &mut Option<Engine>,
     req: &Request,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<(Span, Option<Arc<AssBitmap>>)> {
     if engine
         .as_ref()
         .is_none_or(|e| !Arc::ptr_eq(&e.source, &req.session.track) || e.size != req.size)
     {
         *engine = None;
-        *engine = Some(Engine::open(req)?);
+        *engine = Some(Engine::open(req, cancelled)?);
     }
     engine.as_mut()?.frame(req.now)
 }
@@ -332,9 +348,11 @@ mod tests {
             },
             duration: duration.map(Duration::from_millis),
         };
-        let raw = |packets| AssInput::Matroska {
-            header: b"[Script Info]\nScriptType: v4.00+\n".to_vec(),
-            packets,
+        let raw = |packets| {
+            AssInput::Matroska(alhazen_core::subtitle::ass::RawTrack {
+                codec_private: Some(b"[Script Info]\nScriptType: v4.00+\n".to_vec()),
+                packets,
+            })
         };
         let track = parse(&raw(vec![
             make(2, 3000, None),
@@ -372,13 +390,21 @@ mod tests {
             scan_system_fonts: false,
             ..Default::default()
         });
-        register_fonts(&mut lib, &rev).unwrap();
+        register_fonts(&mut lib, &rev, &AssInput::Script(Vec::new()), None, &|| {
+            false
+        })
+        .unwrap();
         assert_eq!(lib.memory_font_count(), 1);
         let face = lib.resolve("DejaVu Sans", 400, false).unwrap();
         assert!(face.path.is_none());
         assert!(face.names_lower.iter().any(|s| s == "dejavu sans"));
         assert!(lib.has_char(face.id, 'A', &[]));
         rev.canonical.set_extension("missing");
-        assert!(register_fonts(&mut lib, &rev).is_none());
+        assert!(
+            register_fonts(&mut lib, &rev, &AssInput::Script(Vec::new()), None, &|| {
+                false
+            })
+            .is_none()
+        );
     }
 }

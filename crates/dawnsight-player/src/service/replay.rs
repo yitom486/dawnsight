@@ -68,6 +68,7 @@ impl PlayerService {
     }
 
     pub(super) fn change_media(&mut self) {
+        self.subtitle_request = std::sync::Arc::new(());
         self.watch.bind(None);
         self.media_epoch += 1;
         self.snapshot.subtitle_delay_ms = 0;
@@ -169,7 +170,7 @@ impl PlayerService {
         }
         if journey.is_some() {
             // Even a completed trip replaces the original media instance and its cache.
-            self.subtitle_request = self.subtitle_request.wrapping_add(1);
+            self.subtitle_request = std::sync::Arc::new(());
         }
         self.watch.clear_visual();
         let target = ranges[0].0;

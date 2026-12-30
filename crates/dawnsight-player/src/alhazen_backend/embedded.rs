@@ -33,7 +33,11 @@ impl EmbeddedTracks {
         Ok(())
     }
 
-    pub(super) fn get(&self, index: i64) -> Result<Arc<DisplaySubtitle>, PlayerError> {
+    pub(super) fn get(
+        &self,
+        index: i64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Arc<DisplaySubtitle>, PlayerError> {
         self.check_file()?;
         let lock = || {
             self.tracks
@@ -45,14 +49,25 @@ impl EmbeddedTracks {
         }
 
         let ordinal = usize::try_from(index).map_err(|_| unsupported())?;
-        let track = dawnsight_media::alhazen_probe::display_subtitle(&self.file.canonical, ordinal)
-            .map_err(subtitle_error)?
-            .ok_or_else(unsupported)?;
+        let track = dawnsight_media::alhazen_probe::display_subtitle_cancellable(
+            &self.file.canonical,
+            ordinal,
+            cancelled,
+        )
+        .map_err(subtitle_error)?
+        .ok_or_else(unsupported)?;
         if !super::usable(&track) {
             return Err(subtitle_error("no usable embedded cues"));
         }
         self.check_file()?;
         let mut cache = lock()?;
+        if cancelled() {
+            return Err(PlayerError::new(
+                crate::PlayerErrorCode::InvalidState,
+                "播放内容或字幕选择已更改",
+                None,
+            ));
+        }
         if cache.len() >= 4 && !cache.contains_key(&index) {
             if let Some(victim) = cache.keys().copied().next() {
                 cache.remove(&victim);

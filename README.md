@@ -110,7 +110,7 @@ bun run tauri dev
 
 ### Alhazen 播放内核
 
-工作区统一锁定 [Alhazen 8afb1a9](https://github.com/yitom486/alhazen-core/commit/8afb1a9a7e9cdb43e48f2cd77d2bd65f2cc591cd)。首次构建时 Cargo 会获取该提交。内嵌文本字幕、音轨切换和以下测试均无需本地源码覆盖。
+工作区统一锁定 [Alhazen 61a2623](https://github.com/yitom486/alhazen-core/commit/61a26238c5e98d27111994c2acfde4fc4c0d75e9)。首次构建时 Cargo 会获取该提交。内嵌文本字幕、音轨切换和以下测试均无需本地源码覆盖。
 
 本地 MKV 缺少 Cues 索引时，播放器会在跳转时记录已验证的关键帧位置。第一次跳到尚未扫描的位置，仍需读取沿途各个数据块的头部。MP4 在首次跳转时建立视频关键帧索引。对于有时间戳索引的 H.264 和 HEVC 视频，原生软解和 NVDEC 会保留解码所需的参考帧，跳过目标画面之前不需要的图像转换或显存读回。
 

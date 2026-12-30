@@ -139,10 +139,19 @@ pub fn read_external_subtitle(path: &Path) -> Result<(String, PathBuf), Subtitle
     if !path.is_file() {
         return Err(SubtitleError::file_not_found(&path.to_string_lossy()));
     }
-    let content = fs::read_to_string(path).map_err(|error| {
+    let bytes = fs::read(path).map_err(|error| {
         tracing::warn!(%error, "failed to read external subtitle");
         SubtitleError::extract_failed(Some(&format!("read external subtitle: {error}")))
     })?;
+    // Match the player on UTF-16 (including BOM-less files) and legacy
+    // code pages. Preserve the original UTF-8 text used by export and caches.
+    let content = if bytes.contains(&0) {
+        alhazen_core::subtitle::decode_text(&bytes).into_owned()
+    } else {
+        String::from_utf8(bytes).unwrap_or_else(|error| {
+            alhazen_core::subtitle::decode_text(error.as_bytes()).into_owned()
+        })
+    };
     Ok((content, path.to_path_buf()))
 }
 

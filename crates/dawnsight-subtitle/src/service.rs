@@ -128,7 +128,11 @@ impl SubtitleService {
                 stream_index: Some(index),
                 language: selected.language,
                 codec_name: Some(selected.codec_name),
-                cues: extract::embedded_cues(track.cues())?,
+                cues: if track.format() == Some(alhazen_core::subtitle::SubtitleFormat::Ass) {
+                    crate::parse::ass_cues(&track)?
+                } else {
+                    extract::embedded_cues(track.cues())?
+                },
             });
         }
         let (choice, content) = Self::read_choice_text(media_path, choice_id)?;
@@ -398,6 +402,55 @@ mod tests {
         assert!(names.iter().any(|n| n == "movie.srt"));
         assert!(names.iter().any(|n| n == "movie.en.srt"));
         assert!(!names.iter().any(|n| n == "other.srt"));
+    }
+
+    #[test]
+    fn sidecar_transcript_matches_playback_across_encodings_and_skips_drawings() {
+        use dawnsight_media::alhazen_probe::DisplaySubtitle;
+        let dir = temp_dir("ass-transcript");
+        let video = dir.join("episode.mkv");
+        let file = dir.join("episode.ja.ass");
+        fs::write(&video, b"unused").unwrap();
+        let choice = format!("sidecar:{}", file.display());
+        let script = concat!(
+            "[script info]\r\n[events]\r\nFormat: End, Layer, Start, Text\r\n",
+            "Dialogue: 0:00:03.34,0,0:00:02.12,{\\i1}東京, 杭州 --> A.\\N한국어\r\n",
+            "Dialogue: 0:00:04.00,0,0:00:03.50,{\\p1}m 0 0 l 30 40\\N\r\n"
+        );
+        let le: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<_> = script.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for bytes in [
+            script.as_bytes().to_vec(),
+            [vec![0xff, 0xfe], le.clone()].concat(),
+            [vec![0xfe, 0xff], be.clone()].concat(),
+            le,
+            be,
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            let display = DisplaySubtitle::sidecar(bytes);
+            let transcript = SubtitleService::load_choice(&video, &choice).unwrap();
+            assert_eq!(transcript.cues.len(), 1);
+            assert_eq!(display.text().cues().len(), 1);
+            let visible = &display.text().cues()[0];
+            let line = &transcript.cues[0];
+            assert_eq!(line.text, "東京, 杭州 --> A.\n한국어");
+            assert_eq!(line.text, visible.plain_text());
+            assert_eq!((line.start_ms, line.end_ms), (2120, 3340));
+            assert_eq!(u128::from(line.start_ms), visible.start.as_millis());
+            assert_eq!(u128::from(line.end_ms), visible.end.as_millis());
+        }
+        fs::write(
+            &file,
+            "[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\p1}m 0 0 l 90 0",
+        )
+        .unwrap();
+        assert_eq!(
+            SubtitleService::load_choice(&video, &choice)
+                .unwrap_err()
+                .code,
+            SubtitleErrorCode::ParseFailed
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

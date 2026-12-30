@@ -9,7 +9,7 @@ use dawnsight_media::alhazen_audio::{
     detect_loudness_peaks_native, detect_silence_native, encode_wav_pcm16_mono,
     extract_wav_16k_mono_bytes, review_levels_native,
 };
-use dawnsight_media::alhazen_probe::{embedded_subtitle, probe_file};
+use dawnsight_media::alhazen_probe::{display_subtitle, embedded_subtitle, probe_file};
 use dawnsight_media::audio_marks::{detect_loudness_peaks, detect_silence};
 use dawnsight_media::frame_capture::stills::{review_audio, review_levels};
 use dawnsight_media::frame_capture::{capture_audio_clip, AudioClipEncoding, AudioClipOptions};
@@ -116,10 +116,13 @@ fn mp4_chapter_references_cannot_be_selected_as_dialogue() {
     assert_eq!(info.streams[1].kind, StreamKind::Data);
     assert!(!info.streams[1].subtitle_text);
     assert!(embedded_subtitle(&path, 1).unwrap().is_none());
+    assert!(display_subtitle(&path, 1).unwrap().is_none());
     assert_eq!(info.streams[2].kind, StreamKind::Subtitle);
     assert_eq!(info.streams[2].index, 2);
     let dialogue = embedded_subtitle(&path, 2).unwrap().unwrap().track.unwrap();
     assert_eq!(dialogue.cues()[0].text, "Second");
+    let display = display_subtitle(&path, 2).unwrap().unwrap();
+    assert_eq!(display.text().cues(), dialogue.cues());
 }
 
 #[test]
