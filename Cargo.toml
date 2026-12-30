@@ -67,3 +67,7 @@ opt-level = 3
 # Typed resize loops and the JPEG encoder are compiled in the media crate.
 [profile.dev.package.dawnsight-media]
 opt-level = 2
+
+# CPU glyph rasterization must keep pace with the playback clock in dev builds.
+[profile.dev.package.subrs-core]
+opt-level = 2

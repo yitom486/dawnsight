@@ -4,6 +4,8 @@
 //! `VideoFrame::Bgra` with exact aspect-ratio letterboxing into the native
 //! underlay surface without blocking the Tauri UI thread or `PlayerService`.
 
+#[path = "ass.rs"]
+mod ass;
 #[cfg(target_os = "linux")]
 #[path = "dmabuf.rs"]
 mod dmabuf;
@@ -315,6 +317,7 @@ impl PresentationDevice {
 }
 
 struct GpuState {
+    subtitles: ass::Overlay,
     device_type: wgpu::DeviceType,
     #[cfg(target_os = "linux")]
     totals: PresentationTotals,
@@ -398,6 +401,7 @@ impl GpuState {
         };
 
         Ok(Self {
+            subtitles: Default::default(),
             device_type: info.device_type,
             surface,
             #[cfg(target_os = "linux")]
@@ -513,6 +517,7 @@ impl GpuState {
             if self.visible {
                 self.visible = false;
                 self.video.update(None);
+                self.subtitles = Default::default();
                 // A main HWND cannot be hidden like a child surface. Clear it
                 // once before stopping playback polls, unless it is minimized.
                 #[cfg(windows)]
@@ -543,10 +548,18 @@ impl GpuState {
 
     fn tick_frame(&mut self, frame_source: &AlhazenFrameSource) -> bool {
         let changed = self.video.update(frame_source.current_frame());
-        self.dirty |= changed;
+        let video_size = self.video.current.as_ref().map(|v| v.frame.size());
+        let bitmap = self.subtitles.renderer.sample(frame_source, video_size);
+        self.dirty |= changed
+            | self
+                .subtitles
+                .update(&self.video, bitmap, self.config.format);
         if self.dirty {
             // A paused frame has no new timestamp to trigger another redraw.
             self.dirty = !self.render();
+            if self.dirty {
+                self.subtitles.renderer.presented(false);
+            }
         }
         changed && !self.dirty
     }
@@ -568,7 +581,11 @@ impl GpuState {
         if !self.video.draw_to(&view) {
             return false;
         }
+        // A failed optional pass must never prevent a clean video frame
+        // from reaching the surface. Keep the text fallback enabled.
+        let painted = self.subtitles.draw(&self.video, &view);
         self.video.queue.present(frame);
+        self.subtitles.renderer.presented(painted);
         #[cfg(target_os = "linux")]
         if let Some(active) = &self.video.current {
             self.totals.record(&active.frame);

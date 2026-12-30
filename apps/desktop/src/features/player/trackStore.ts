@@ -12,7 +12,9 @@ import {
   subtitlePreferenceFromChoice,
 } from "@dawnsight/player-ui";
 
-type CaptionStyle = {
+export type CaptionStyle = {
+  /** Existing profiles default to author styling. */
+  useAss?: boolean;
   size: "small" | "normal" | "large";
   position: "low" | "normal" | "high";
   background: boolean;
@@ -104,6 +106,7 @@ export const useTrackStore = create<TrackState>()(
             size: style?.size === "small" || style?.size === "large" ? style.size : "normal",
             position: style?.position === "low" || style?.position === "high" ? style.position : "normal",
             background: style?.background === true,
+            useAss: style?.useAss !== false,
           },
           directoryPrefs:
             saved.directoryPrefs ?? current.directoryPrefs ?? {},

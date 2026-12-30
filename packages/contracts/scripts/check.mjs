@@ -442,6 +442,10 @@ const GROUPS = [
     pairs: [
       { rust: "ReplayStatus", ts: "ReplayStatus", kind: "struct" },
       { rust: "PlayerSnapshot", ts: "PlayerSnapshot", kind: "struct" },
+      { rust: "AssRun", ts: "AssRun", kind: "struct" },
+      { rust: "AssPoint", ts: "AssPoint", kind: "struct" },
+      { rust: "AssLine", ts: "AssLine", kind: "struct" },
+      { rust: "AssFrame", ts: "AssFrame", kind: "struct" },
       { rust: "PlayerEvent", ts: "PlayerEvent", kind: "event" },
       { rust: "MediaSourceKind", ts: "MediaSourceKind", kind: "literals", rustFile: "crates/dawnsight-core/src/media_source.rs" },
     ],

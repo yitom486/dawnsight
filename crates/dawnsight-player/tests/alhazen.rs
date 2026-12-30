@@ -184,22 +184,21 @@ fn service_publishes_only_verified_subtitle_changes_during_replay() {
     wait_until(|| {
         let _ = frames.current_frame();
         service.poll_tick().iter().any(
-            |event| matches!(event, PlayerEvent::SubtitlesChanged { lines } if lines == &["开场"]),
+            |event| matches!(event, PlayerEvent::SubtitlesChanged { lines, .. } if lines == &["开场"]),
         )
     });
     wait_until(|| {
         let _ = frames.current_frame();
         service.poll_tick().iter().any(|event| {
-            matches!(event, PlayerEvent::SubtitlesChanged { lines } if lines == &["第二句", "重叠"])
+            matches!(event, PlayerEvent::SubtitlesChanged { lines, .. } if lines == &["第二句", "重叠"])
         })
     });
     assert!(!service.replaying());
     assert_eq!(service.control_epoch(VIDEO), Some(epoch));
     service.set_subtitle("None", None, None).unwrap();
-    assert!(service
-        .poll_tick()
-        .iter()
-        .any(|event| matches!(event, PlayerEvent::SubtitlesChanged { lines } if lines.is_empty())));
+    assert!(service.poll_tick().iter().any(
+        |event| matches!(event, PlayerEvent::SubtitlesChanged { lines, .. } if lines.is_empty())
+    ));
     service.shutdown();
 }
 

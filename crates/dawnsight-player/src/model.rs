@@ -95,6 +95,61 @@ impl PlayerSnapshot {
     }
 }
 
+/// Sampled once from the playback clock. A style-only change is a real delta.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct SubtitleFrame {
+    pub lines: Vec<String>,
+    pub ass: Option<AssFrame>,
+    pub native: bool,
+}
+
+/// Colors are packed 0xRRGGBBAA. All distances are in script units.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssRun {
+    pub text: String,
+    pub font: Option<String>,
+    pub size: Option<f32>,
+    pub color: u32,
+    pub outline_color: u32,
+    pub shadow_color: u32,
+    pub outline: f32,
+    pub shadow: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssLine {
+    pub runs: Vec<AssRun>,
+    pub layer: u32,
+    pub alignment: u8,
+    pub left: u32,
+    pub right: u32,
+    pub vertical: u32,
+    pub position: Option<AssPoint>,
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssFrame {
+    pub width: u32,
+    pub height: u32,
+    pub video_aspect: f64,
+    pub lines: Vec<AssLine>,
+}
+
 /// Rust → React stream events (Tauri Channel).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
@@ -128,6 +183,10 @@ pub enum PlayerEvent {
     /// Active subtitle lines sampled from the playback clock (Underlay mode).
     SubtitlesChanged {
         lines: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ass: Option<AssFrame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native: Option<bool>,
     },
     /// A single click on the default native video zone, after Win32 arbitration.
     SurfaceClick,

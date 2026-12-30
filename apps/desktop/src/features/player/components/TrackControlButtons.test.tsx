@@ -197,6 +197,8 @@ describe("TrackControlButtons subtitle menu", () => {
       position: "high",
       background: true,
     });
+    await user.click(screen.getByText("使用 ASS 原始样式"));
+    expect(useTrackStore.getState().captionStyle.useAss).toBe(false);
     await user.click(screen.getByText("提前 0.1 秒"));
     await waitFor(() => expect(usePlayerStore.getState().subtitleDelayMs).toBe(-100));
     await user.click(screen.getByText("重置字幕时间"));

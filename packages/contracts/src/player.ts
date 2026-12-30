@@ -40,6 +40,45 @@ export type PlayerSnapshot = {
   error: PlayerErrorDto | null;
 };
 
+// Script units, back-to-front lines and unsigned 0xRRGGBBAA colors. No HTML or CSS.
+export type AssRun = {
+  text: string;
+  font?: string | null;
+  size?: number | null;
+  color: number;
+  outlineColor: number;
+  shadowColor: number;
+  outline: number;
+  shadow: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikeout: boolean;
+};
+
+export type AssPoint = {
+  x: number;
+  y: number;
+};
+
+export type AssLine = {
+  runs: AssRun[];
+  layer: number;
+  alignment: number;
+  left: number;
+  right: number;
+  vertical: number;
+  position?: AssPoint | null;
+  opacity: number;
+};
+
+export type AssFrame = {
+  width: number;
+  height: number;
+  videoAspect: number;
+  lines: AssLine[];
+};
+
 export type PlayerEvent =
   | { type: "ReplayChanged"; payload: { snapshot: PlayerSnapshot; message?: string | null } }
   | { type: "StateChanged"; payload: { status: string } }
@@ -48,7 +87,7 @@ export type PlayerEvent =
   | { type: "FileLoaded"; payload: { path: string; durationMs: number } }
   | { type: "Ended" }
   | { type: "Error"; payload: { error: PlayerErrorDto } }
-  | { type: "SubtitlesChanged"; payload: { lines: string[] } }
+  | { type: "SubtitlesChanged"; payload: { lines: string[]; ass?: AssFrame; native?: boolean } }
   | { type: "SurfaceClick" }
   | { type: "SurfaceDoubleClick" };
 

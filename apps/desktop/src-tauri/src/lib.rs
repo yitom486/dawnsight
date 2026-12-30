@@ -84,10 +84,10 @@ use commands::notes::{
 use commands::player::preview::player_preview_frame;
 use commands::player::{
     player_control_replay, player_get_state, player_list_playback_formats, player_open,
-    player_pause, player_play, player_seek, player_set_audio, player_set_playback_format,
-    player_set_rate, player_set_seek_preview, player_set_subtitle, player_set_subtitle_delay,
-    player_set_surface_bounds, player_set_surface_mode, player_set_volume, player_start_replay,
-    player_stop, player_subscribe,
+    player_pause, player_play, player_seek, player_set_audio, player_set_native_ass,
+    player_set_playback_format, player_set_rate, player_set_seek_preview, player_set_subtitle,
+    player_set_subtitle_delay, player_set_surface_bounds, player_set_surface_mode,
+    player_set_volume, player_start_replay, player_stop, player_subscribe,
 };
 use commands::story::backfill::{
     story_backfill_cancel, story_backfill_preview, story_backfill_run,
@@ -167,6 +167,7 @@ pub fn run() {
             player_set_volume,
             player_set_rate,
             player_set_subtitle,
+            player_set_native_ass,
             player_set_subtitle_delay,
             player_set_audio,
             player_set_surface_bounds,
