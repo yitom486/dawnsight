@@ -19,6 +19,7 @@ import {
 import {
   IDLE_SNAPSHOT,
   type PlayerErrorDto,
+  type AssFrame,
   type PlayerEvent,
   type PlayerSnapshot,
 } from "@dawnsight/contracts";
@@ -54,6 +55,8 @@ type PlayerStore = PlayerSnapshot & {
   playlistIndex: number;
   /** Active subtitle lines synced to playback clock when running in Underlay mode. */
   activeSubtitles: string[];
+  activeAss: AssFrame | null;
+  nativeAss: boolean;
 
   applySnapshot: (snapshot: PlayerSnapshot) => void;
   applyEvent: (event: PlayerEvent) => void;
@@ -248,7 +251,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   pendingResumePath: null,
   playlist: [],
   playlistIndex: -1,
-  activeSubtitles: [],
+  activeSubtitles: [], activeAss: null, nativeAss: false,
 
   applySnapshot: (snapshot) => {
     // A seek reply may arrive before the matching ReplayChanged event.
@@ -292,7 +295,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
               resumeHandledForPath: null,
               isSeeking: false,
               seekOriginMs: null,
-              activeSubtitles: [],
+              activeSubtitles: [], activeAss: null, nativeAss: false,
             }
           : {}),
       };
@@ -323,7 +326,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       }
       case "StateChanged":
         if (get().replay && ["Playing", "Paused", "Ended"].includes(event.payload.status)) break;
-        set({ status: event.payload.status });
+        set({
+          status: event.payload.status,
+          ...(["Idle", "Error"].includes(event.payload.status)
+            ? { activeSubtitles: [], activeAss: null, nativeAss: false } : {}),
+        });
         break;
       case "PositionChanged":
         // Ignore ghost ticks after HMR reset (Zustand idle, mpv still ticking).
@@ -347,6 +354,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         const idx = indexOfPath(get().playlist, path);
         set((state) => ({
           currentFile: path,
+          activeSubtitles: [], activeAss: null, nativeAss: false,
           mediaVersion: state.currentFile === path ? state.mediaVersion : null,
           // Reopening the same page can produce different signed streams.
           formatSession: state.formatSession + 1,
@@ -373,10 +381,16 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         void get().playNext();
         break;
       case "SubtitlesChanged":
-        set({ activeSubtitles: event.payload.lines });
+        if (!get().currentFile || ["Idle", "Error"].includes(get().status)) break;
+        set({
+          activeSubtitles: event.payload.lines,
+          activeAss: event.payload.ass ?? null,
+          nativeAss: event.payload.native === true,
+        });
         break;
       case "Error":
         set({
+          activeSubtitles: [], activeAss: null, nativeAss: false,
           coldRestore: null,
           replay: null,
           status: "Error",

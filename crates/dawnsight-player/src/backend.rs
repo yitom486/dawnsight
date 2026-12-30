@@ -65,6 +65,7 @@ pub(crate) trait PlaybackBackend: Send + Sync {
     fn preload_embedded(&self, _index: i64) -> Result<Option<SubtitlePreload>, PlayerError> {
         Ok(None)
     }
+    fn suspend_ass(&self) {}
     fn set_embedded_subtitle(&self, stream_index: i64) -> Result<(), PlayerError>;
     fn set_external_subtitle(&self, path: &str) -> Result<(), PlayerError>;
     fn set_embedded_audio(&self, stream_index: i64) -> Result<(), PlayerError>;
@@ -84,8 +85,13 @@ pub(crate) trait PlaybackBackend: Send + Sync {
     }
 
     /// Active subtitle lines sampled from the backend's playback clock (Underlay mode).
-    fn active_subtitle_lines(&self, _delay_ms: i32) -> Vec<String> {
-        Vec::new()
+    fn subtitle_frame(&self, _delay_ms: i32, _native: bool) -> crate::model::SubtitleFrame {
+        Default::default()
+    }
+
+    #[cfg(test)]
+    fn active_subtitle_lines(&self, delay_ms: i32) -> Vec<String> {
+        self.subtitle_frame(delay_ms, false).lines
     }
 
     fn shutdown(self: Box<Self>);

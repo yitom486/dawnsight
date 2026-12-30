@@ -1,13 +1,13 @@
 //! Per-media text tracks. A separate demuxer keeps extraction off the playback cursor.
-use super::{subtitle_error, FileRevision, PlayerError, SubtitleTrack};
+use super::{subtitle_error, DisplaySubtitle, FileRevision, PlayerError};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
 pub(super) struct EmbeddedTracks {
-    file: FileRevision,
-    tracks: Mutex<HashMap<i64, Arc<SubtitleTrack>>>,
+    pub(super) file: FileRevision,
+    tracks: Mutex<HashMap<i64, Arc<DisplaySubtitle>>>,
 }
 
 pub(super) fn unsupported() -> PlayerError {
@@ -33,7 +33,7 @@ impl EmbeddedTracks {
         Ok(())
     }
 
-    pub(super) fn get(&self, index: i64) -> Result<Arc<SubtitleTrack>, PlayerError> {
+    pub(super) fn get(&self, index: i64) -> Result<Arc<DisplaySubtitle>, PlayerError> {
         self.check_file()?;
         let lock = || {
             self.tracks
@@ -45,14 +45,20 @@ impl EmbeddedTracks {
         }
 
         let ordinal = usize::try_from(index).map_err(|_| unsupported())?;
-        let track = dawnsight_media::alhazen_probe::embedded_text(&self.file.canonical, ordinal)
+        let track = dawnsight_media::alhazen_probe::display_subtitle(&self.file.canonical, ordinal)
             .map_err(subtitle_error)?
             .ok_or_else(unsupported)?;
-        if track.cues().is_empty() {
+        if !super::usable(&track) {
             return Err(subtitle_error("no usable embedded cues"));
         }
         self.check_file()?;
-        Ok(lock()?
+        let mut cache = lock()?;
+        if cache.len() >= 4 && !cache.contains_key(&index) {
+            if let Some(victim) = cache.keys().copied().next() {
+                cache.remove(&victim);
+            }
+        }
+        Ok(cache
             .entry(index)
             .or_insert_with(|| Arc::new(track))
             .clone())

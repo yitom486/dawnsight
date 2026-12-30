@@ -59,7 +59,8 @@ pub struct PlayerService {
     active_subtitle: Option<ActiveSubtitle>,
     subtitle_request: u64,
     format_request: Option<std::sync::Arc<()>>,
-    last_subtitle_lines: Vec<String>,
+    last_subtitle: crate::model::SubtitleFrame,
+    native_ass: bool,
     surface_fullscreen: bool,
 }
 
@@ -76,7 +77,8 @@ impl PlayerService {
             active_subtitle: None,
             subtitle_request: 0,
             format_request: None,
-            last_subtitle_lines: Vec::new(),
+            last_subtitle: Default::default(),
+            native_ass: false,
             surface_fullscreen: false,
         }
     }
@@ -292,6 +294,7 @@ impl PlayerService {
         }
 
         self.reapply_active_subtitle();
+        self.last_subtitle = Default::default();
 
         let mut events = vec![
             PlayerEvent::FileLoaded {
@@ -446,9 +449,13 @@ impl PlayerService {
         let mut events = vec![PlayerEvent::StateChanged {
             status: PlayerState::Idle,
         }];
-        if !self.last_subtitle_lines.is_empty() {
-            self.last_subtitle_lines.clear();
-            events.push(PlayerEvent::SubtitlesChanged { lines: Vec::new() });
+        if self.last_subtitle != Default::default() {
+            self.last_subtitle = Default::default();
+            events.push(PlayerEvent::SubtitlesChanged {
+                lines: Vec::new(),
+                ass: None,
+                native: None,
+            });
         }
         Ok((self.snapshot(), events))
     }
@@ -876,8 +883,21 @@ impl PlayerService {
         if self.snapshot.underlay != Some(true) || !(-10000..=10000).contains(&delay_ms) {
             return Err(PlayerError::unsupported(Some("unsupported subtitle delay")));
         }
+        if let Some(b) = &self.backend {
+            b.suspend_ass();
+        }
         self.snapshot.subtitle_delay_ms = delay_ms;
         Ok(delay_ms)
+    }
+
+    /// One-way display preference. Text timelines and evidence permissions are unaffected.
+    pub fn set_native_ass(&mut self, enabled: bool) {
+        self.native_ass = enabled;
+        if !enabled {
+            if let Some(b) = &self.backend {
+                b.suspend_ass();
+            }
+        }
     }
 
     fn push_subtitle_delta(&mut self, events: &mut Vec<PlayerEvent>) {
@@ -887,14 +907,22 @@ impl PlayerService {
         if !backend.is_underlay() {
             return;
         }
-        let lines = self.active_subtitle_lines();
-        if lines != self.last_subtitle_lines {
-            self.last_subtitle_lines = lines.clone();
-            events.push(PlayerEvent::SubtitlesChanged { lines });
+        let frame = self.subtitle_frame();
+        if frame != self.last_subtitle {
+            self.last_subtitle = frame.clone();
+            events.push(PlayerEvent::SubtitlesChanged {
+                lines: frame.lines,
+                ass: frame.ass,
+                native: frame.native.then_some(true),
+            });
         }
     }
 
     pub fn active_subtitle_lines(&self) -> Vec<String> {
+        self.subtitle_frame().lines
+    }
+
+    fn subtitle_frame(&self) -> crate::model::SubtitleFrame {
         // Withhold lines while a replay seek or episode identity is unverified.
         if self.holding_seek()
             || self
@@ -903,7 +931,10 @@ impl PlayerService {
                 .as_ref()
                 .is_some_and(|s| s.restore_failed)
         {
-            return Vec::new();
+            if let Some(b) = &self.backend {
+                b.suspend_ass();
+            }
+            return Default::default();
         }
         self.backend
             .as_deref()
@@ -913,7 +944,7 @@ impl PlayerService {
                 } else {
                     self.snapshot.subtitle_delay_ms
                 };
-                backend.active_subtitle_lines(delay_ms)
+                backend.subtitle_frame(delay_ms, self.native_ass && !self.watch.preview)
             })
             .unwrap_or_default()
     }

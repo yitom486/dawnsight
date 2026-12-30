@@ -111,6 +111,14 @@ export function setPlayerSubtitle(args: {
   });
 }
 
+// Preferences can change rapidly. Serialize writes so a slow response cannot
+// re-enable an overlay after the viewer hid it. Failure keeps the HTML fallback.
+let assUpdate = Promise.resolve();
+export function setNativeAss(enabled: boolean) {
+  assUpdate = assUpdate.then(() => invoke<void>("player_set_native_ass", { enabled }))
+    .catch(() => undefined);
+}
+
 export function setPlayerSubtitleDelay(revision: number, delayMs: number): Promise<number> {
   return invoke<number>("player_set_subtitle_delay", { revision, delayMs });
 }

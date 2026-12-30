@@ -313,6 +313,17 @@ pub async fn player_set_subtitle(
 }
 
 #[tauri::command]
+pub async fn player_set_native_ass(app: AppHandle, enabled: bool) -> Result<(), PlayerError> {
+    on_worker(app, move |state| {
+        state.with_player(|player| {
+            player.set_native_ass(enabled);
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn player_set_subtitle_delay(
     app: AppHandle,
     revision: u64,

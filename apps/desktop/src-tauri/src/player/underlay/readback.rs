@@ -79,9 +79,22 @@ fn target(
 // Copy rows independently of the texture pitch, including targets whose
 // visible width does not align to wgpu's 256-byte copy requirement.
 fn readback(video: &VideoRenderer, width: u32, height: u32) -> Vec<u8> {
+    readback_ass(video, width, height, None)
+}
+
+fn readback_ass(
+    video: &VideoRenderer,
+    width: u32,
+    height: u32,
+    overlay: Option<&ass::Overlay>,
+) -> Vec<u8> {
     let device = &video.device;
     let target = target(device, width, height, FORMAT);
-    assert!(video.draw_to(&target.create_view(&Default::default())));
+    let view = target.create_view(&Default::default());
+    assert!(video.draw_to(&view));
+    if let Some(overlay) = overlay {
+        assert!(overlay.draw(video, &view));
+    }
     let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("video-staging"),
@@ -697,4 +710,78 @@ fn software_adapter_presents_native_yuv_without_enabling_history() {
     assert!(video.update(Some(frame)));
     let image = readback(&video, 64, 48);
     assert_eq!(max_color_error(&image, &image), Some(0));
+}
+
+fn ass_crop() -> Arc<dawnsight_player::alhazen_backend::AssBitmap> {
+    Arc::new(dawnsight_player::alhazen_backend::AssBitmap {
+        canvas: (64, 48),
+        origin: (8, 4),
+        size: (4, 2),
+        rgba: [128, 0, 0, 128].repeat(8),
+    })
+}
+
+#[test]
+fn ass_overlay_uploads_once_and_clears_without_a_new_video_frame() {
+    let mut video = noop_renderer();
+    let frame = first_frame(fixture(), Registry::empty_with_native(), "native");
+    assert!(video.update(Some(frame)));
+    let mut overlay = ass::Overlay::default();
+    let image = ass_crop();
+    assert!(overlay.update(&video, Some(image.clone()), FORMAT));
+    assert!(!overlay.update(&video, Some(image), FORMAT));
+    let out = target(&video.device, 128, 96, FORMAT);
+    assert!(overlay.draw(&video, &out.create_view(&Default::default())));
+    assert!(overlay.update(&video, None, FORMAT));
+    assert!(!overlay.update(&video, None, FORMAT));
+    let mut srgb = ass::Overlay::default();
+    let f = wgpu::TextureFormat::Bgra8UnormSrgb;
+    assert!(srgb.update(&video, Some(ass_crop()), f));
+    let out = target(&video.device, 128, 96, f);
+    assert!(srgb.draw(&video, &out.create_view(&Default::default())));
+}
+
+#[test]
+#[ignore = "requires Vulkan software rendering (lavapipe)"]
+fn software_ass_crop_respects_viewport_bars_alpha_and_clean_history() {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let opened = PresentationDevice::open(&instance, None, true).unwrap();
+    let mut video = VideoRenderer::new(opened.device, opened.queue, FORMAT, opened.sharing);
+    let frame = first_frame(fixture(), Registry::empty_with_native(), "native");
+    assert!(video.update(Some(frame)));
+    video.viewport = Some(Viewport {
+        x: 4,
+        y: 6,
+        width: 80,
+        height: 48,
+    });
+    let mut overlay = ass::Overlay::default();
+    assert!(overlay.update(&video, Some(ass_crop()), FORMAT));
+    let clean = readback(&video, 100, 64);
+    let displayed = readback_ass(&video, 100, 64, Some(&overlay));
+    for (i, (original, pixel)) in clean
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(displayed.as_chunks::<4>().0.iter())
+        .enumerate()
+    {
+        let (x, y) = (i % 100, i / 100);
+        if (20..24).contains(&x) && (10..12).contains(&y) {
+            for c in 0..3 {
+                let expected = if c == 2 { 128 } else { 0 } + original[c] as u32 * 127 / 255;
+                assert!(
+                    expected.abs_diff(pixel[c] as u32) <= 1,
+                    "at {x},{y} {pixel:?}"
+                );
+            }
+        } else {
+            assert_eq!(original, pixel, "at {x},{y}")
+        }
+    }
+    assert_eq!(clean, readback(&video, 100, 64));
+    assert!(overlay.update(&video, None, FORMAT));
+    assert_eq!(clean, readback_ass(&video, 100, 64, Some(&overlay)));
 }

@@ -24,7 +24,7 @@ pub(super) struct Tracker {
     media: Option<Arc<FileRevision>>,
     frames: Option<crate::AlhazenFrameSource>,
     last: Option<Sample>,
-    preview: bool,
+    pub(super) preview: bool,
     pending: Vec<PlayedSpan>,
 }
 
@@ -117,6 +117,11 @@ impl PlayerService {
             self.watch.interrupt();
             self.watch.clear_visual();
             self.watch.preview = active;
+            if active {
+                if let Some(backend) = &self.backend {
+                    backend.suspend_ass();
+                }
+            }
         }
     }
 

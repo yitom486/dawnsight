@@ -1,6 +1,11 @@
 //! Pure-Rust media inspection built on `alhazen-core` demuxers plus lightweight
 //! header-only Matroska/MP4 chapter and track-hint parsers (zero `ffprobe` spawn).
 
+mod playback;
+pub use playback::{display_subtitle, AssInput, DisplaySubtitle};
+mod fonts;
+pub use fonts::attachment_fonts;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

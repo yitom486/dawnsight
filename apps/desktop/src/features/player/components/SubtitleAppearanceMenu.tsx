@@ -70,6 +70,10 @@ export function SubtitleAppearanceMenu({
             ))}
           </DropdownMenuRadioGroup>
         </DropdownMenuGroup>
+        <DropdownMenuCheckboxItem checked={style.useAss !== false} closeOnClick={false}
+          onCheckedChange={(useAss) => update({ useAss })}>
+          使用 ASS 原始样式
+        </DropdownMenuCheckboxItem>
         <DropdownMenuCheckboxItem checked={style.background} closeOnClick={false}
           onCheckedChange={(background) => update({ background })}>
           半透明底色

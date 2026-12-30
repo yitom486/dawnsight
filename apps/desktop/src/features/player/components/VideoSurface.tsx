@@ -6,9 +6,11 @@
  *   click/double-click interaction, modals, and AI overlays).
  */
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Pause } from "lucide-react";
 
+import { setNativeAss } from "../api";
+import { renderAss } from "./AssOverlay";
 import { PlayerWelcome } from "./PlayerWelcome";
 import { cn } from "@dawnsight/ui/utils";
 import { formatPlayerError } from "@/lib/format";
@@ -26,10 +28,19 @@ export function VideoSurface({ onOpenOnline }: { onOpenOnline: () => void }) {
   const rate = usePlayerStore((s) => s.rate);
   const error = usePlayerStore((s) => s.error);
   const activeSubtitles = usePlayerStore((s) => s.activeSubtitles);
+  const subtitleVisible = useTrackStore((s) => s.subtitleVisible);
+  const nativeAss = usePlayerStore((s) => s.nativeAss);
+  const activeAss = usePlayerStore((s) => s.activeAss);
   const caption = useTrackStore((s) => s.captionStyle);
   const fullscreen = useUiStore((s) => s.fullscreen);
   const toggleFullscreen = useUiStore((s) => s.toggleFullscreen);
   const clickTimerRef = useRef<number | null>(null);
+
+  const useNative = underlayActive && !showEmpty && subtitleVisible && caption.useAss !== false;
+  useEffect(() => {
+    setNativeAss(useNative);
+    return () => setNativeAss(false);
+  }, [useNative]);
 
   const errorText = formatPlayerError(error);
 
@@ -80,37 +91,39 @@ export function VideoSurface({ onOpenOnline }: { onOpenOnline: () => void }) {
             </div>
           )}
 
-          {activeSubtitles.length > 0 ? (
+          {subtitleVisible && !(useNative && nativeAss) && activeSubtitles.length > 0 ? (
             <div className="pointer-events-none absolute inset-0 z-20 [container-type:size]">
-              <div
-                data-slot="subtitle-overlay"
-                className={cn(
-                  "absolute inset-x-[5%] flex flex-col items-center gap-[0.1em] text-center font-semibold leading-[1.32] text-player-control-foreground",
-                  "motion-safe:transition-[bottom] motion-safe:duration-150",
-                  caption.size === "small" && "text-[clamp(16px,min(2cqw,3.7cqh),48px)]",
-                  caption.size === "normal" && "text-[clamp(18px,min(2.5cqw,4.6cqh),64px)]",
-                  caption.size === "large" && "text-[clamp(20px,min(3.1cqw,5.7cqh),80px)]",
-                  caption.position === "low" && "[--caption-margin:3cqh]",
-                  caption.position === "normal" && "[--caption-margin:7cqh]",
-                  caption.position === "high" && "[--caption-margin:16cqh]",
-                  "bottom-[max(var(--caption-margin),calc(var(--player-bar-clearance,0px)+var(--preview-clearance,0px)))]",
-                )}
-              >
-                {activeSubtitles.map((line, i) => (
-                  <p
-                    key={i}
-                    onClick={(e) => e.stopPropagation()}
-                    className={cn(
-                      "pointer-events-auto max-w-full select-text whitespace-pre-line break-words text-balance",
-                      "[paint-order:stroke_fill] [-webkit-text-stroke:0.095em_var(--player-surface)]",
-                      "[text-shadow:0_0.06em_0.13em_var(--player-surface)]",
-                      caption.background && "rounded-md bg-player-surface/65 px-[0.45em] py-[0.08em]",
-                    )}
-                  >
-                    {line}
-                  </p>
-                ))}
-              </div>
+              {renderAss(activeAss, activeSubtitles, caption) ?? (
+                <div
+                  data-slot="subtitle-overlay"
+                  className={cn(
+                    "absolute inset-x-[5%] flex flex-col items-center gap-[0.1em] text-center font-semibold leading-[1.32] text-player-control-foreground",
+                    "motion-safe:transition-[bottom] motion-safe:duration-150",
+                    caption.size === "small" && "text-[clamp(16px,min(2cqw,3.7cqh),48px)]",
+                    caption.size === "normal" && "text-[clamp(18px,min(2.5cqw,4.6cqh),64px)]",
+                    caption.size === "large" && "text-[clamp(20px,min(3.1cqw,5.7cqh),80px)]",
+                    caption.position === "low" && "[--caption-margin:3cqh]",
+                    caption.position === "normal" && "[--caption-margin:7cqh]",
+                    caption.position === "high" && "[--caption-margin:16cqh]",
+                    "bottom-[max(var(--caption-margin),calc(var(--player-bar-clearance,0px)+var(--preview-clearance,0px)))]",
+                  )}
+                >
+                  {activeSubtitles.map((line, i) => (
+                    <p
+                      key={i}
+                      onClick={(e) => e.stopPropagation()}
+                      className={cn(
+                        "pointer-events-auto max-w-full select-text whitespace-pre-line break-words text-balance",
+                        "[paint-order:stroke_fill] [-webkit-text-stroke:0.095em_var(--player-surface)]",
+                        "[text-shadow:0_0.06em_0.13em_var(--player-surface)]",
+                        caption.background && "rounded-md bg-player-surface/65 px-[0.45em] py-[0.08em]",
+                      )}
+                    >
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
           ) : null}
         </>

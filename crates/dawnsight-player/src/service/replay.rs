@@ -573,6 +573,9 @@ mod tests {
                 || (s.start_ms >= 400 && s.end_ms <= 850))));
         assert!(p.get_position().abs_diff(at) < 100);
         p.play().unwrap();
+        // Resuming a paused return seek may still be buffering. Exercise the
+        // same readiness gate as the first ticket before starting a new queue.
+        until(&mut p, |p| p.replay_ticket(p.media_epoch).is_ok());
         p.start_replay(ticket(&p), 2600, vec![(200, 2200)]).unwrap();
         assert!(p.control_replay(old, ReplayAction::Return).is_err());
         let id = p.snapshot.replay.as_ref().unwrap().id;

@@ -3,7 +3,11 @@
 //! Decouples the 60/120fps GPU frame consumer (`AlhazenFrameSource`) from
 //! `PlayerService`'s control mutex so rendering never stalls on IPC commands.
 
+mod ass;
+mod captions;
 mod embedded;
+pub use ass::{AssBitmap, AssRenderer};
+use dawnsight_media::alhazen_probe::DisplaySubtitle;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 mod network;
@@ -15,8 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alhazen_core::{
-    audio::AudioOutputConfig, subtitle::SubtitleTrack, Error as EngineError, FrameFormat, Player,
-    PlayerConfig, PlayerEvent as EngineEvent, PlayerState as EngineState, Source, VideoFrame,
+    audio::AudioOutputConfig, Error as EngineError, FrameFormat, Player, PlayerConfig,
+    PlayerEvent as EngineEvent, PlayerState as EngineState, Source, VideoFrame,
 };
 use dawnsight_core::media_source::FileRevision;
 
@@ -45,6 +49,7 @@ impl VisualEpoch {
 }
 
 struct FrameSlot {
+    ass: Option<Arc<ass::Session>>,
     visual: Option<VisualEpoch>,
     #[cfg(target_os = "linux")]
     importer: Option<alhazen_core::dmabuf::DmaBufImporter>,
@@ -64,6 +69,7 @@ impl AlhazenFrameSource {
     pub(crate) fn new() -> Self {
         Self {
             slot: Arc::new(Mutex::new(FrameSlot {
+                ass: None,
                 visual: None,
                 #[cfg(target_os = "linux")]
                 importer: None,
@@ -173,6 +179,7 @@ impl AlhazenFrameSource {
                 p.set_max_output_size(Some(size));
             }
             guard.visual = None;
+            guard.ass = None;
             guard.player = player;
         }
     }
@@ -372,6 +379,7 @@ impl AlhazenBackend {
                 "media changed during subtitle loading",
             )));
         }
+        self.suspend_ass();
         guard.subtitle = Some(LoadedSubtitle { selection, track });
         Ok(())
     }
@@ -401,7 +409,7 @@ fn map_engine_error(error: EngineError) -> PlayerError {
 /// Keep the revision of the bytes we parsed, even if the path is replaced later.
 struct LoadedSubtitle {
     selection: Subtitle,
-    track: Arc<SubtitleTrack>,
+    track: Arc<DisplaySubtitle>,
 }
 
 fn subtitle_error(details: impl ToString) -> PlayerError {
@@ -412,7 +420,11 @@ fn subtitle_error(details: impl ToString) -> PlayerError {
     )
 }
 
-fn load_sidecar(revision: &FileRevision) -> Result<SubtitleTrack, PlayerError> {
+fn usable(track: &DisplaySubtitle) -> bool {
+    !track.text().cues().is_empty() || ass::has_drawing(track)
+}
+
+fn load_sidecar(revision: &FileRevision) -> Result<DisplaySubtitle, PlayerError> {
     let path = &revision.canonical;
     let check = || {
         if FileRevision::read(path).map_err(subtitle_error)? != *revision {
@@ -423,8 +435,8 @@ fn load_sidecar(revision: &FileRevision) -> Result<SubtitleTrack, PlayerError> {
     check()?;
     let bytes = std::fs::read(path).map_err(subtitle_error)?;
     check()?;
-    let track = SubtitleTrack::parse_bytes(&bytes);
-    if track.cues().is_empty() {
+    let track = DisplaySubtitle::sidecar(bytes);
+    if !usable(&track) {
         return Err(subtitle_error("no usable subtitle cues"));
     }
     Ok(track)
@@ -473,6 +485,7 @@ impl PlaybackBackend for AlhazenBackend {
             return Err(PlayerError::playback(Some("source is not seekable")));
         }
         let target = Duration::from_millis(position_ms);
+        self.suspend_ass();
         self.frame_source.track_visual(false);
         player.seek(player.duration().map_or(target, |end| target.min(end)));
         Ok(())
@@ -581,6 +594,7 @@ impl PlaybackBackend for AlhazenBackend {
     }
 
     fn clear_subtitle(&self) -> Result<(), PlayerError> {
+        self.suspend_ass();
         self.inner
             .lock()
             .map_err(|_| PlayerError::internal(Some("alhazen mutex poisoned")))?
@@ -688,30 +702,46 @@ impl PlaybackBackend for AlhazenBackend {
         true
     }
 
-    fn active_subtitle_lines(&self, delay_ms: i32) -> Vec<String> {
+    fn suspend_ass(&self) {
+        if let Ok(mut slot) = self.frame_source.slot.lock() {
+            slot.ass = None;
+        }
+    }
+
+    fn subtitle_frame(&self, delay_ms: i32, native: bool) -> crate::model::SubtitleFrame {
         let Ok(guard) = self.inner.lock() else {
-            return Vec::new();
+            return Default::default();
         };
-        let (Some(player), Some(subtitle)) = (guard.player.as_ref(), guard.subtitle.as_ref())
-        else {
-            return Vec::new();
+        let (Some(player), Some(subtitle)) = (&guard.player, &guard.subtitle) else {
+            return Default::default();
         };
-        let offset = Duration::from_millis(u64::from(delay_ms.unsigned_abs()));
-        let pos = if delay_ms >= 0 {
-            // Clamping to zero would show a cue starting at 0 before its delayed onset.
-            let Some(pos) = player.position().checked_sub(offset) else {
-                return Vec::new();
-            };
-            pos
+        let at = ass::time(player.position(), delay_ms);
+        let shown = if native
+            && matches!(
+                subtitle.track.as_ref(),
+                DisplaySubtitle::Styled { raw: Some(_), .. }
+            ) {
+            self.frame_source.ass_session(
+                &subtitle.track,
+                guard.embedded.as_ref().map(|t| &t.file),
+                delay_ms,
+                at,
+            )
         } else {
-            player.position().saturating_add(offset)
+            self.suspend_ass();
+            false
         };
-        subtitle
-            .track
-            .active_at(pos)
-            .map(|cue| cue.plain_text().into_owned())
-            .filter(|line| !line.trim().is_empty())
-            .collect()
+        let Some(at) = at else {
+            return Default::default();
+        };
+        if shown {
+            return crate::model::SubtitleFrame {
+                native: true,
+                ass: None,
+                lines: captions::lines(&subtitle.track, at),
+            };
+        }
+        captions::frame(&subtitle.track, at, player.video_size())
     }
 
     fn shutdown(self: Box<Self>) {
