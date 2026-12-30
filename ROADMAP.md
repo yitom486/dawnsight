@@ -32,7 +32,7 @@
 | [0.6.0](https://github.com/yitom486/dawnsight/releases/tag/v0.6.0) | Windows、Linux 已发布 | Alhazen 原生播放、H.264 与 H.265 软件解码回退、播放器新布局、原片预览及 MCP 取证优化 |
 | [0.6.1](https://github.com/yitom486/dawnsight/releases/tag/v0.6.1) | 已发布 | 陪看追问、语音输入与试听、多助手切换、自由对话、MP4 字幕及 macOS 小尺寸 VP9 首帧修复 |
 | [0.6.2](https://github.com/yitom486/dawnsight/releases/tag/v0.6.2) | 已发布 | 长视频定位与连续截帧提速、可选画面缓存与 CPU 取图、自适应播放栏及对话与设置简化 |
-| **0.6.3** | 发布验证中 | 原生 ASS 字幕、MKV 内嵌字体按需加载、字幕同步与六档问答防剧透范围 |
+| [0.6.3](https://github.com/yitom486/dawnsight/releases/tag/v0.6.3) | 已发布 | 原生 ASS 字幕、MKV 内嵌字体按需加载、字幕同步与六档问答防剧透范围 |
 | **0.7.0** | 计划中 | 网盘、WebDAV 与云端 NAS 播放 |
 
 跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。

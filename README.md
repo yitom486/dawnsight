@@ -1,8 +1,8 @@
 # Dawnsight — AI Video Reader
 
-> [下载 Dawnsight 0.6.2](https://github.com/yitom486/dawnsight/releases/tag/v0.6.2) · Windows x64 / macOS ARM64 / Linux x64
+> [下载 Dawnsight 0.6.3](https://github.com/yitom486/dawnsight/releases/tag/v0.6.3) · Windows x64 / macOS ARM64 / Linux x64
 >
-> 本次更新加快了长视频定位和连续取帧，优化了[画面提问](docs/ai-native-video-player.md#v1-本地画面分析与原片核对)，并简化了[播放栏、对话和设置](ui/README.md)。
+> 本次更新支持[原生 ASS 字幕和 MKV 内嵌字体](docs/native-ass.md)，改进切轨与跳转时的字幕同步。普通问答可以选择六档防剧透范围。
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 
@@ -32,6 +32,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 
 ### 字幕文稿、章节与本地字幕库
 
+- 播放 ASS、SSA 字幕时默认保留原始样式，按需读取 MKV 内嵌字体。若字体或特效显示不理想，可在字幕外观菜单关闭「使用 ASS 原始样式」，切换到统一的文本样式。
 - 将内嵌字幕、外挂字幕和在线字幕统一为可检索文稿，点击台词即可跳转到对应时间点，支持跟随播放或独立浏览。
 - 提供本地前集字幕库：可在「剧情档案 → 字幕库」选择前集和对应字幕轨导入本机保存与检索，支持跨行搜索、多关键词检索、展开上下文，以及联查人物别名和剧情标题；导入不会增加观看记录。
 - 支持容器与在线真实章节导航；无内置章节时，可按需触发 AI 语义分段（结合字幕与按需截帧）。
@@ -81,14 +82,14 @@ Dawnsight 特别适合以下场景：
 ## 安装与开始使用
 
 1. 打开 [Dawnsight 最新正式版](https://github.com/yitom486/dawnsight/releases/latest)。
-2. Windows x64 选择 EXE 或 MSI，Apple 芯片的 Mac 选择 DMG，Linux x64 选择 AppImage、deb 或 rpm。已安装的用户也可以在应用内检查更新。
+2. Windows x64 选择 EXE 或 MSI，Apple 芯片的 Mac 选择 DMG，Linux x64 选择 AppImage、deb 或 rpm。Linux 安装包使用 Ubuntu 24.04 构建，需要 glibc 2.39 或更高版本。已安装的用户也可以在应用内检查更新。
 3. 安装后打开 Dawnsight，选择本地视频即可开始播放和阅读。
 
-终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.2 沿用自 0.5.5 起的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
+终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.3 沿用自 0.5.5 起的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
 
 ## 项目状态
 
-`0.6.2` 优化了长视频定位、画面提问和窄窗口下的操作布局。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
+`0.6.3` 改进了字幕显示和问答的防剧透设置。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
 
 请以 [ROADMAP.md](ROADMAP.md) 了解阶段目标，以发布页和 [CHANGELOG.md](CHANGELOG.md) 了解具体版本变化。
 
