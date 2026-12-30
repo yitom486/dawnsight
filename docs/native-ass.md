@@ -44,4 +44,23 @@ bun run check:licenses
 
 验收时，禁用系统字体扫描的测试应只读到一个附件字体并能解析其字形。内嵌与外挂脚本在首帧应产生相同的位图，移动、重叠及绘图测试均应通过。反复切换 ASS 与 SRT 不得复用前一轨道的确认状态。像素检查应只改变视频画面指定区域，允许每个颜色通道相差 1，清除后读回应与原图完全一致。
 
+## 中日韩字体集合与非 ASCII 路径
+
+在 Linux 上安装 Noto Sans CJK 后，从仓库根目录运行以下附加测试。容器只有一个 TTC 附件和一个普通文本附件。禁用系统字体扫描的检查应能选中四个不同字面并找到对应字形。随后通过播放器加载混排字幕，比较内嵌轨与外挂脚本产生的位图。
+
+```bash
+set -eu
+export DAWNSIGHT_CJK_DIR="$(mktemp -d)"
+D=crates/dawnsight-player/tests/fixtures
+TTC="${TTC:-/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}"
+sed -e 's/DejaVu Sans/Noto Sans CJK SC/' -e 's/First, line/杭州，字幕測試/' -e 's/Second/東京駅・한국어/' \
+  "$D/native.ass" >"$DAWNSIGHT_CJK_DIR/多言語.ass"
+ffmpeg -hide_banner -v error -nostdin -n -i "$D/seek.webm" \
+  -i "$DAWNSIGHT_CJK_DIR/多言語.ass" -i "$D/seek.srt" \
+  -map 0:v -map 1:s -map 2:s -c copy \
+  -attach "$TTC" -metadata:s:t:0 mimetype=font/collection -metadata:s:t:0 filename=movie.ttc \
+  -attach Cargo.toml -metadata:s:t:1 mimetype=text/plain "$DAWNSIGHT_CJK_DIR/多言語.mkv"
+cargo test --locked -p dawnsight-player --test native_ass -- --ignored
+```
+
 真机补测建议在 Windows、Linux 和 macOS 分别检查窗口缩放、全屏黑边、高 DPI、暂停切轨、正负延迟、变速、连续拖动与跨集回看。使用含中日文、繁体字、字体集合和卡拉 OK 的授权样本核对缺字与特效。自动化无窗口测试不覆盖系统窗口合成、真实声卡、不同显卡驱动或所有字体组合。

@@ -164,7 +164,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderP
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(if format.is_srgb() {
+            entry_point: Some(if super::format_is_srgb(format) {
                 "linear_rgb"
             } else {
                 "display_rgb"
