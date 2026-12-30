@@ -106,7 +106,7 @@ jobs:
 
   package:
     name: Package (${{ inputs.platform }})
-    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-latest' || 'ubuntu-24.04' }}
     env:
       WARM_RELEASE_CACHE: ${{ inputs.warm_cache }}
     steps:
@@ -127,7 +127,7 @@ jobs:
         id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-release-${{ inputs.platform }}-${{ runner.arch }}
+          prefix-key: v1-release-${{ inputs.platform == 'linux' && 'linux-ubuntu24' || inputs.platform }}-${{ runner.arch }}
           shared-key: release-build
           key: ${{ hashFiles('apps/desktop/src-tauri/native/**/VERSION', '.github/actions/setup-native-tools/action.yml') }}
           cache-bin: 'false'
@@ -177,6 +177,18 @@ jobs:
           # emits .sig files next to the installers for the updater endpoints.
           # Linux builds run verbose so a linuxdeploy failure shows its cause.
           args: ${{ inputs.platform == 'linux' && '--verbose ' || '' }}--config {"bundle":{"createUpdaterArtifacts":true}} -- --locked
+
+      - name: Check Linux installer glibc requirements
+        if: env.WARM_RELEASE_CACHE != 'true' && inputs.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          bundle="$GITHUB_WORKSPACE/target/release/bundle"
+          (cd "$work" && "$bundle"/appimage/*.AppImage --appimage-extract >/dev/null)
+          dpkg-deb -x "$bundle"/deb/*.deb "$work/deb"
+          python3 .github/scripts/check-linux-glibc.py "$work/squashfs-root" "$work/deb"
 
       - name: Repack macOS updater tarball with rsyncable gzip
         if: env.WARM_RELEASE_CACHE != 'true' && inputs.platform == 'macos'

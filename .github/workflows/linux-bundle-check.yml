@@ -25,7 +25,7 @@ concurrency:
 jobs:
   bundle:
     name: Linux AppImage + deb
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +38,7 @@ jobs:
       - name: Restore release dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-release-linux-${{ runner.arch }}
+          prefix-key: v1-release-linux-ubuntu24-${{ runner.arch }}
           shared-key: release-build
           key: ${{ hashFiles('apps/desktop/src-tauri/native/**/VERSION', '.github/actions/setup-native-tools/action.yml') }}
           cache-bin: 'false'
@@ -100,6 +100,7 @@ jobs:
 
           check_bundle() {
             local label="$1" root="$2"
+            python3 .github/scripts/check-linux-glibc.py "$root"
             local mpvdir="$root/usr/lib/Dawnsight/mpv"
             echo "== $label"
             check_notice "$root" Apache-2.0.txt LICENSE
