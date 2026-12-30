@@ -218,3 +218,43 @@ fn font_work_survives_ticks_but_not_resize_clear_or_reselection() {
     state.pending = next(session(), req.size);
     assert!(!state.wants(&req));
 }
+
+#[test]
+fn drawing_only_sidecars_survive_selection_and_render_in_utf8_and_utf16() {
+    use crate::alhazen_backend::usable;
+    let script = include_str!("../../../tests/fixtures/native.ass")
+        .lines()
+        .filter(|line| !line.starts_with("Dialogue:") || line.contains(r"\p1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut le = vec![0xff, 0xfe];
+    let mut be = vec![0xfe, 0xff];
+    le.extend(script.encode_utf16().flat_map(u16::to_le_bytes));
+    be.extend(script.encode_utf16().flat_map(u16::to_be_bytes));
+    for (encoding, bytes) in [
+        ("UTF-8", script.into_bytes()),
+        ("UTF-16LE", le),
+        ("UTF-16BE", be),
+    ] {
+        let track = DisplaySubtitle::sidecar(bytes);
+        assert!(track.text().cues().is_empty());
+        assert!(usable(&track), "drawing rejected for {encoding}");
+        let req = Request {
+            session: Arc::new(Session {
+                track: Arc::new(track),
+                media: None,
+                delay: 0,
+                shown: Mutex::default(),
+            }),
+            size: (640, 360),
+            now: 3200,
+        };
+        let (_, Some(image)) = raster::render(&mut None, &req, &|| false).unwrap() else {
+            panic!("no drawing for {encoding}");
+        };
+        assert!(image.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+    }
+    assert!(!usable(&DisplaySubtitle::sidecar(
+        b"[Script Info]\n[Events]\n".to_vec()
+    )));
+}

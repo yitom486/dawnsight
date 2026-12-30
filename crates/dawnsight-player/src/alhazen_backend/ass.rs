@@ -27,7 +27,9 @@ pub(super) fn has_drawing(track: &DisplaySubtitle) -> bool {
             .any(|x| x.starts_with(b"\\p") && matches!(x[2], b'1'..=b'9'))
     };
     match raw {
-        AssInput::Script(bytes) => drawing(bytes),
+        // A drawing-only sidecar has no text cues. Check its decoded
+        // commands so the UTF-16 padding bytes do not hide the drawing.
+        AssInput::Script(bytes) => drawing(alhazen_core::subtitle::decode_text(bytes).as_bytes()),
         AssInput::Matroska(raw) => raw.packets.iter().any(|p| drawing(&p.packet.data)),
     }
 }
