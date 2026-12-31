@@ -16,7 +16,7 @@
 
 ## 交互卡片回归
 
-桌面端和共享聊天包使用 Montree Chat 0.6.0 与 GenUI 0.1.8。普通聊天中的卡片在围栏闭合后应用展示修复，例如把 `doughnut` 识别为环形图。修复保留原始对话，不改写公式和操作。桌面端从 `@yitom/genui-react/styles.css` 引入 Tailwind 扫描路径。
+桌面端和共享聊天包使用 Montree Chat 0.7.0 与 GenUI 0.1.9。普通聊天中的卡片在围栏闭合后应用展示修复，例如把 `doughnut` 识别为环形图。修复保留原始对话，不改写公式和操作。桌面端从 `@yitom/genui-react/styles.css` 引入 Tailwind 扫描路径。
 
 在 `genUiCatalog.test.tsx` 中用合成数据验证以下行为。
 

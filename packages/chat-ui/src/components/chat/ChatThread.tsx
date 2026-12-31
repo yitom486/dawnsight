@@ -18,8 +18,7 @@ import {
   type ChatScrollSnapshot,
   type InlineGenUiRenderProps,
 } from "@yitom/chat-ui";
-import { GenUiCard } from "@yitom/chat-ui/gen-ui";
-import { GenUiSource } from "@yitom/genui-react";
+import { InlineGenUiCard } from "@yitom/chat-ui/gen-ui";
 import { stripInlineGenUiForCopy, type ChatMessage } from "@yitom/chat-core";
 import { cn } from "@dawnsight/ui";
 
@@ -438,28 +437,14 @@ export const ChatThread = memo(function ChatThread({
               : undefined
           }
         >
-          <GenUiSource
-            cardId={props.cardId}
-            raw={props.raw}
-            closed={props.closed}
-            patches={props.patches}
+          <InlineGenUiCard
+            {...props}
             autoRepair
-          >
-            {(result) => (
-              <GenUiCard
-                result={result}
-                threadId={props.threadId}
-                streaming={!props.closed && props.streaming}
-                prompting={props.prompting}
-                onSubmit={props.onSubmit}
-                catalog={DAWNSIGHT_GEN_UI_CATALOG}
-                chrome={result.chrome ?? "minimal"}
-                zoomable={false}
-                strictComputed
-                onAction={(action, payload) => handleInlineGenUiAction(source, action, payload)}
-              />
-            )}
-          </GenUiSource>
+            catalog={DAWNSIGHT_GEN_UI_CATALOG}
+            zoomable={false}
+            strictComputed
+            onAction={(action, payload) => handleInlineGenUiAction(source, action, payload)}
+          />
         </DawnsightGenUiProvider>
       );
     },

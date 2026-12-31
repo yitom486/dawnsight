@@ -171,7 +171,7 @@ included these tools.
   [AOM](https://aomedia.googlesource.com/aom/) and [numactl](https://github.com/numactl/numactl).
   The build script records the platform packages and configure flags.
 
-## Turnforge 0.1.8, ACP Client 0.1.3, Agentpools 0.2.0, Montree Chat 0.6.0 and GenUI 0.1.8
+## Turnforge 0.1.8, ACP Client 0.1.3, Agentpools 0.2.0, Montree Chat 0.7.0 and GenUI 0.1.9
 
 MIT License
 

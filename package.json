@@ -4,8 +4,8 @@
   "packageManager": "bun@1.3.14",
   "workspaces": ["apps/desktop", "packages/contracts", "packages/query-keys", "packages/player-ui", "packages/transcript-ui", "packages/chat-ui", "packages/ui"],
   "overrides": {
-    "@yitom/genui-core": "0.1.8",
-    "@yitom/genui-react": "0.1.8"
+    "@yitom/genui-core": "0.1.9",
+    "@yitom/genui-react": "0.1.9"
   },
   "devDependencies": {
     "oxlint": "^1.81.0"
