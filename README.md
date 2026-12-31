@@ -1,8 +1,8 @@
 # Dawnsight — AI Video Reader
 
-> [下载 Dawnsight 0.6.4](https://github.com/yitom486/dawnsight/releases/tag/v0.6.4) · Windows x64 / macOS ARM64 / Linux x64
+> [下载 Dawnsight 0.6.5](https://github.com/yitom486/dawnsight/releases/tag/v0.6.5) · Windows x64 / Linux x64
 >
-> 聊天卡片会提示时间计算错误和数据省略情况。回看旧回答时，仍沿用提问时的播放位置与防剧透范围。
+> 聊天卡片在内容修正后可恢复已填选项，上翻聊天记录时会保留阅读位置。回看旧回答时，仍沿用提问时的播放位置与防剧透范围。
 
 Dawnsight 是一款桌面端 AI 视频阅读器。
 
@@ -82,14 +82,14 @@ Dawnsight 特别适合以下场景：
 ## 安装与开始使用
 
 1. 打开 [Dawnsight 最新正式版](https://github.com/yitom486/dawnsight/releases/latest)。
-2. Windows x64 选择 EXE 或 MSI，Apple 芯片的 Mac 选择 DMG，Linux x64 选择 AppImage、deb 或 rpm。Linux 安装包使用 Ubuntu 24.04 构建，需要 glibc 2.39 或更高版本。已安装的用户也可以在应用内检查更新。
+2. Windows x64 选择 EXE 或 MSI，Linux x64 选择 AppImage、deb 或 rpm。0.6.5 发布时没有通过完整验证的 macOS 安装包，Apple 芯片的 Mac 可使用 [0.6.4 的 DMG](https://github.com/yitom486/dawnsight/releases/tag/v0.6.4)。Linux 安装包使用 Ubuntu 24.04 构建，需要 glibc 2.39 或更高版本。已安装的用户也可以在应用内检查更新。
 3. 安装后打开 Dawnsight，选择本地视频即可开始播放和阅读。
 
-终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.4 沿用自 0.5.5 起的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
+终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.5 沿用自 0.5.5 起的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
 
 ## 项目状态
 
-`0.6.4` 改进了聊天卡片与视频定位，保留 [ASS 原始样式和 MKV 内嵌字体](docs/native-ass.md) 及六档防剧透设置。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
+`0.6.5` 改进了聊天卡片的输入恢复和流式展示，保留 [ASS 原始样式和 MKV 内嵌字体](docs/native-ass.md) 及六档防剧透设置。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
 
 请以 [ROADMAP.md](ROADMAP.md) 了解阶段目标，以发布页和 [CHANGELOG.md](CHANGELOG.md) 了解具体版本变化。
 
