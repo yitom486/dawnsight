@@ -472,16 +472,21 @@ function VideoMoment({ props, runtime }: GenUiComponentProps) {
 /**
  * 影视宿主扩展组件 `FrameStrip`：多帧/关键节点横排分镜条，点击任意节点跳播。
  */
-function FrameStrip({ props, runtime }: GenUiComponentProps) {
+function FrameStrip({ id, props, runtime }: GenUiComponentProps) {
   const { onAction } = useContext(DawnsightGenUiContext);
   const scope = runtime.resolvedState;
   const title = resolveText(props.title, scope);
   const spoilerLevel = resolveSpoilerLevel(props.spoilerLevel);
-  const rawFrames = Array.isArray(props.frames)
-    ? props.frames
-    : Array.isArray(props.items)
-      ? props.items
-      : [];
+  const field = Array.isArray(props.frames) ? "frames" : "items";
+  const rawFrames = props[field];
+  if (!Array.isArray(rawFrames)) return null;
+
+  // Match the SDK's escaped property path so one strip never borrows another's count.
+  const elementPath = /[.[\]"]/.test(id) ? `elements[${JSON.stringify(id)}]` : `elements.${id}`;
+  const limit = runtime.result.spec.truncations?.find(
+    (issue) => issue.code === "ARRAY_TRUNCATED" && issue.path === `${elementPath}.props.${field}`,
+  );
+  const inputCount = limit?.originalCount ?? rawFrames.length;
 
   const frames = rawFrames
     .slice(0, 12)
@@ -507,7 +512,7 @@ function FrameStrip({ props, runtime }: GenUiComponentProps) {
     })
     .filter((f): f is NonNullable<typeof f> => f !== null);
 
-  if (frames.length === 0) return null;
+  if (inputCount === 0) return null;
 
   const stripBody = (
     <div className="min-w-0 space-y-2" data-testid="dawnsight-gen-ui-frame-strip">
@@ -515,6 +520,11 @@ function FrameStrip({ props, runtime }: GenUiComponentProps) {
         <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Film className="size-3.5 text-primary" aria-hidden />
           <span>{title}</span>
+        </p>
+      ) : null}
+      {inputCount > frames.length ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          关键帧输入 {inputCount} 项，展示 {frames.length} 项
         </p>
       ) : null}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -633,6 +643,7 @@ export function DawnsightGenUiBlock({
       <GenUiCard
         result={result}
         catalog={DAWNSIGHT_GEN_UI_CATALOG}
+        strictComputed
         bare
         zoomable={false}
       />

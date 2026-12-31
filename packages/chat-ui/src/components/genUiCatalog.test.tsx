@@ -41,6 +41,127 @@ describe("Dawnsight GenUI video primitives (VideoMoment & FrameStrip)", () => {
     container.remove();
   });
 
+  async function renderCard(nodes: object[], streaming = false) {
+    const onAssistantAction = vi.fn<(action: AssistantAction) => void>();
+    const turn: ChatTurn = {
+      id: "review",
+      userText: "复盘本集",
+      answer: [
+        "```gen-ui",
+        ...nodes.map((node) => JSON.stringify(node)),
+        streaming ? "" : "```",
+      ].join("\n"),
+      status: streaming ? "streaming" : "done",
+      activities: [],
+      showActivities: false,
+    };
+    await act(async () => {
+      root.render(<ChatThread turns={[turn]} components={{ onAssistantAction }} />);
+    });
+    return onAssistantAction;
+  }
+
+  it("keeps invalid computed timestamps inert and enables replay after local correction", async () => {
+    const onAction = await renderCard([
+      { meta: { root: "panel" } },
+      { computed: { point: "30000 / (ready ? 2 : 0)" } },
+      { id: "panel", type: "Stack", children: ["toggle", "moment"] },
+      { id: "toggle", type: "Switch", props: { id: "ready", label: "启用" } },
+      { id: "moment", type: "VideoMoment", props: { label: "重逢", startMs: "{{point}}" } },
+    ]);
+    const moment = () => container.querySelector('[data-testid="dawnsight-gen-ui-video-moment"]');
+    expect(container.textContent).toContain("部分指标暂时无法计算");
+    expect(moment()?.textContent).toContain("重逢");
+    expect(moment()?.querySelector("button")).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    expect(container.textContent).not.toContain("部分指标暂时无法计算");
+    expect(moment()?.textContent).toContain("0:15");
+    expect(onAction).not.toHaveBeenCalled();
+    act(() => moment()!.querySelector("button")!.click());
+    expect(onAction).toHaveBeenCalledWith({ type: "seek", anchor: { startMs: 15000 } });
+  });
+
+  it("repairs chart rows while retaining original, loaded and displayed counts", async () => {
+    const rows = Array.from({ length: 600 }, (_, i) => ({ x: String(i), y: i }));
+    await renderCard([{ id: "plot", type: "Chart", props: { rows, chartType: "doughnut" } }]);
+    const chart = container.querySelector('[data-testid="gen-ui-chart"]');
+    expect(chart?.getAttribute("data-chart-type")).toBe("donut");
+    expect(container.textContent).toContain("输入 600 项，仅保留 500 项");
+    expect(container.textContent).toContain("仅显示前 40 条，原始输入 600 条");
+    expect(container.textContent).not.toContain("共 500 条");
+  });
+
+  it.each([["frames", 12], ["items", 13], ["frames", 501]] as const)(
+    "reports the actual frame strip size for %s with %i entries and permits an explicit zero",
+    async (field, count) => {
+      const frames = Array.from({ length: count }, (_, i) => ({ startMs: i * 1000 }));
+      const onAction = await renderCard([{ id: "shots", type: "FrameStrip", props: { [field]: frames } }]);
+      const strip = container.querySelector('[data-testid="dawnsight-gen-ui-frame-strip"]')!;
+      expect(strip.querySelectorAll("button")).toHaveLength(12);
+      if (count > 12) expect(strip.textContent).toContain(`输入 ${count} 项，展示 12 项`);
+      else expect(strip.querySelector('[role="status"]')).toBeNull();
+      expect(onAction).not.toHaveBeenCalled();
+      act(() => strip.querySelector("button")!.click());
+      expect(onAction).toHaveBeenCalledWith({ type: "seek", anchor: { startMs: 0 } });
+    },
+  );
+
+  it("keeps playback and note actions disabled until the video card closes", async () => {
+    const nodes = [
+      { meta: { root: "moment" } },
+      { id: "moment", type: "VideoMoment", props: { label: "开场", startMs: 0 } },
+    ];
+    const pending = await renderCard(nodes, true);
+    const moment = () => container.querySelector('[data-testid="dawnsight-gen-ui-video-moment"]')!;
+    expect(moment().closest("[inert]")).not.toBeNull();
+    const disabledStates = () => Array.from(moment().querySelectorAll("button"), (button) => button.disabled);
+    expect(disabledStates()).toEqual([true, true]);
+    expect(pending).not.toHaveBeenCalled();
+
+    const done = await renderCard(nodes);
+    expect(moment().closest("[inert]")).toBeNull();
+    expect(disabledStates()).toEqual([false, false]);
+    act(() => moment().querySelector("button")!.click());
+    expect(done).toHaveBeenCalledExactlyOnceWith({ type: "seek", anchor: { startMs: 0 } });
+  });
+
+  it("matches each strip's own truncation, including dotted IDs and invalid rows", async () => {
+    const shots = Array.from({ length: 502 }, (_, startMs) => ({ startMs }));
+    await renderCard([
+      { meta: { root: "panel" } },
+      { id: "panel", type: "Stack", children: ["one", "two.shots"] },
+      { id: "one", type: "FrameStrip", props: { frames: shots.slice(1) } },
+      { id: "two.shots", type: "FrameStrip", props: { items: [null, ...shots] } },
+    ]);
+    const [one, two] = container.querySelectorAll('[data-testid="dawnsight-gen-ui-frame-strip"]');
+    expect(one.textContent).toContain("输入 501 项，展示 12 项");
+    expect(two.textContent).toContain("输入 503 项，展示 11 项");
+  });
+
+  it("keeps the originating question on a replay action after a later turn", async () => {
+    const onTurnAction = vi.fn();
+    const first: ChatTurn = {
+      id: "first",
+      anchorMs: 18000,
+      userText: "刚刚发生了什么？",
+      answer: [
+        "```gen-ui",
+        JSON.stringify({ id: "moment", type: "VideoMoment", props: { startMs: 15000 } }),
+        "```",
+      ].join("\n"),
+      status: "done",
+      activities: [],
+      showActivities: false,
+    };
+    const second = { ...first, id: "later", anchorMs: 90000, answer: "新的回答" };
+    await act(async () => {
+      root.render(<ChatThread turns={[first, second]} components={{ onTurnAction }} />);
+    });
+    const seek = container.querySelector<HTMLButtonElement>('[data-testid="dawnsight-gen-ui-video-moment"] button');
+    act(() => seek!.click());
+    expect(onTurnAction).toHaveBeenCalledExactlyOnceWith({ type: "seek", anchor: { startMs: 15000 } }, first);
+  });
+
   it("only the optional guides carry examples, and both render as inline cards", async () => {
     expect(guidance).toContain("dawnsight_get_display_guide");
     expect(guidance).not.toMatch(/```|Timeline|VideoMoment|FrameStrip/);

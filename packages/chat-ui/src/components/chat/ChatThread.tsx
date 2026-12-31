@@ -12,13 +12,14 @@ import {
 } from "react";
 import {
   ChatMessageList,
-  InlineGenUiCard,
   type ChatMarkdownRenderProps,
   type ChatMarkdownTheme,
   type ChatMessageListHandle,
   type ChatScrollSnapshot,
   type InlineGenUiRenderProps,
 } from "@yitom/chat-ui";
+import { GenUiCard } from "@yitom/chat-ui/gen-ui";
+import { GenUiSource } from "@yitom/genui-react";
 import { stripInlineGenUiForCopy, type ChatMessage } from "@yitom/chat-core";
 import { cn } from "@dawnsight/ui";
 
@@ -429,22 +430,38 @@ export const ChatThread = memo(function ChatThread({
       const message = /^inline-gen-ui-(.+)-\d+$/.exec(props.cardId);
       const source = message ? findTurnByMessageId(message[1]) : undefined;
       return (
-      <DawnsightGenUiProvider
-        onAction={onAssistantAction && ((action) => onAssistantAction(action, source))}
-        renderMarkdown={
-          hostMarkdown
-            ? (markdown) => hostMarkdown(markdown, { streaming: props.streaming })
-            : undefined
-        }
-      >
-        <InlineGenUiCard
-          {...props}
-          catalog={DAWNSIGHT_GEN_UI_CATALOG}
-          zoomable={false}
-          onAction={(action, payload) => handleInlineGenUiAction(source, action, payload)}
-        />
-      </DawnsightGenUiProvider>
-    );
+        <DawnsightGenUiProvider
+          onAction={onAssistantAction && ((action) => onAssistantAction(action, source))}
+          renderMarkdown={
+            hostMarkdown
+              ? (markdown) => hostMarkdown(markdown, { streaming: props.streaming })
+              : undefined
+          }
+        >
+          <GenUiSource
+            cardId={props.cardId}
+            raw={props.raw}
+            closed={props.closed}
+            patches={props.patches}
+            autoRepair
+          >
+            {(result) => (
+              <GenUiCard
+                result={result}
+                threadId={props.threadId}
+                streaming={!props.closed && props.streaming}
+                prompting={props.prompting}
+                onSubmit={props.onSubmit}
+                catalog={DAWNSIGHT_GEN_UI_CATALOG}
+                chrome={result.chrome ?? "minimal"}
+                zoomable={false}
+                strictComputed
+                onAction={(action, payload) => handleInlineGenUiAction(source, action, payload)}
+              />
+            )}
+          </GenUiSource>
+        </DawnsightGenUiProvider>
+      );
     },
     [findTurnByMessageId, handleInlineGenUiAction, hostMarkdown, onAssistantAction],
   );
