@@ -9,10 +9,36 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/61a26238c5e98d27111994c2acfde4fc4c0d75e9) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
+0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/716bd03892ac001119db8a31a598f194e1b3672f) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
+This fork adds native AC-3 and E-AC-3 decoding, audio track and decoder fallback, and default audio device recovery.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.
+
+AC-3 and E-AC-3 decoding uses [oxideav-ac3 0.0.15](https://crates.io/crates/oxideav-ac3/0.0.15)
+and [oxideav-core 0.3.0](https://crates.io/crates/oxideav-core/0.3.0) under the MIT license.
+
+> MIT License
+>
+> Copyright (c) 2026 Karpelès Lab Inc.
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
 
 The native AVC and HEVC software decoders use the following Rust libraries.
 

@@ -23,7 +23,7 @@ dirs-sys = { path = "vendor/dirs-sys" }
 dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
-alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "61a26238c5e98d27111994c2acfde4fc4c0d75e9", default-features = false, features = ["native-h26x"] }
+alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "716bd03892ac001119db8a31a598f194e1b3672f", default-features = false, features = ["native-h26x", "native-ac3"] }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }
@@ -56,6 +56,10 @@ opt-level = 2
 # NVDEC also prepares planar YUV frames on the CPU during accurate seeks.
 [profile.dev.package.alhazen-core]
 opt-level = 3
+
+# Keep multichannel software decoding ahead of the audio clock in dev builds.
+[profile.dev.package.oxideav-ac3]
+opt-level = 2
 
 # Colour conversion and Lanczos resizing run on every selected full-size frame.
 [profile.dev.package.yuv]

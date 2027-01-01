@@ -903,6 +903,90 @@ mod tests {
 mod audio_tests {
     use super::*;
     const DUAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dual-audio.mkv");
+    const EAC3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/eac3_51.mkv");
+
+    fn check_stereo(path: &str, targets: &[u64], video: bool) {
+        let output = alhazen_core::audio::NullOutput::new(48_000, 2);
+        let (backend, frames) =
+            AlhazenBackend::with_audio_output(AudioOutputConfig::Null(output.clone()));
+        backend.open_source_inner(path, false, None).unwrap();
+        let player = backend.current_player().unwrap();
+        assert!(player.has_audio());
+        assert_eq!(player.has_video(), video);
+        let selected = player.selected_audio_track().unwrap();
+        for (i, &ms) in targets.iter().enumerate() {
+            backend.pause().unwrap();
+            backend.set_rate(if i == 1 { 1.5 } else { 1.0 }).unwrap();
+            backend.seek_ms(ms).unwrap();
+            backend.play().unwrap();
+            let start = std::time::Instant::now();
+            let mut peak = [0.0f32; 2];
+            let mut picture = false;
+            loop {
+                picture |= frames
+                    .current_frame()
+                    .is_some_and(|frame| frame.pts().as_millis().abs_diff(ms.into()) < 500);
+                for [left, right] in output.pull(480).as_chunks::<2>().0 {
+                    assert!(left.is_finite() && right.is_finite());
+                    peak[0] = peak[0].max(left.abs());
+                    peak[1] = peak[1].max(right.abs());
+                }
+                let position = backend.position_ms().unwrap();
+                if position >= ms + 200 && peak.iter().all(|p| *p > 0.0001) && (!video || picture) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "target {ms}, position {position}, peaks {peak:?}, picture {picture}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(player.selected_audio_track(), Some(selected));
+        }
+    }
+
+    #[test]
+    fn eac3_surround_reaches_stereo_after_rate_changes_and_seeks() {
+        check_stereo(EAC3, &[0, 1000, 250], false);
+    }
+
+    #[test]
+    #[ignore = "set DAWNSIGHT_EAC3_VIDEO to a local video with at least 65 seconds of audio"]
+    fn local_eac3_video_seeks_with_sound() {
+        let path = std::env::var("DAWNSIGHT_EAC3_VIDEO").unwrap();
+        check_stereo(&path, &[0, 60_000, 30_000], true);
+    }
+
+    #[test]
+    #[ignore = "briefly plays DAWNSIGHT_EAC3_VIDEO on the default audio device"]
+    fn local_eac3_device_clock_advances() {
+        let path = std::env::var("DAWNSIGHT_EAC3_VIDEO").unwrap();
+        let (backend, frames) = AlhazenBackend::with_audio_output(AudioOutputConfig::Default);
+        backend.set_volume(5.0).unwrap();
+        backend
+            .open_source_inner(&path, false, Some(50_000))
+            .unwrap();
+        let player = backend.current_player().unwrap();
+        assert!(player.has_audio() && player.has_video());
+        backend.play().unwrap();
+        let start = std::time::Instant::now();
+        let mut picture = false;
+        loop {
+            picture |= frames.current_frame().is_some();
+            assert!(player.has_audio(), "{}", player.debug_snapshot());
+            if picture && backend.position_ms().unwrap() >= 50_500 {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{}",
+                player.debug_snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        backend.pause().unwrap();
+        eprintln!("{}", player.debug_snapshot());
+    }
 
     #[test]
     fn switching_audio_preserves_subtitles_and_replay_selection() {

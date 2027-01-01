@@ -21,6 +21,8 @@
 
 ## 其他样片
 
+- `eac3_51.mkv` 来自 [Alhazen 测试集](https://github.com/yitom486/alhazen-core/blob/61a26238c5e98d27111994c2acfde4fc4c0d75e9/tests/fixtures/eac3_51.mkv)，采用 Apache-2.0，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。它包含六个不同频率的合成测试音。播放测试验证变速和前后跳转后双声道均有输出。
+
 - `h264_10bit.mkv`（H.264 High 10）与 `hevc_10bit.mp4`（HEVC Main 10）均为 320 × 240、每秒 30 帧的 1 秒无声测试图。播放测试检查暂停状态下的首帧、前跳和回退，离线测试还使用 HEVC 样片验证末帧。两份文件原样取自 [Alhazen 测试集](https://github.com/yitom486/alhazen-core/tree/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b/tests/fixtures)，遵循 Apache-2.0，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。
 - `tracks.mkv` 与 `tracks.mp4` 的序号 1 和 2 在前一秒分别显示 First 和 Second。MKV 另含位图轨，用来验证选错轨时原先的字幕仍在。
 - `seek.webm` 时长 2 秒，配套 SRT、WebVTT 和 ASS。选择 `seek.srt` 后，1.30 秒显示两句，1.50 秒只剩一句，0.75 秒没有字幕。

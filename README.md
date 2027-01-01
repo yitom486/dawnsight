@@ -111,7 +111,13 @@ bun run tauri dev
 
 ### Alhazen 播放内核
 
-工作区统一锁定 [Alhazen 61a2623](https://github.com/yitom486/alhazen-core/commit/61a26238c5e98d27111994c2acfde4fc4c0d75e9)。首次构建时 Cargo 会获取该提交。内嵌文本字幕、音轨切换和以下测试均无需本地源码覆盖。
+工作区固定使用 [Alhazen 716bd03](https://github.com/yitom486/alhazen-core/commit/716bd03892ac001119db8a31a598f194e1b3672f)，需要 Rust 1.95 或更新版本。Cargo 首次构建会自动拉取该提交，无需另行克隆播放内核。
+
+平台不支持 AC-3 或 E-AC-3 时，由内置 Rust 解码器处理。打开文件时优先选择可播放的默认音轨。播放中连续三次解码出错，会在同一音轨尝试下一个解码器。输出设备失效后，播放器尝试重新打开能接受当前采样率和声道数的默认设备。无法恢复时，视频仍会继续播放。
+
+音频兼容范围、回归命令和后续格式的验证结果见[原生音频说明](docs/native-audio.md)。
+
+`cargo test --locked -p dawnsight-player --lib audio_tests` 使用合成音频验证双声道输出、变速和跳转。若要验证本地视频，将 `DAWNSIGHT_EAC3_VIDEO` 设为包含 E-AC-3 音轨且至少 65 秒的视频路径，再运行 `cargo test --locked -p dawnsight-player --lib local_eac3 -- --ignored --test-threads=1`。其中一项测试会通过默认设备短暂播放，播放器音量为 5%。
 
 本地 MKV 缺少 Cues 索引时，播放器会在跳转时记录已验证的关键帧位置。第一次跳到尚未扫描的位置，仍需读取沿途各个数据块的头部。MP4 在首次跳转时建立视频关键帧索引。对于有时间戳索引的 H.264 和 HEVC 视频，原生软解和 NVDEC 会保留解码所需的参考帧，跳过目标画面之前不需要的图像转换或显存读回。
 

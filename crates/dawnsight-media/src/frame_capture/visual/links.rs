@@ -53,8 +53,9 @@ fn features(rgb: &Frame) -> Vec<Feature> {
                 let mut sum = 0;
                 for i in [center - WIDTH, center, center + WIDTH] {
                     for j in i - 1..=i + 1 {
-                        for c in 0..3 {
-                            sum += u32::from(pixels[j - stride][c].abs_diff(pixels[j + stride][c]));
+                        for (left, right) in pixels[j - stride].into_iter().zip(pixels[j + stride])
+                        {
+                            sum += u32::from(left.abs_diff(right));
                         }
                     }
                 }

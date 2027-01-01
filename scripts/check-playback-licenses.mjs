@@ -67,18 +67,29 @@ checkProblems();
 const target = process.argv[2];
 const tree = execFileSync("cargo", [
   "tree", "--locked", "--workspace", "--edges", "normal,build,dev",
-  "--prefix", "none", "--format", "{p}|{l}", ...(target ? ["--target", target] : []),
+  "--prefix", "none", "--format", "{p}|{l}|{f}", ...(target ? ["--target", target] : []),
 ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
 const crates = new Set(
   tree.trim().split(/\r?\n/).filter(Boolean).map((line) => line.replace(/ \(\*\)$/, "")),
 );
-if (!crates.size) problems.add("Cargo produced an empty dependency tree");
+const required = new Set(["alhazen-core", "oxideav-ac3"]);
 for (const line of crates) {
-  const [pkg, license] = line.split("|");
+  const [pkg, license, enabled] = line.split("|");
+  const name = pkg.split(" ")[0];
+  required.delete(name);
+  if (name === "alhazen-core") {
+    const features = new Set(enabled.split(","));
+    if (!features.has("native-ac3")) problems.add("Alhazen native-ac3 is disabled");
+    if (features.has("ffmpeg-cli")) problems.add("Alhazen ffmpeg-cli must stay disabled");
+  }
+  if ((name === "oxideav-ac3" || name === "oxideav-core") && license !== "MIT") {
+    problems.add(pkg + " no longer matches the MIT notice");
+  }
   if (review.test(license) || (!license && !pkg.startsWith("dawnsight-"))) {
     problems.add(pkg + " needs license review (" + (license || "unspecified") + ")");
   }
 }
+for (const name of required) problems.add("Missing playback dependency " + name);
 checkProblems();
 console.log("Checked both lockfiles, " + crates.size + " Cargo packages (" + (target || "host") +
   ") and " + installed.size + " installed Bun packages (host).");
