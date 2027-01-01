@@ -1215,7 +1215,8 @@ dependencies = [
 [[package]]
 name = "dawnsight-engine"
 version = "0.1.0"
-source = "git+https://github.com/yitom486/alhazen-core?rev=645b61273e2a5203e19a26c362215a2eb7df38ff#645b61273e2a5203e19a26c362215a2eb7df38ff"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aa6613543f58d0a5b169d4d2fabb7ecca7fccac88328642e3aafa2f36a52fab"
 dependencies = [
  "aes",
  "alac",

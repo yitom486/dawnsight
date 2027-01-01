@@ -2,7 +2,7 @@
 
 ## 当前构建
 
-工作区固定引用 [dawnsight-engine 0.1.0 的 Git 提交](https://github.com/yitom486/alhazen-core/commit/645b61273e2a5203e19a26c362215a2eb7df38ff)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
+工作区从 crates.io 精确引用 [dawnsight-engine 0.1.0](https://crates.io/crates/dawnsight-engine/0.1.0)，对应[引擎提交 645b612](https://github.com/yitom486/alhazen-core/commit/645b61273e2a5203e19a26c362215a2eb7df38ff)。Cargo 按 Cargo.lock 校验下载的包，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
 
 | 情况 | 播放行为 |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 `dawnsight-engine` 是基于 Alhazen 的独立包。Dawnsight 在根目录 `Cargo.toml` 中使用 `alhazen-core` 作为依赖别名，保留各模块的 `alhazen_core` 导入。编译优化和许可证检查按真实包名 `dawnsight-engine` 匹配。其他项目直接依赖新包时使用 `dawnsight_engine` 导入。
 
-首次公开发行前，保留工作区中的 `git`、`rev` 和精确版本。确认同版本已在 crates.io 上架并核对源码后，移除 `git` 和 `rev`，保留 `package`、版本与功能列表，更新锁文件并重跑以下验证。发布步骤见[引擎发行文档](https://github.com/yitom486/alhazen-core/blob/645b61273e2a5203e19a26c362215a2eb7df38ff/RELEASING.md)。
+升级时先核对 crates.io 上的版本、对应提交和许可，再更新工作区的精确版本与锁文件，保留依赖别名和功能列表，并重跑以下验证。发布步骤见[引擎发行文档](https://github.com/yitom486/alhazen-core/blob/645b61273e2a5203e19a26c362215a2eb7df38ff/RELEASING.md)。
 
 ## 验证
 
