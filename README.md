@@ -1,6 +1,6 @@
 # Dawnsight — AI Video Reader
 
-> [下载 Dawnsight 0.6.5](https://github.com/yitom486/dawnsight/releases/tag/v0.6.5) · Windows x64 / Linux x64
+> [下载 Dawnsight 0.6.6](https://github.com/yitom486/dawnsight/releases/tag/v0.6.6) · Windows x64 / Linux x64
 >
 > 聊天卡片在内容修正后可恢复已填选项，上翻聊天记录时会保留阅读位置。回看旧回答时，仍沿用提问时的播放位置与防剧透范围。
 
@@ -20,7 +20,7 @@ Dawnsight 的基础体验以本地为主：播放、字幕、离线检索和笔�
 
 ### 像阅读一样观看视频
 
-- 使用 Alhazen 原生播放，支持暂停、跳转、调速、音量和外挂文本字幕。支持切换内嵌文本字幕与音轨。
+- 使用基于 Alhazen 的 [dawnsight-engine](https://crates.io/crates/dawnsight-engine) 原生播放，支持暂停、跳转、调速、音量和外挂文本字幕。支持切换内嵌文本字幕与音轨。
 - 在观影、阅读和 AI 对话之间切换。宽窗口可以并排查看视频、文稿和对话。在时间轴中搜索台词、浏览章节和笔记，点选结果即可跳转。
 - 播放、进度和音量保持在同一行，拖动分隔条时播放栏会随视频区域宽度调整。
 - 在支持画面下置的窗口播放本地视频时，悬停或拖动进度条可预览最多五张画面。默认只预览正片位置及以前的画面，预览不会增加已看记录。需要查看后续内容时可在时间轴中打开「显示后续」。
@@ -82,14 +82,16 @@ Dawnsight 特别适合以下场景：
 ## 安装与开始使用
 
 1. 打开 [Dawnsight 最新正式版](https://github.com/yitom486/dawnsight/releases/latest)。
-2. Windows x64 选择 EXE 或 MSI，Linux x64 选择 AppImage、deb 或 rpm。0.6.5 发布时没有通过完整验证的 macOS 安装包，Apple 芯片的 Mac 可使用 [0.6.4 的 DMG](https://github.com/yitom486/dawnsight/releases/tag/v0.6.4)。Linux 安装包使用 Ubuntu 24.04 构建，需要 glibc 2.39 或更高版本。已安装的用户也可以在应用内检查更新。
+2. Windows x64 选择 EXE 或 MSI，Linux x64 选择 AppImage、deb 或 rpm。0.6.6 发布时没有通过完整验证的 macOS 安装包，Apple 芯片的 Mac 可使用 [0.6.4 的 DMG](https://github.com/yitom486/dawnsight/releases/tag/v0.6.4)。Linux 安装包使用 Ubuntu 24.04 构建，需要 glibc 2.39 或更高版本。已安装的用户也可以在应用内检查更新。
 3. 安装后打开 Dawnsight，选择本地视频即可开始播放和阅读。
 
-终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.5 沿用自 0.5.5 起的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
+终端用户不需要安装 Bun、Node、pnpm、Rust 或 Whisper，就可以播放视频、阅读字幕和记录笔记。可选的 AI、在线视频和语音转写能力会在使用时单独检查相应配置。0.6.6 沿用自 0.5.5 起的 SQLite 架构版本 12。从 0.5.1 或更早版本升级时，如需保留回退可能，请先退出旧版应用并备份媒体库数据。
 
 ## 项目状态
 
-`0.6.5` 改进了聊天卡片的输入恢复和流式展示，保留 [ASS 原始样式和 MKV 内嵌字体](docs/native-ass.md) 及六档防剧透设置。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
+`0.6.6` 内置 AC-3、E-AC-3 和 ALAC 解码，支持播放 MKV 中的 DTS 核心音轨。如果默认 TrueHD 音轨无法解码，播放器会尝试其他可播放的音轨。只有 TrueHD 音轨的影片仍可能无声。
+
+应用支持 [ASS 原始样式和 MKV 内嵌字体](docs/native-ass.md) 及六档防剧透设置。网盘、WebDAV 与云端 NAS 播放计划在 `0.7.0` 推进。
 
 请以 [ROADMAP.md](ROADMAP.md) 了解阶段目标，以发布页和 [CHANGELOG.md](CHANGELOG.md) 了解具体版本变化。
 
