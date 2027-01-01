@@ -35,6 +35,7 @@
 | [0.6.3](https://github.com/yitom486/dawnsight/releases/tag/v0.6.3) | 已发布 | 原生 ASS 字幕、MKV 内嵌字体按需加载、字幕同步与六档问答防剧透范围 |
 | [0.6.4](https://github.com/yitom486/dawnsight/releases/tag/v0.6.4) | 已发布 | 聊天卡片时间校验、关键帧与图表展示范围、旧图表兼容 |
 | [0.6.5](https://github.com/yitom486/dawnsight/releases/tag/v0.6.5) | 已发布（Windows、Linux） | 聊天卡片输入恢复、历史阅读位置与流式渲染 |
+| 0.6.6 | 发布候选 | 升级 dawnsight-engine 0.1.0，修复部分影片无声、兼容音轨选择与音频设备恢复 |
 | **0.7.0** | 计划中 | 网盘、WebDAV 与云端 NAS 播放 |
 
 跨集回看限于身份、字幕和已看区间均可核验的本地剧集。用户点选引用后才开始播放。
