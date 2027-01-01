@@ -74,7 +74,7 @@ function checkCargo(experimental) {
   const crates = new Set(
     tree.trim().split(/\r?\n/).filter(Boolean).map((line) => line.replace(/ \(\*\)$/, "")),
   );
-  const required = new Set(["alhazen-core", "oxideav-ac3", "alac", "oxideav-dts"]);
+  const required = new Set(["dawnsight-engine", "oxideav-ac3", "alac", "oxideav-dts"]);
   if (experimental) {
     required.add("truehd");
     required.add("oamd");
@@ -84,14 +84,17 @@ function checkCargo(experimental) {
     const name = pkg.split(" ")[0];
     required.delete(name);
     if (name === "alhazen-core") {
+      problems.add("Unexpected upstream alhazen-core alongside the Dawnsight engine");
+    }
+    if (name === "dawnsight-engine") {
       const features = new Set(enabled.split(","));
       for (const feature of ["native-ac3", "native-alac", "native-dts"]) {
-        if (!features.has(feature)) problems.add("Alhazen " + feature + " is disabled");
+        if (!features.has(feature)) problems.add("dawnsight-engine " + feature + " is disabled");
       }
       if (features.has("native-truehd") !== experimental) {
         problems.add("TrueHD must be opt-in through dawnsight-app/experimental-truehd");
       }
-      if (features.has("ffmpeg-cli")) problems.add("Alhazen ffmpeg-cli must stay disabled");
+      if (features.has("ffmpeg-cli")) problems.add("dawnsight-engine ffmpeg-cli must stay disabled");
     }
     if (name === "truehd" || name === "oamd") {
       if (!experimental) problems.add(pkg + " in default build");

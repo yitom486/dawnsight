@@ -23,7 +23,8 @@ dirs-sys = { path = "vendor/dirs-sys" }
 dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
-alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "86c882a3db0a0f6fc65c23721899b475cde921bf", default-features = false, features = ["native-h26x", "native-ac3", "native-alac", "native-dts"] }
+# Keep the existing Rust import path while using our independently versioned fork.
+alhazen-core = { package = "dawnsight-engine", version = "=0.1.0", git = "https://github.com/yitom486/alhazen-core", rev = "645b61273e2a5203e19a26c362215a2eb7df38ff", default-features = false, features = ["native-h26x", "native-ac3", "native-alac", "native-dts"] }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }
@@ -54,7 +55,7 @@ opt-level = 2
 opt-level = 2
 
 # NVDEC also prepares planar YUV frames on the CPU during accurate seeks.
-[profile.dev.package.alhazen-core]
+[profile.dev.package.dawnsight-engine]
 opt-level = 3
 
 # Keep multichannel software decoding ahead of the audio clock in dev builds.

@@ -127,54 +127,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "498a34d3cad5f3b23cc217ab489424ebcfffed186e30ad5ac02624e50df2c2b8"
 
 [[package]]
-name = "alhazen-core"
-version = "0.9.2"
-source = "git+https://github.com/yitom486/alhazen-core?rev=86c882a3db0a0f6fc65c23721899b475cde921bf#86c882a3db0a0f6fc65c23721899b475cde921bf"
-dependencies = [
- "aes",
- "alac",
- "cbc",
- "chardetng",
- "claxon",
- "cpal",
- "crossbeam-channel",
- "encoding_rs",
- "fast_image_resize",
- "lewton",
- "libc",
- "libloading 0.9.1",
- "log",
- "objc2-audio-toolbox",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-video-toolbox",
- "opus-pure",
- "oxideav-ac3",
- "oxideav-core 0.3.0",
- "oxideav-dts",
- "oxideav-prores",
- "oximedia-codec",
- "rav1d",
- "rayon",
- "re_mp4",
- "rtrb",
- "rubato",
- "rust_h264",
- "rusty_aac",
- "rusty_h265",
- "rusty_mp3",
- "thiserror 2.0.21",
- "truehd",
- "ureq",
- "url",
- "vp9-mt",
- "windows 0.62.2",
- "yuv",
-]
-
-[[package]]
 name = "alloc-no-stdlib"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1191,7 +1143,6 @@ name = "dawnsight-app"
 version = "0.6.5"
 dependencies = [
  "agentpools",
- "alhazen-core",
  "ash",
  "base64 0.22.1",
  "bytemuck",
@@ -1200,6 +1151,7 @@ dependencies = [
  "dawnsight-ai",
  "dawnsight-asr",
  "dawnsight-core",
+ "dawnsight-engine",
  "dawnsight-library",
  "dawnsight-mcp",
  "dawnsight-media",
@@ -1261,6 +1213,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "dawnsight-engine"
+version = "0.1.0"
+source = "git+https://github.com/yitom486/alhazen-core?rev=645b61273e2a5203e19a26c362215a2eb7df38ff#645b61273e2a5203e19a26c362215a2eb7df38ff"
+dependencies = [
+ "aes",
+ "alac",
+ "cbc",
+ "chardetng",
+ "claxon",
+ "cpal",
+ "crossbeam-channel",
+ "encoding_rs",
+ "fast_image_resize",
+ "lewton",
+ "libc",
+ "libloading 0.9.1",
+ "log",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-video-toolbox",
+ "opus-pure",
+ "oxideav-ac3",
+ "oxideav-core 0.3.0",
+ "oxideav-dts",
+ "oxideav-prores",
+ "oximedia-codec",
+ "rav1d",
+ "rayon",
+ "re_mp4",
+ "rtrb",
+ "rubato",
+ "rust_h264",
+ "rusty_aac",
+ "rusty_h265",
+ "rusty_mp3",
+ "thiserror 2.0.21",
+ "truehd",
+ "ureq",
+ "url",
+ "vp9-mt",
+ "windows 0.62.2",
+ "yuv",
+]
+
+[[package]]
 name = "dawnsight-library"
 version = "0.4.0"
 dependencies = [
@@ -1301,7 +1301,7 @@ dependencies = [
 name = "dawnsight-media"
 version = "0.4.0"
 dependencies = [
- "alhazen-core",
+ "dawnsight-engine",
  "fast_image_resize",
  "png 0.17.16",
  "serde",
@@ -1327,8 +1327,8 @@ dependencies = [
 name = "dawnsight-player"
 version = "0.4.0"
 dependencies = [
- "alhazen-core",
  "dawnsight-core",
+ "dawnsight-engine",
  "dawnsight-media",
  "serde",
  "serde_json",
@@ -1342,7 +1342,7 @@ dependencies = [
 name = "dawnsight-subtitle"
 version = "0.4.0"
 dependencies = [
- "alhazen-core",
+ "dawnsight-engine",
  "dawnsight-media",
  "serde",
  "tracing",

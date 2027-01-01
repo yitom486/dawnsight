@@ -1,6 +1,6 @@
 # dawnsight-player
 
-`dawnsight-player` 是 Dawnsight 的原生多媒体播放核心领域库。它基于自主演进的 Apache-2.0 播放内核 `alhazen-core` 驱动硬件与纯 Rust 解码，维护高内聚的播放状态机、观看区间追踪、同集/跨集回看队列与快照流，并向桌面端 GPU Underlay 渲染线程提供帧源（`AlhazenFrameSource`）。
+`dawnsight-player` 是 Dawnsight 的原生多媒体播放核心领域库。它基于自主演进的 Apache-2.0 播放内核 `dawnsight-engine`（工作区别名 `alhazen-core`） 驱动硬件与纯 Rust 解码，维护高内聚的播放状态机、观看区间追踪、同集/跨集回看队列与快照流，并向桌面端 GPU Underlay 渲染线程提供帧源（`AlhazenFrameSource`）。
 
 ---
 
@@ -16,7 +16,7 @@
  [dawnsight-player] ──(PlayerService 状态机 + 回看队列 + 观看区间)
         │
         ▼
- [alhazen_backend] ──► alhazen-core (纯 Rust + OS GPU 硬解，零 libmpv 依赖)
+ [alhazen_backend] ──► dawnsight-engine (纯 Rust + OS GPU 硬解，零 libmpv 依赖)
 ```
 
 - **职责**：

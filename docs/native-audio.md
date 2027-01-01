@@ -2,7 +2,7 @@
 
 ## 当前构建
 
-工作区固定引用 [Dawnsight 的 Alhazen 分支提交](https://github.com/yitom486/alhazen-core/commit/86c882a3db0a0f6fc65c23721899b475cde921bf)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
+工作区固定引用 [dawnsight-engine 0.1.0 的 Git 提交](https://github.com/yitom486/alhazen-core/commit/645b61273e2a5203e19a26c362215a2eb7df38ff)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
 
 | 情况 | 播放行为 |
 | --- | --- |
@@ -11,6 +11,12 @@
 | 播放中连续三次解码失败 | 尝试同一音轨尚未使用的后端，从下一个包继续，可能有短暂缺音。跳转保留已工作的后端。 |
 | 默认设备失效 | 系统已完成重定向时继续播放。设备流失效时最多重试六次，替代设备需要接受原采样率与声道数。 |
 | 后端或设备无法恢复 | 有视频时切到系统时钟继续播放，底层原因保留在诊断日志中。 |
+
+## 引擎依赖
+
+`dawnsight-engine` 是基于 Alhazen 的独立包。Dawnsight 在根目录 `Cargo.toml` 中使用 `alhazen-core` 作为依赖别名，保留各模块的 `alhazen_core` 导入。编译优化和许可证检查按真实包名 `dawnsight-engine` 匹配。其他项目直接依赖新包时使用 `dawnsight_engine` 导入。
+
+首次公开发行前，保留工作区中的 `git`、`rev` 和精确版本。确认同版本已在 crates.io 上架并核对源码后，移除 `git` 和 `rev`，保留 `package`、版本与功能列表，更新锁文件并重跑以下验证。发布步骤见[引擎发行文档](https://github.com/yitom486/alhazen-core/blob/645b61273e2a5203e19a26c362215a2eb7df38ff/RELEASING.md)。
 
 ## 验证
 
