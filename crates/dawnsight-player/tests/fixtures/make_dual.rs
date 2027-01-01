@@ -1,4 +1,4 @@
-//! Build a 12 s MKV from the single VP9 cluster of the synthetic seek.webm fixture.
+//! Build a 12 s dual-audio MKV, or a 768 ms DTS-HD Core framing fixture with --dts-hd.
 //! rustc --edition=2021 make_dual.rs -o /tmp/make_dual && /tmp/make_dual > dual-audio.mkv
 use std::io::{self, Write};
 
@@ -78,7 +78,57 @@ fn pulse(right: bool) -> Vec<u8> {
     pcm
 }
 
+// The six test tones are encoded only in the Core. An opaque dummy HD
+// payload exercises the legacy fallback path.
+fn dts_hd_segment(info: Vec<u8>, video: Vec<u8>, frames: &[&[u8]]) -> Vec<u8> {
+    // ETSI TS 102 114 §7.4, short ExSS header. Index 0, header 32 bytes,
+    // frame 64 bytes, one asset. CRC-CCITT of bytes [5,30) is 0x6553.
+    const HEADER: [u8; 32] = [
+        0x64, 0x58, 0x20, 0x25, 0x00, 0x03, 0xe0, 0x07, 0xf8, 0x00, 0x80, 0x80, 0x07, 0xc1, 0x00,
+        0x5f, 0x41, 0xe0, 0x08, 0x00, 0xf8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x65, 0x53,
+    ];
+    let src = include_bytes!("dts_core_51.mka");
+    let audio = elem(
+        0xe1,
+        &[elem(0xb5, &96000f32.to_be_bytes()), uint(0x9f, 8)].concat(),
+    );
+    let track = track(2, 2, "A_DTS", "DTS-HD Core test", "und", true, audio);
+    let tracks = elem(0x1654ae6b, &[video, track].concat());
+    // Match the MKA's 128 ms cluster boundaries so both decoders start
+    // with identical filter history even after a nonzero seek.
+    let mut segment = [info, tracks].concat();
+    let mut cluster = Vec::new();
+    // The known MKA has exactly 72 1024-byte frames, one per SimpleBlock.
+    let mut count = 0;
+    for (pos, sync) in src.windows(4).enumerate() {
+        if sync != [0x7f, 0xfe, 0x80, 0x01] {
+            continue;
+        }
+        assert_eq!(&src[pos - 7..pos - 3], &[0xa3, 0x44, 0x04, 0x81]);
+        if count % 12 == 0 {
+            if !cluster.is_empty() {
+                segment.extend(elem(0x1f43b675, &cluster));
+            }
+            let index = count / 12;
+            cluster = uint(0xe7, index * 128);
+            let key = frames[if index % 2 == 0 { 0 } else { 10 }];
+            assert_eq!(key[3], 128);
+            cluster.extend(elem(0xa3, &block(1, 0, 128, &key[4..])));
+        }
+        let ms = (count % 12 * 512 + 24) / 48;
+        let mut data = block(2, ms as u16, 128, &src[pos..pos + 1024]);
+        data.extend_from_slice(&HEADER);
+        data.extend_from_slice(&[0; 32]);
+        cluster.extend(elem(0xa3, &data));
+        count += 1;
+    }
+    assert_eq!(count, 72);
+    segment.extend(elem(0x1f43b675, &cluster));
+    segment
+}
+
 fn main() -> io::Result<()> {
+    let dts_hd = std::env::args().nth(1).as_deref() == Some("--dts-hd");
     let src = include_bytes!("seek.webm");
     let mut video = &src[436..3588];
     let mut frames = Vec::new();
@@ -113,7 +163,10 @@ fn main() -> io::Result<()> {
         0x1549a966,
         &[
             uint(0x2ad7b1, 1_000_000),
-            elem(0x4489, &12000f64.to_be_bytes()),
+            elem(
+                0x4489,
+                &(if dts_hd { 768f64 } else { 12000f64 }).to_be_bytes(),
+            ),
             elem(0x4d80, b"Dawnsight"),
             elem(0x5741, b"Dawnsight"),
         ]
@@ -129,18 +182,31 @@ fn main() -> io::Result<()> {
         .concat(),
     );
     let picture = elem(0xe0, &[uint(0xb0, 64), uint(0xba, 48)].concat());
+    let video_track = track(
+        1,
+        1,
+        "V_VP9",
+        "VP9",
+        "und",
+        true,
+        [
+            uint(0x23e383, if dts_hd { 128_000_000 } else { 100_000_000 }),
+            picture,
+        ]
+        .concat(),
+    );
+    if dts_hd {
+        let mut out = io::stdout().lock();
+        out.write_all(&header)?;
+        return out.write_all(&elem(
+            0x18538067,
+            &dts_hd_segment(info, video_track, &frames),
+        ));
+    }
     let tracks = elem(
         0x1654ae6b,
         &[
-            track(
-                1,
-                1,
-                "V_VP9",
-                "VP9",
-                "und",
-                true,
-                [uint(0x23e383, 100_000_000), picture].concat(),
-            ),
+            video_track,
             track(
                 42,
                 2,

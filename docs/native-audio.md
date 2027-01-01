@@ -2,7 +2,7 @@
 
 ## 当前构建
 
-工作区固定引用 [Dawnsight 的 Alhazen 分支提交](https://github.com/yitom486/alhazen-core/commit/8a6c7244bf955dcaae41d8aa9d537ae79b3adc81)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
+工作区固定引用 [Dawnsight 的 Alhazen 分支提交](https://github.com/yitom486/alhazen-core/commit/124dcd0814b9c85055152f77c42b1ef543ecc1c2)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
 
 | 情况 | 播放行为 |
 | --- | --- |
@@ -47,9 +47,14 @@ cargo test --locked --no-default-features --features hls,native-h26x,native-aac,
 - 本次另用 alac 0.5.0 自带的 44.1 kHz 合成 M4A 与原始 WAV 比对。16 位、24 位各 604,800 个采样值，差异均为零。此项为本地对照实验。
 - 内核自动化测试用 96 kHz、24 位的未压缩 ALAC 元素验证 5.1 声道顺序、正负极值、延迟裁剪、截断包和错误配置。多声道压缩实片仍需扩充。
 
-### DTS Core
+### DTS Core 和 DTS-HD 兼容播放
 
-[oxideav-dts 0.0.5](https://github.com/OxideAV/oxideav-dts) 处理 Matroska 的 A_DTS 音轨。每包须包含一个完整的 16 位大端 Core 帧。支持单声道、双单声道、立体声、Lt/Rt、3.0、四声道、5.0 和 5.1。未接入 14 位打包、小端帧、DTS-HD 扩展或独立裸流。仅凭容器音轨名无法判断内层数据是否满足这些条件。
+[Matroska 音轨映射](https://www.matroska.org/technical/codec_specs.html#a_dts) 用 `A_DTS` 标记带兼容核心的音轨。每包须以一个完整的 16 位大端 DTS Core 帧开始。[oxideav-dts 0.0.5](https://github.com/OxideAV/oxideav-dts) 支持单声道、双单声道、立体声、Lt/Rt、3.0、四声道、5.0 和 5.1。14 位打包、小端帧和独立裸流仍未接入。
+
+- 带兼容核心的 DTS-HD 按 Core 音质播放。音轨信息保留容器声明的声道数和采样率，播放与提取音频按实际解出的 Core 格式处理。例如，容器标注 96 kHz、8 声道时，核心可能只有 48 kHz、5.1 声道。
+- 内核按 [ETSI TS 102 114 §7.4](https://www.etsi.org/deliver/etsi_ts/102100_102199/102114/01.05.01_60/ts_102114v010501p.pdf#page=96) 从 Core 声明的末尾检查零填充及最多四个不同索引的扩展子流。短头与长头均检查包边界及头部 CRC。校验通过后跳过扩展负载，保留原时间戳。截断、未知尾部或校验失败的包交给播放器现有错误恢复逻辑。
+- 没有兼容核心的 `A_DTS/LOSSLESS`、`A_DTS/EXPRESS` 和仅含扩展的包无法通过本后端播放。未解码 DTS-HD MA 无损层或额外声道。
+- [测试样片](../crates/dawnsight-player/tests/fixtures/README.md) 使用 VP9 画面、可解码的六声道 Core 和合成的扩展头。扩展负载是占位数据。测试覆盖双声道输出、倍速、跳转及片段提取。商业 DTS-HD 实片尚未验证。
 
 解码器跨帧保留滤波状态，跳转时清空状态并请求至少 80 毫秒预滚。自动化测试使用六个频率各异的合成测试音，检查声道顺序、连续性、跳转、截断输入。另用上游随包提供的双声道及 5.1 参考 PCM 做本地对照，8 路的波形余弦相似度和均方根比均在六位小数精度下为 1。没有调用外部解码命令。
 

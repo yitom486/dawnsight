@@ -19,6 +19,12 @@
 3. 跳到 1.85 秒，应没有字幕。跳到 10.25 秒，应显示「English · Part 6」。切回默认音轨并播放，声音应回到左侧。
 4. 关闭字幕，音轨应保持不变。
 
+## 带 DTS-HD 扩展头的兼容播放
+
+`dts_hd_core.mkv` 复用 `seek.webm` 的两张 VP9 关键帧和 `dts_core_51.mka` 的 72 个音频包。视频关键帧与原 MKA 的簇均相隔 128 毫秒，跳转后能从同一位置恢复滤波状态。每包追加 32 字节的合成 ExSS 头和 32 字节占位负载。该样片仅验证 Core 兼容路径，不能用于验证高清音频扩展的解码质量。
+
+容器标注 96 kHz、8 声道。播放应有画面和左右声道信号。提取 0–200 毫秒及 450–650 毫秒的单声道 WAV，均应与 48 kHz、5.1 声道的原 MKA 提取结果逐字节一致。
+
 ## 其他样片
 
 - `alac.m4a` 和 `dts_core_51.mka` 取自 [Alhazen 测试集](https://github.com/yitom486/alhazen-core/tree/8a6c7244bf955dcaae41d8aa9d537ae79b3adc81/tests/fixtures)，采用 Apache-2.0，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。前者是 48 kHz 双声道 ALAC，后者为 Rust 编码的 48 kHz DTS Core 六声道测试音。播放器检查前后跳转和倍速下的双声道输出，媒体测试检查音轨识别和提取 200 毫秒的 16 kHz 单声道 WAV。
@@ -37,4 +43,6 @@
 rustc --edition=2021 make_dual.rs -o /tmp/dawnsight-make-dual
 /tmp/dawnsight-make-dual > /tmp/dawnsight-dual-audio.mkv
 cmp dual-audio.mkv /tmp/dawnsight-dual-audio.mkv
+/tmp/dawnsight-make-dual --dts-hd > /tmp/dawnsight-dts-hd.mkv
+cmp dts_hd_core.mkv /tmp/dawnsight-dts-hd.mkv
 ```

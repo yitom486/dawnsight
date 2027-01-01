@@ -111,9 +111,9 @@ bun run tauri dev
 
 ### Alhazen 播放内核
 
-工作区固定使用 [Alhazen 8a6c724](https://github.com/yitom486/alhazen-core/commit/8a6c7244bf955dcaae41d8aa9d537ae79b3adc81)，需要 Rust 1.95 或更新版本。Cargo 首次构建会自动拉取该提交，无需另行克隆播放内核。
+工作区固定使用 [Alhazen 124dcd0](https://github.com/yitom486/alhazen-core/commit/124dcd0814b9c85055152f77c42b1ef543ecc1c2)，需要 Rust 1.95 或更新版本。Cargo 首次构建会自动拉取该提交，无需另行克隆播放内核。
 
-平台不支持 AC-3、E-AC-3 或 ALAC 时，播放器可使用内置 Rust 解码器。Matroska 支持每包一帧的大端 DTS Core，包括 5.1 声道。打开文件时优先选择可播放的默认音轨。播放中连续三次解码出错，会在同一音轨尝试下一个解码器。输出设备失效后，播放器尝试重新打开能接受当前采样率和声道数的默认设备。无法恢复时，视频仍会继续播放。
+平台不支持 AC-3、E-AC-3 或 ALAC 时，播放器可使用内置 Rust 解码器。Matroska 支持大端 DTS Core，包括 5.1 声道。带兼容核心的 DTS-HD 音轨按 Core 音质播放，暂不解码无损扩展。打开文件时优先选择可播放的默认音轨。播放中连续三次解码出错，会在同一音轨尝试下一个解码器。输出设备失效后，播放器尝试重新打开能接受当前采样率和声道数的默认设备。无法恢复时，视频仍会继续播放。
 
 音频兼容范围、回归命令和后续格式的验证结果见[原生音频说明](docs/native-audio.md)。
 

@@ -9,8 +9,8 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/8a6c7244bf955dcaae41d8aa9d537ae79b3adc81) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
-This fork adds native AC-3, E-AC-3, Apple Lossless and DTS Core decoding, audio track and decoder fallback, and default audio device recovery.
+0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/124dcd0814b9c85055152f77c42b1ef543ecc1c2) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
+This fork adds native AC-3, E-AC-3, Apple Lossless and DTS Core decoding (including legacy Core playback in DTS-HD packets), audio track and decoder fallback, and default audio device recovery.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.

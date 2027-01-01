@@ -129,7 +129,7 @@ checksum = "498a34d3cad5f3b23cc217ab489424ebcfffed186e30ad5ac02624e50df2c2b8"
 [[package]]
 name = "alhazen-core"
 version = "0.9.2"
-source = "git+https://github.com/yitom486/alhazen-core?rev=8a6c7244bf955dcaae41d8aa9d537ae79b3adc81#8a6c7244bf955dcaae41d8aa9d537ae79b3adc81"
+source = "git+https://github.com/yitom486/alhazen-core?rev=124dcd0814b9c85055152f77c42b1ef543ecc1c2#124dcd0814b9c85055152f77c42b1ef543ecc1c2"
 dependencies = [
  "aes",
  "alac",

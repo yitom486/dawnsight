@@ -156,6 +156,31 @@ fn alac_and_dts_core_probe_and_extract_audible_asr_windows() {
 }
 
 #[test]
+fn dts_hd_video_extracts_the_same_asr_audio_as_the_legacy_core() {
+    let hd = player_fixture("dts_hd_core.mkv");
+    let core = player_fixture("dts_core_51.mka");
+    let info = probe_file(&hd).unwrap();
+    assert!(info.primary_video().is_some());
+    let audio = info
+        .streams
+        .iter()
+        .find(|s| s.kind == StreamKind::Audio)
+        .unwrap();
+    assert_eq!(audio.codec_name.as_deref(), Some("dts"));
+    // The container describes the HD presentation. Extraction must instead
+    // use the actual 48 kHz, 5.1 frames when resampling the legacy Core.
+    assert_eq!((audio.sample_rate, audio.channels), (Some(96_000), Some(8)));
+    for range in [(0, 200), (450, 650)] {
+        let extract =
+            |path: &Path| extract_wav_16k_mono_bytes(path, 0, Some(range), || false).unwrap();
+        let expected = extract(&core);
+        let actual = extract(&hd);
+        assert_eq!(actual.len(), 44 + 3_200 * 2);
+        assert!(actual == expected, "different Core WAV at {range:?}");
+    }
+}
+
+#[test]
 fn native_audio_decodes_real_dual_pcm_mkv_and_wav_clips_without_ffmpeg() {
     let dual = player_fixture("dual-audio.mkv");
 

@@ -958,6 +958,15 @@ mod audio_tests {
     }
 
     #[test]
+    fn dts_hd_core_reaches_stereo_with_video_after_seeks() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/dts_hd_core.mkv"
+        );
+        check_stereo(path, &[0, 400, 100], true);
+    }
+
+    #[test]
     #[ignore = "set DAWNSIGHT_EAC3_VIDEO to a local video with at least 65 seconds of audio"]
     fn local_eac3_video_seeks_with_sound() {
         let path = std::env::var("DAWNSIGHT_EAC3_VIDEO").unwrap();
