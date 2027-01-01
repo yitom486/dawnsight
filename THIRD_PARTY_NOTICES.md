@@ -9,13 +9,18 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/716bd03892ac001119db8a31a598f194e1b3672f) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
-This fork adds native AC-3 and E-AC-3 decoding, audio track and decoder fallback, and default audio device recovery.
+0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/8a6c7244bf955dcaae41d8aa9d537ae79b3adc81) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
+This fork adds native AC-3, E-AC-3, Apple Lossless and DTS Core decoding, audio track and decoder fallback, and default audio device recovery.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.
 
-AC-3 and E-AC-3 decoding uses [oxideav-ac3 0.0.15](https://crates.io/crates/oxideav-ac3/0.0.15)
+Apple Lossless uses [alac 0.5.0](https://crates.io/crates/alac/0.5.0), copyright
+2016 Edward Barnard, under the Apache-2.0 option of its dual license.
+
+DTS Core uses [oxideav-dts 0.0.5](https://crates.io/crates/oxideav-dts/0.0.5).
+It shares the following MIT terms and copyright with the AC-3 and E-AC-3
+decoders [oxideav-ac3 0.0.15](https://crates.io/crates/oxideav-ac3/0.0.15)
 and [oxideav-core 0.3.0](https://crates.io/crates/oxideav-core/0.3.0) under the MIT license.
 
 > MIT License

@@ -316,6 +316,7 @@ fn map_codec(codec: &Codec) -> (String, String) {
         Codec::Ac3 => ("ac3".into(), "ATSC A/52A (AC-3)".into()),
         Codec::Eac3 => ("eac3".into(), "ATSC A/52 E-AC-3".into()),
         Codec::Flac => ("flac".into(), "FLAC (Free Lossless Audio Codec)".into()),
+        Codec::Dts => ("dts".into(), "DTS (Digital Theater Systems)".into()),
         Codec::Alac => ("alac".into(), "ALAC (Apple Lossless Audio Codec)".into()),
         Codec::Pcm(pcm) => {
             let name = pcm_codec_name(*pcm);

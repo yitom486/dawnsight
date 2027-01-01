@@ -23,7 +23,7 @@ dirs-sys = { path = "vendor/dirs-sys" }
 dom_query = { path = "crates/tauri-dom" }
 
 [workspace.dependencies]
-alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "716bd03892ac001119db8a31a598f194e1b3672f", default-features = false, features = ["native-h26x", "native-ac3"] }
+alhazen-core = { git = "https://github.com/yitom486/alhazen-core", rev = "8a6c7244bf955dcaae41d8aa9d537ae79b3adc81", default-features = false, features = ["native-h26x", "native-ac3", "native-alac", "native-dts"] }
 dawnsight-core = { path = "crates/dawnsight-core" }
 dawnsight-ai = { path = "crates/dawnsight-ai" }
 dawnsight-library = { path = "crates/dawnsight-library" }
@@ -59,6 +59,12 @@ opt-level = 3
 
 # Keep multichannel software decoding ahead of the audio clock in dev builds.
 [profile.dev.package.oxideav-ac3]
+opt-level = 2
+
+[profile.dev.package.oxideav-dts]
+opt-level = 2
+
+[profile.dev.package.alac]
 opt-level = 2
 
 # Colour conversion and Lanczos resizing run on every selected full-size frame.

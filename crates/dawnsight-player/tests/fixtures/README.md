@@ -21,6 +21,8 @@
 
 ## 其他样片
 
+- `alac.m4a` 和 `dts_core_51.mka` 取自 [Alhazen 测试集](https://github.com/yitom486/alhazen-core/tree/8a6c7244bf955dcaae41d8aa9d537ae79b3adc81/tests/fixtures)，采用 Apache-2.0，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。前者是 48 kHz 双声道 ALAC，后者为 Rust 编码的 48 kHz DTS Core 六声道测试音。播放器检查前后跳转和倍速下的双声道输出，媒体测试检查音轨识别和提取 200 毫秒的 16 kHz 单声道 WAV。
+
 - `eac3_51.mkv` 来自 [Alhazen 测试集](https://github.com/yitom486/alhazen-core/blob/61a26238c5e98d27111994c2acfde4fc4c0d75e9/tests/fixtures/eac3_51.mkv)，采用 Apache-2.0，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。它包含六个不同频率的合成测试音。播放测试验证变速和前后跳转后双声道均有输出。
 
 - `h264_10bit.mkv`（H.264 High 10）与 `hevc_10bit.mp4`（HEVC Main 10）均为 320 × 240、每秒 30 帧的 1 秒无声测试图。播放测试检查暂停状态下的首帧、前跳和回退，离线测试还使用 HEVC 样片验证末帧。两份文件原样取自 [Alhazen 测试集](https://github.com/yitom486/alhazen-core/tree/d7ec2bea92af9fee0b65805f7ff04b7b80c2761b/tests/fixtures)，遵循 Apache-2.0，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。

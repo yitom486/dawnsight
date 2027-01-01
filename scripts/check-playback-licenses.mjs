@@ -72,17 +72,22 @@ const tree = execFileSync("cargo", [
 const crates = new Set(
   tree.trim().split(/\r?\n/).filter(Boolean).map((line) => line.replace(/ \(\*\)$/, "")),
 );
-const required = new Set(["alhazen-core", "oxideav-ac3"]);
+const required = new Set(["alhazen-core", "oxideav-ac3", "alac", "oxideav-dts"]);
 for (const line of crates) {
   const [pkg, license, enabled] = line.split("|");
   const name = pkg.split(" ")[0];
   required.delete(name);
   if (name === "alhazen-core") {
     const features = new Set(enabled.split(","));
-    if (!features.has("native-ac3")) problems.add("Alhazen native-ac3 is disabled");
+    for (const feature of ["native-ac3", "native-alac", "native-dts"]) {
+      if (!features.has(feature)) problems.add("Alhazen " + feature + " is disabled");
+    }
     if (features.has("ffmpeg-cli")) problems.add("Alhazen ffmpeg-cli must stay disabled");
   }
-  if ((name === "oxideav-ac3" || name === "oxideav-core") && license !== "MIT") {
+  if (name === "alac" && license !== "MIT/Apache-2.0") {
+    problems.add(pkg + " no longer matches the selected Apache-2.0 terms");
+  }
+  if (["oxideav-ac3", "oxideav-core", "oxideav-dts"].includes(name) && license !== "MIT") {
     problems.add(pkg + " no longer matches the MIT notice");
   }
   if (review.test(license) || (!license && !pkg.startsWith("dawnsight-"))) {

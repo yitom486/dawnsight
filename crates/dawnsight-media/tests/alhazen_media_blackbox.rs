@@ -126,6 +126,36 @@ fn mp4_chapter_references_cannot_be_selected_as_dialogue() {
 }
 
 #[test]
+fn alac_and_dts_core_probe_and_extract_audible_asr_windows() {
+    for (name, codec, channels, start) in [
+        ("alac.m4a", "alac", 2, 150),
+        ("dts_core_51.mka", "dts", 6, 450),
+    ] {
+        let path = player_fixture(name);
+        let info = probe_file(&path).unwrap();
+        let audio = &info.streams[0];
+        assert_eq!(audio.kind, StreamKind::Audio);
+        assert_eq!(audio.codec_name.as_deref(), Some(codec));
+        assert_eq!(audio.sample_rate, Some(48_000));
+        assert_eq!(audio.channels, Some(channels));
+
+        let wav =
+            extract_wav_16k_mono_bytes(&path, 0, Some((start, start + 200)), || false).unwrap();
+        assert_eq!(wav.len(), 44 + 3_200 * 2, "{name}");
+        assert_eq!(&wav[22..24], &1u16.to_le_bytes());
+        assert_eq!(&wav[24..28], &16_000u32.to_le_bytes());
+        assert!(
+            wav[44..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|&b| i16::from_le_bytes(b).unsigned_abs() > 100),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn native_audio_decodes_real_dual_pcm_mkv_and_wav_clips_without_ffmpeg() {
     let dual = player_fixture("dual-audio.mkv");
 

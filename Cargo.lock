@@ -121,11 +121,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "alac"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498a34d3cad5f3b23cc217ab489424ebcfffed186e30ad5ac02624e50df2c2b8"
+
+[[package]]
 name = "alhazen-core"
 version = "0.9.2"
-source = "git+https://github.com/yitom486/alhazen-core?rev=716bd03892ac001119db8a31a598f194e1b3672f#716bd03892ac001119db8a31a598f194e1b3672f"
+source = "git+https://github.com/yitom486/alhazen-core?rev=8a6c7244bf955dcaae41d8aa9d537ae79b3adc81#8a6c7244bf955dcaae41d8aa9d537ae79b3adc81"
 dependencies = [
  "aes",
+ "alac",
  "cbc",
  "chardetng",
  "claxon",
@@ -146,6 +153,7 @@ dependencies = [
  "opus-pure",
  "oxideav-ac3",
  "oxideav-core 0.3.0",
+ "oxideav-dts",
  "oxideav-prores",
  "oximedia-codec",
  "rav1d",
@@ -3974,6 +3982,12 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
 ]
+
+[[package]]
+name = "oxideav-dts"
+version = "0.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14fe3e61b473cbd1014834af3d057740233bc1fc4ae2746ee21e476ac463bcbe"
 
 [[package]]
 name = "oxideav-prores"

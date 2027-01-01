@@ -951,6 +951,13 @@ mod audio_tests {
     }
 
     #[test]
+    fn alac_and_dts_core_reach_stereo_after_seeks() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+        check_stereo(&format!("{dir}alac.m4a"), &[0, 150, 50], false);
+        check_stereo(&format!("{dir}dts_core_51.mka"), &[0, 400, 100], false);
+    }
+
+    #[test]
     #[ignore = "set DAWNSIGHT_EAC3_VIDEO to a local video with at least 65 seconds of audio"]
     fn local_eac3_video_seeks_with_sound() {
         let path = std::env::var("DAWNSIGHT_EAC3_VIDEO").unwrap();
