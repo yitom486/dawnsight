@@ -35,9 +35,15 @@
 - `tracks.mkv` 与 `tracks.mp4` 的序号 1 和 2 在前一秒分别显示 First 和 Second。MKV 另含位图轨，用来验证选错轨时原先的字幕仍在。
 - `seek.webm` 时长 2 秒，配套 SRT、WebVTT 和 ASS。选择 `seek.srt` 后，1.30 秒显示两句，1.50 秒只剩一句，0.75 秒没有字幕。
 
+## TrueHD 双音轨
+
+`truehd_compat.mkv` 是 1 秒的 VP9 测试画面，轨 2 为默认 TrueHD，轨 3 为 `eac3_51.mkv` 中的六声道测试音。两轨均标记为 `eng`，信号内容不同，便于检查有无错误替换。默认版播放轨 3，启用实验功能后播放轨 2。
+
+`truehd-diagnostic.bin` 取自 [truehd 0.9.0 的 EXAMPLE_DATA](https://docs.rs/truehd/0.9.0/src/truehd/process/mod.rs.html)，去掉前 16 字节，保留 84 字节的主同步单元和 20 字节的后续单元。Copyright 2025–2026 Rainbaby，采用 [Apache-2.0](../../../../LICENSE)，见 [NOTICE](../../../../licenses/alhazen-core-NOTICE.txt)。生成器将这两个单元重复 600 次并设置容器时间戳。内部时间信息也随之重复，不能作为真实连续码流的一致性测试。
+
 ## 重新生成
 
-在本目录编译 `make_dual.rs`。生成器仅使用 Rust 标准库及本目录固定的 `seek.webm`。以下命令生成一份新文件并与样片比较。
+在本目录编译 `make_dual.rs`。生成器仅使用 Rust 标准库及本目录的固定输入。以下命令生成一份新文件并与样片比较。
 
 ```bash
 rustc --edition=2021 make_dual.rs -o /tmp/dawnsight-make-dual
@@ -45,4 +51,6 @@ rustc --edition=2021 make_dual.rs -o /tmp/dawnsight-make-dual
 cmp dual-audio.mkv /tmp/dawnsight-dual-audio.mkv
 /tmp/dawnsight-make-dual --dts-hd > /tmp/dawnsight-dts-hd.mkv
 cmp dts_hd_core.mkv /tmp/dawnsight-dts-hd.mkv
+/tmp/dawnsight-make-dual --truehd > /tmp/dawnsight-truehd.mkv
+cmp truehd_compat.mkv /tmp/dawnsight-truehd.mkv
 ```

@@ -906,6 +906,10 @@ mod audio_tests {
     const EAC3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/eac3_51.mkv");
 
     fn check_stereo(path: &str, targets: &[u64], video: bool) {
+        check_stereo_track(path, targets, video, 0.0001);
+    }
+
+    fn check_stereo_track(path: &str, targets: &[u64], video: bool, min_peak: f32) -> u32 {
         let output = alhazen_core::audio::NullOutput::new(48_000, 2);
         let (backend, frames) =
             AlhazenBackend::with_audio_output(AudioOutputConfig::Null(output.clone()));
@@ -932,7 +936,8 @@ mod audio_tests {
                     peak[1] = peak[1].max(right.abs());
                 }
                 let position = backend.position_ms().unwrap();
-                if position >= ms + 200 && peak.iter().all(|p| *p > 0.0001) && (!video || picture) {
+                if position >= ms + 200 && peak.iter().all(|p| *p > min_peak) && (!video || picture)
+                {
                     break;
                 }
                 assert!(
@@ -943,6 +948,26 @@ mod audio_tests {
             }
             assert_eq!(player.selected_audio_track(), Some(selected));
         }
+        selected
+    }
+
+    #[test]
+    fn truehd_video_plays_the_expected_track_across_seeks() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/truehd_compat.mkv"
+        );
+        // Cargo unifies alhazen-core features when media and player are built together.
+        use alhazen_core::demux::{Codec, StreamInfo, StreamKind};
+        let native = alhazen_core::backend::Registry::empty_with_native()
+            .open_audio_decoder(&StreamInfo::new(2, StreamKind::Audio, Codec::TrueHd), None)
+            .is_ok();
+        // The diagnostic TrueHD signal is only one 16-bit quantization step.
+        let (expected, min_peak) = if native { (2, 0.00001) } else { (3, 0.0001) };
+        assert_eq!(
+            check_stereo_track(path, &[0, 500, 100], true, min_peak),
+            expected
+        );
     }
 
     #[test]

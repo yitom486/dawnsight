@@ -2,12 +2,12 @@
 
 ## 当前构建
 
-工作区固定引用 [Dawnsight 的 Alhazen 分支提交](https://github.com/yitom486/alhazen-core/commit/124dcd0814b9c85055152f77c42b1ef543ecc1c2)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
+工作区固定引用 [Dawnsight 的 Alhazen 分支提交](https://github.com/yitom486/alhazen-core/commit/86c882a3db0a0f6fc65c23721899b475cde921bf)。Cargo 按提交拉取源码，构建使用 Rust 1.95 或以上版本。应用不启用 `ffmpeg-cli`。原生音频和视频后端由工作区显式启用，即使没有可用的硬件解码器，HLS 中的 AVC 和 HEVC 也可以走软件解码。
 
 | 情况 | 播放行为 |
 | --- | --- |
 | 系统无法打开 AC-3 / E-AC-3 / ALAC | 尝试内置 Rust 解码器。多声道按 WAVE 顺序交给混音器，双声道输出保留中置对白。 |
-| 默认音轨没有可用解码器 | 先试其他默认轨，再按容器顺序尝试其他音轨。手动选择失败时保留原轨。 |
+| 默认音轨没有可用解码器 | 先试其他默认轨。首选默认轨是 TrueHD 时，再优先尝试语言标签相同的 AC-3 / E-AC-3、其他同语言轨，最后按容器顺序尝试剩余音轨。手动选择失败时保留原轨。 |
 | 播放中连续三次解码失败 | 尝试同一音轨尚未使用的后端，从下一个包继续，可能有短暂缺音。跳转保留已工作的后端。 |
 | 默认设备失效 | 系统已完成重定向时继续播放。设备流失效时最多重试六次，替代设备需要接受原采样率与声道数。 |
 | 后端或设备无法恢复 | 有视频时切到系统时钟继续播放，底层原因保留在诊断日志中。 |
@@ -20,6 +20,7 @@
 bun install --frozen-lockfile
 bun run check:licenses
 cargo test --locked -p dawnsight-player -p dawnsight-media --tests
+cargo test --locked -p dawnsight-player -p dawnsight-media --features experimental-truehd --tests truehd
 ```
 
 将 `DAWNSIGHT_EAC3_VIDEO` 指向至少 65 秒的本地 E-AC-3 视频，再执行下列命令。第一项设备测试会在第 50 秒附近以 5% 的播放器音量短暂播放，另一项测试在内存中检查画面、左右声道、跳转和倍速。
@@ -31,7 +32,8 @@ cargo test --locked -p dawnsight-player --lib local_eac3 -- --ignored --test-thr
 维护内核时，在 Alhazen 仓库使用以下命令排除系统编解码器和外部程序的影响。
 
 ```sh
-cargo test --locked --no-default-features --features native-ac3,native-alac,native-dts,audio-output --lib --test native_ac3 --test native_alac --test native_dts --test audio_tracks --test audio --test late_audio
+cargo test --locked --no-default-features --features native-ac3,native-alac,native-dts,audio-output --lib --test native_ac3 --test native_alac --test native_dts --test native_truehd --test audio_tracks --test audio --test late_audio
+cargo test --locked --no-default-features --features native-truehd --test native_truehd
 cargo test --locked --no-default-features --features hls,native-h26x,native-aac,native-ac3 --test hls --test native_h26x
 ```
 
@@ -58,8 +60,20 @@ cargo test --locked --no-default-features --features hls,native-h26x,native-aac,
 
 解码器跨帧保留滤波状态，跳转时清空状态并请求至少 80 毫秒预滚。自动化测试使用六个频率各异的合成测试音，检查声道顺序、连续性、跳转、截断输入。另用上游随包提供的双声道及 5.1 参考 PCM 做本地对照，8 路的波形余弦相似度和均方根比均在六位小数精度下为 1。没有调用外部解码命令。
 
-### 后续验证
+## Matroska TrueHD
 
-[TrueHD](https://docs.rs/truehd/latest/truehd/) 仍处于实验阶段，当前未接入。后续需验证主同步帧、跳转恢复、声道布局和损坏流。
+[Matroska 规范](https://www.matroska.org/technical/codec_specs.html#a_truehd) 将 `A_TRUEHD` 的每个包映射到一个 TrueHD 访问单元。兼容 AC-3 或 E-AC-3 须作为独立音轨存在。默认版没有直接解码 TrueHD 的后端。仅有 TrueHD 音轨时，默认版仍可能只有画面。
+
+自动选轨只改变尝试顺序。其他默认轨始终在前。语言使用容器显式提供的标签，优先采用 BCP 47，比较时忽略大小写。缺失、`und` 或不同写法（如 `en` 和 `eng`）不视为同语言。标签不能保证两轨内容相同。用户手动选轨和 ASR 按指定序号取音，失败时不会改取别的音轨。
+
+### 实验构建
+
+在 Dawnsight 根目录运行 `cargo build --locked -p dawnsight-app --features experimental-truehd`。这会为播放和离线取音同时启用 Alhazen 的 `native-truehd`。运行 `bun run check:licenses` 会分别检查两种构建的依赖树。
+
+- [truehd 0.9.0](https://docs.rs/truehd/0.9.0/truehd/) 的作者将其定位为研究实现。当前只读取第 0 个 presentation，把单声道或双声道的 24 位 PCM 转成浮点采样。不支持多声道无损输出、Atmos 渲染、MLP 或蓝光传输流内交织的 AC-3。
+- 跳转时清除解码状态，至少请求 80 毫秒预滚，等待下一次主同步。最多跳过 128 个非主同步包，超限后报告解码错误。播放途中解码失败仍遵循同轨后端重试规则。
+- [双轨样片](../crates/dawnsight-player/tests/fixtures/README.md) 复用两帧诊断数据，验证音轨身份、画面、双声道输出、跳转、倍速和片段提取。它不能验证长片中的连续时间信息、复杂声道映射或真实电影的音质。默认启用前需补充获授权的多声道实片、长时间同步和损坏流验证。
+
+## 许可范围
 
 新依赖优先选择 MIT、Apache-2.0 等宽松许可。变更时核对实际依赖树、版本、上游声明及安装包内容，更新 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。软件许可检查不覆盖编解码专利或商标授权。

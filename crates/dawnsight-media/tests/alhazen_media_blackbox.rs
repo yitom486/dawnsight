@@ -156,6 +156,44 @@ fn alac_and_dts_core_probe_and_extract_audible_asr_windows() {
 }
 
 #[test]
+fn truehd_and_compatibility_tracks_keep_distinct_audio_indices() {
+    let path = player_fixture("truehd_compat.mkv");
+    let info = probe_file(&path).unwrap();
+    assert!(info.primary_video().is_some());
+    let tracks = info
+        .streams
+        .iter()
+        .filter(|s| s.kind == StreamKind::Audio)
+        .map(|s| (s.codec_name.as_deref(), s.language.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tracks,
+        [(Some("truehd"), Some("eng")), (Some("eac3"), Some("eng"))]
+    );
+    for range in [(0, 200), (500, 700)] {
+        let backup = extract_wav_16k_mono_bytes(&path, 1, Some(range), || false).unwrap();
+        assert_eq!(backup.len(), 44 + 3200 * 2);
+        assert!(backup[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|&b| i16::from_le_bytes(b).unsigned_abs() > 100));
+        let primary =
+            dawnsight_media::alhazen_audio::decode_mono_f32(&path, 0, Some(range), None, || false);
+        if cfg!(feature = "experimental-truehd") {
+            let (pcm, rate) = primary.unwrap();
+            assert_eq!((rate, pcm.len()), (48000, 9600));
+            // The two diagnostic units are intentionally very quiet.
+            assert!(pcm.iter().any(|s| s.abs() >= 1.0 / 32768.0));
+            assert!(pcm.iter().all(|s| s.abs() < 0.001));
+        } else {
+            // An explicit ASR track must never be silently substituted.
+            assert!(primary.is_err());
+        }
+    }
+}
+
+#[test]
 fn dts_hd_video_extracts_the_same_asr_audio_as_the_legacy_core() {
     let hd = player_fixture("dts_hd_core.mkv");
     let core = player_fixture("dts_core_51.mka");

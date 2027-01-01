@@ -65,36 +65,54 @@ for (const [ref, , meta] of bun) {
 checkProblems();
 
 const target = process.argv[2];
-const tree = execFileSync("cargo", [
-  "tree", "--locked", "--workspace", "--edges", "normal,build,dev",
-  "--prefix", "none", "--format", "{p}|{l}|{f}", ...(target ? ["--target", target] : []),
-], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-const crates = new Set(
-  tree.trim().split(/\r?\n/).filter(Boolean).map((line) => line.replace(/ \(\*\)$/, "")),
-);
-const required = new Set(["alhazen-core", "oxideav-ac3", "alac", "oxideav-dts"]);
-for (const line of crates) {
-  const [pkg, license, enabled] = line.split("|");
-  const name = pkg.split(" ")[0];
-  required.delete(name);
-  if (name === "alhazen-core") {
-    const features = new Set(enabled.split(","));
-    for (const feature of ["native-ac3", "native-alac", "native-dts"]) {
-      if (!features.has(feature)) problems.add("Alhazen " + feature + " is disabled");
+function checkCargo(experimental) {
+  const tree = execFileSync("cargo", [
+    "tree", "--locked", "--workspace", "--edges", "normal,build,dev",
+    ...(experimental ? ["--features", "dawnsight-app/experimental-truehd"] : []),
+    "--prefix", "none", "--format", "{p}|{l}|{f}", ...(target ? ["--target", target] : []),
+  ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  const crates = new Set(
+    tree.trim().split(/\r?\n/).filter(Boolean).map((line) => line.replace(/ \(\*\)$/, "")),
+  );
+  const required = new Set(["alhazen-core", "oxideav-ac3", "alac", "oxideav-dts"]);
+  if (experimental) {
+    required.add("truehd");
+    required.add("oamd");
+  }
+  for (const line of crates) {
+    const [pkg, license, enabled] = line.split("|");
+    const name = pkg.split(" ")[0];
+    required.delete(name);
+    if (name === "alhazen-core") {
+      const features = new Set(enabled.split(","));
+      for (const feature of ["native-ac3", "native-alac", "native-dts"]) {
+        if (!features.has(feature)) problems.add("Alhazen " + feature + " is disabled");
+      }
+      if (features.has("native-truehd") !== experimental) {
+        problems.add("TrueHD must be opt-in through dawnsight-app/experimental-truehd");
+      }
+      if (features.has("ffmpeg-cli")) problems.add("Alhazen ffmpeg-cli must stay disabled");
     }
-    if (features.has("ffmpeg-cli")) problems.add("Alhazen ffmpeg-cli must stay disabled");
+    if (name === "truehd" || name === "oamd") {
+      if (!experimental) problems.add(pkg + " in default build");
+      if (license !== "Apache-2.0") problems.add(pkg + " no longer matches Apache-2.0");
+    }
+    if (name === "alac" && license !== "MIT/Apache-2.0") {
+      problems.add(pkg + " no longer matches the selected Apache-2.0 terms");
+    }
+    if (["oxideav-ac3", "oxideav-core", "oxideav-dts"].includes(name) && license !== "MIT") {
+      problems.add(pkg + " no longer matches the MIT notice");
+    }
+    if (review.test(license) || (!license && !pkg.startsWith("dawnsight-"))) {
+      problems.add(pkg + " needs license review (" + (license || "unspecified") + ")");
+    }
   }
-  if (name === "alac" && license !== "MIT/Apache-2.0") {
-    problems.add(pkg + " no longer matches the selected Apache-2.0 terms");
-  }
-  if (["oxideav-ac3", "oxideav-core", "oxideav-dts"].includes(name) && license !== "MIT") {
-    problems.add(pkg + " no longer matches the MIT notice");
-  }
-  if (review.test(license) || (!license && !pkg.startsWith("dawnsight-"))) {
-    problems.add(pkg + " needs license review (" + (license || "unspecified") + ")");
-  }
+  for (const name of required) problems.add("Missing playback dependency " + name);
+  return crates.size;
 }
-for (const name of required) problems.add("Missing playback dependency " + name);
+
+const standard = checkCargo(false);
+const experimental = checkCargo(true);
 checkProblems();
-console.log("Checked both lockfiles, " + crates.size + " Cargo packages (" + (target || "host") +
+console.log("Checked both lockfiles, " + standard + " default and " + experimental + " experimental Cargo packages (" + (target || "host") +
   ") and " + installed.size + " installed Bun packages (host).");

@@ -6,6 +6,9 @@ description = "AI Video Reader desktop app with native Alhazen playback"
 authors = ["you"]
 edition = "2021"
 
+[features]
+experimental-truehd = ["dawnsight-player/experimental-truehd"]
+
 [lib]
 name = "dawnsight_lib"
 crate-type = ["rlib"]

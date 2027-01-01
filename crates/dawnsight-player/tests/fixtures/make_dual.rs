@@ -1,4 +1,4 @@
-//! Build a 12 s dual-audio MKV, or a 768 ms DTS-HD Core framing fixture with --dts-hd.
+//! Build a dual-audio, --dts-hd or --truehd Matroska fixture.
 //! rustc --edition=2021 make_dual.rs -o /tmp/make_dual && /tmp/make_dual > dual-audio.mkv
 use std::io::{self, Write};
 
@@ -127,7 +127,69 @@ fn dts_hd_segment(info: Vec<u8>, video: Vec<u8>, frames: &[&[u8]]) -> Vec<u8> {
     segment
 }
 
+// Repeat the two Apache-2.0 diagnostic access units from truehd 0.9.0.
+// Container timestamps advance at 48 kHz. This is a decoder integration
+// fixture, not a continuous authored Dolby bitstream.
+fn truehd_segment(info: Vec<u8>, video: Vec<u8>, frames: &[&[u8]]) -> Vec<u8> {
+    let audio = |rate: f32, channels| {
+        elem(
+            0xe1,
+            &[elem(0xb5, &rate.to_be_bytes()), uint(0x9f, channels)].concat(),
+        )
+    };
+    let primary = track(
+        2,
+        2,
+        "A_TRUEHD",
+        "Diagnostic",
+        "eng",
+        true,
+        audio(48000., 2),
+    );
+    let backup = track(3, 2, "A_EAC3", "Test tones", "eng", false, audio(44100., 6));
+    let mut segment = [info, elem(0x1654ae6b, &[video, primary, backup].concat())].concat();
+    let (major, minor) = include_bytes!("truehd-diagnostic.bin").split_at(84);
+    let src = include_bytes!("eac3_51.mkv");
+    // Read only the known single-frame SimpleBlocks and final Block from the test file.
+    let eac3: Vec<_> = src
+        .windows(9)
+        .enumerate()
+        .filter_map(|(i, h)| {
+            if !matches!(h[0], 0xa3 | 0xa1) || h[3] != 0x81 || h[7..] != [0x0b, 0x77] {
+                return None;
+            }
+            let n = (u16::from_be_bytes([h[1], h[2]]) & 0x3fff) as usize;
+            let packet = &src[i + 7..i + 3 + n];
+            assert_eq!(
+                packet.len(),
+                2 * (1 + (u16::from_be_bytes([packet[2], packet[3]]) & 2047) as usize)
+            );
+            Some(packet)
+        })
+        .collect();
+    assert_eq!(eac3.len(), 58);
+    let mut next = 0;
+    for i in 0..10 {
+        let mut cluster = uint(0xe7, i * 100);
+        let key = frames[if i % 2 == 0 { 0 } else { 10 }];
+        cluster.extend(elem(0xa3, &block(1, 0, 128, &key[4..])));
+        for j in 0..120 {
+            let ms = (j * 5 + 3) / 6;
+            while (next * 15360 + 220) / 441 <= i * 100 + ms {
+                let at = (next * 15360 + 220) / 441 - i * 100;
+                cluster.extend(elem(0xa3, &block(3, at as u16, 128, eac3[next as usize])));
+                next += 1;
+            }
+            let (data, flags) = if j % 2 == 0 { (major, 128) } else { (minor, 0) };
+            cluster.extend(elem(0xa3, &block(2, ms as u16, flags, data)));
+        }
+        segment.extend(elem(0x1f43b675, &cluster));
+    }
+    segment
+}
+
 fn main() -> io::Result<()> {
+    let truehd = std::env::args().nth(1).as_deref() == Some("--truehd");
     let dts_hd = std::env::args().nth(1).as_deref() == Some("--dts-hd");
     let src = include_bytes!("seek.webm");
     let mut video = &src[436..3588];
@@ -165,7 +227,14 @@ fn main() -> io::Result<()> {
             uint(0x2ad7b1, 1_000_000),
             elem(
                 0x4489,
-                &(if dts_hd { 768f64 } else { 12000f64 }).to_be_bytes(),
+                &(if truehd {
+                    1000f64
+                } else if dts_hd {
+                    768f64
+                } else {
+                    12000f64
+                })
+                .to_be_bytes(),
             ),
             elem(0x4d80, b"Dawnsight"),
             elem(0x5741, b"Dawnsight"),
@@ -195,6 +264,14 @@ fn main() -> io::Result<()> {
         ]
         .concat(),
     );
+    if truehd {
+        let mut out = io::stdout().lock();
+        out.write_all(&header)?;
+        return out.write_all(&elem(
+            0x18538067,
+            &truehd_segment(info, video_track, &frames),
+        ));
+    }
     if dts_hd {
         let mut out = io::stdout().lock();
         out.write_all(&header)?;

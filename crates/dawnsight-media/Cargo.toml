@@ -4,6 +4,9 @@ version = "0.4.0"
 description = "Native Alhazen media inspection and extraction for Dawnsight"
 edition = "2021"
 
+[features]
+experimental-truehd = ["alhazen-core/native-truehd"]
+
 [dependencies]
 alhazen-core = { workspace = true, features = ["native", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
 fast_image_resize = "6"

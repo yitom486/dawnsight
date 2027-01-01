@@ -211,7 +211,7 @@ fn map_stream(index: u32, stream: &StreamInfo, extra: &ContainerExtras) -> Media
         sample_rate: (stream.sample_rate > 0).then_some(stream.sample_rate),
         channels: (stream.channels > 0).then_some(u32::from(stream.channels)),
         bit_rate: None,
-        language: None,
+        language: stream.audio_language.clone(),
         subtitle_title: None,
         subtitle_forced: false,
         subtitle_text: false,
@@ -316,6 +316,7 @@ fn map_codec(codec: &Codec) -> (String, String) {
         Codec::Ac3 => ("ac3".into(), "ATSC A/52A (AC-3)".into()),
         Codec::Eac3 => ("eac3".into(), "ATSC A/52 E-AC-3".into()),
         Codec::Flac => ("flac".into(), "FLAC (Free Lossless Audio Codec)".into()),
+        Codec::TrueHd => ("truehd".into(), "Dolby TrueHD".into()),
         Codec::Dts => ("dts".into(), "DTS (Digital Theater Systems)".into()),
         Codec::Alac => ("alac".into(), "ALAC (Apple Lossless Audio Codec)".into()),
         Codec::Pcm(pcm) => {

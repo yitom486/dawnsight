@@ -9,11 +9,18 @@ retains its own licenses.
 ## Alhazen playback builds
 
 The native media engine uses [alhazen-core](https://github.com/alhazen-rs/alhazen-core)
-0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/124dcd0814b9c85055152f77c42b1ef543ecc1c2) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
+0.9.2 with [Dawnsight modifications](https://github.com/yitom486/alhazen-core/commit/86c882a3db0a0f6fc65c23721899b475cde921bf) for subtitle extraction, raw ASS packets, on-demand Matroska fonts, audio tracks, DMA-BUF, NVDEC presentation, AVC/HEVC software decoding, indexed seeking and preroll output filtering.
 This fork adds native AC-3, E-AC-3, Apple Lossless and DTS Core decoding (including legacy Core playback in DTS-HD packets), audio track and decoder fallback, and default audio device recovery.
 The [Apache-2.0 license](LICENSE) and the
 [upstream notice](licenses/alhazen-core-NOTICE.txt) accompany this distribution.
 The current build configuration does not install or bundle mpv, FFmpeg or ffprobe.
+
+The optional `experimental-truehd` build uses [truehd 0.9.0](https://crates.io/crates/truehd/0.9.0)
+and [oamd 0.1.3](https://crates.io/crates/oamd/0.1.3) under Apache-2.0.
+Both are copyright 2025–2026 Rainbaby. Their notices are included in
+[alhazen-core-NOTICE.txt](licenses/alhazen-core-NOTICE.txt). The test fixtures
+reuse two diagnostic access units from the truehd example, repackaged with
+new container timestamps. Test fixtures are excluded from the application bundle.
 
 Apple Lossless uses [alac 0.5.0](https://crates.io/crates/alac/0.5.0), copyright
 2016 Edward Barnard, under the Apache-2.0 option of its dual license.
